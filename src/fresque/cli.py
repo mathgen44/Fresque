@@ -32,20 +32,29 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     sizes = flux2_klein.component_sizes_mib(model_dir)
 
     gpu = profile.gpus[0] if profile.gpus and profile.gpus[0].torch_native else None
-    strategy = args.memory
-    if strategy == "auto":
-        strategy = scheduler.choose_memory_strategy(gpu.vram_free_mib if gpu else None, sizes)
-    print(
-        f"Composants (Mio) : {sizes} | VRAM libre : {gpu.vram_free_mib if gpu else 0} Mio"
-        f" → stratégie {strategy}"
+    plan = scheduler.plan_pipeline(
+        sizes,
+        vram_free_mib=gpu.vram_free_mib if gpu else None,
+        cc=gpu.compute_capability if gpu else None,
+        width=args.width,
+        height=args.height,
+        quantizable=flux2_klein.QUANTIZABLE,
+        size_factors=flux2_klein.SIZE_FACTORS,
+        forced=_parse_quant(args.quant, flux2_klein.QUANTIZABLE),
     )
+    if args.memory != "auto":
+        plan.strategy = args.memory
+    print(f"Plan : {plan.describe()}")
 
     engine = flux2_klein.Flux2Klein(
-        model_dir, strategy,
-        budget_mib=(gpu.vram_free_mib - scheduler.ACTIVATION_MARGIN_MIB) if gpu else None,
+        model_dir, plan.strategy,
+        formats=plan.formats,
+        budget_mib=plan.budget_mib,
         cache_dir=None if args.no_cache else cfg.cache_path / "embeddings",
     )
-    print(f"Chargement : {engine.load_s:.1f} s")
+    quant = f" dont quantification {engine.quantize_s:.1f} s" if engine.quantize_s else ""
+    print(f"Chargement : {engine.load_s:.1f} s{quant} | VRAM réelle (Mio) : {engine.sizes_mib}")
+    strategy = plan.strategy
     res = engine.generate(
         args.prompt,
         width=args.width,
@@ -62,7 +71,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     params = {
         "prompt": args.prompt, "model": args.model, "steps": args.steps,
         "guidance": args.guidance, "width": args.width, "height": args.height,
-        "strategy": strategy,
+        "strategy": strategy, "formats": plan.formats,
     }
     for i, (image, t) in enumerate(zip(res.images, res.timings, strict=True)):
         seed = args.seed + i
@@ -91,6 +100,22 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_quant(value: str, components: tuple[str, ...]) -> dict[str, str]:
+    """`auto` → {} ; `int8wo` → ce format pour tous ; `transformer=fp8dyn,…` → par composant."""
+    if value == "auto":
+        return {}
+    if "=" not in value:
+        pairs = {c: value for c in components}
+    else:
+        pairs = dict(p.split("=", 1) for p in value.split(","))
+    for comp, fmt in pairs.items():
+        if comp not in components:
+            raise SystemExit(f"composant inconnu : {comp} (attendu : {', '.join(components)})")
+        if fmt not in scheduler.FORMATS:
+            raise SystemExit(f"format inconnu : {fmt} (attendu : {', '.join(scheduler.FORMATS)})")
+    return pairs
+
+
 def build_parser() -> argparse.ArgumentParser:
     from fresque.pipelines.flux2_klein import DEFAULT_GUIDANCE, DEFAULT_STEPS, MODEL_4B
 
@@ -115,6 +140,12 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument(
         "--memory", default="auto", choices=("auto", *scheduler.STRATEGIES),
         help="stratégie mémoire (défaut : choisie selon la VRAM libre)",
+    )
+    gen.add_argument(
+        "--quant", default="auto",
+        help="quantification : auto (défaut), un format pour tout ("
+        + "|".join(scheduler.FORMATS)
+        + ") ou par composant, ex. transformer=fp8dyn,text_encoder=bf16",
     )
     gen.set_defaults(func=_cmd_generate)
     return parser

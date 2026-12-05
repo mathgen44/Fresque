@@ -19,7 +19,22 @@ et prépare l'environnement au premier lancement. Le modèle est téléchargé d
 dans `outputs/`, avec leurs paramètres enregistrés dans les métadonnées PNG.
 
 Options utiles de `generate` : `--width/--height`, `--steps`, `--seed`, `--runs`,
-`--memory auto|gpu|offload|sequential|cpu`.
+`--memory auto|gpu|offload|sequential|cpu`, `--quant`.
+
+### Quantification automatique
+
+Au lancement, Fresque choisit le format de chaque composant selon le GPU et la VRAM
+libre, puis l'affiche (`Plan : …`). Formats disponibles :
+
+| Format | Gain VRAM | Vitesse | GPU requis |
+|---|---|---|---|
+| `bf16` | — | référence | tous |
+| `int8wo` | ×2 | légèrement plus lent | Turing et + |
+| `fp8dyn` | ×2 | **plus rapide** (calcul FP8 natif) | Ada / Blackwell |
+| `nf4` | ×4 | équivalent | Turing et + |
+
+Pour imposer un choix : `--quant int8wo` (tous les composants) ou
+`--quant transformer=fp8dyn,text_encoder=bf16`.
 
 ## Installation (développement)
 
@@ -30,8 +45,8 @@ du système n'est jamais utilisé.
 Choisir la variante PyTorch selon la machine :
 
 ```bash
-uv sync --extra cu128 --extra inference   # GPU NVIDIA Ampere → Blackwell, pilote ≥ 570
-uv sync --extra cpu --extra inference     # machine sans GPU NVIDIA
+uv sync --extra cu128 --extra inference --extra quant   # GPU NVIDIA Ampere → Blackwell, pilote ≥ 570
+uv sync --extra cpu --extra inference                   # machine sans GPU NVIDIA
 ```
 
 Puis :

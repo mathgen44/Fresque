@@ -1,19 +1,68 @@
-from fresque.scheduler import choose_memory_strategy
+from fresque.scheduler import activation_margin_mib, choose_memory_strategy, plan_pipeline
 
-KLEIN_4B = {"text_encoder": 7680, "transformer": 7390, "vae": 160}
+KLEIN_4B = {"text_encoder": 7672, "transformer": 7392, "vae": 160}
+KLEIN_FACTORS = {
+    "text_encoder": {"bf16": 1.0, "int8wo": 0.55, "fp8dyn": 0.55, "nf4": 0.32},
+    "transformer": {"bf16": 1.0, "int8wo": 0.50, "fp8dyn": 0.50, "nf4": 0.26},
+}
+ALL = ["bf16", "int8wo", "fp8dyn", "nf4"]
+NO_FP8 = ["bf16", "int8wo", "nf4"]
+
+
+def plan(free, cc, allowed=ALL, **kw):
+    return plan_pipeline(
+        KLEIN_4B, vram_free_mib=free, cc=cc, size_factors=KLEIN_FACTORS, allowed=allowed, **kw
+    )
+
+
+def test_marge_selon_resolution():
+    assert activation_margin_mib(1024, 1024) == 3584
+    assert activation_margin_mib(512, 512) < activation_margin_mib(1536, 1536)
+
+
+def test_strategie_memoire():
+    assert choose_memory_strategy(None, KLEIN_4B) == "cpu"
+    assert choose_memory_strategy(20000, KLEIN_4B) == "gpu"
+    assert choose_memory_strategy(10000, KLEIN_4B) == "offload"
+    assert choose_memory_strategy(5000, KLEIN_4B) == "sequential"
 
 
 def test_sans_gpu():
-    assert choose_memory_strategy(None, KLEIN_4B) == "cpu"
+    p = plan(None, None)
+    assert p.strategy == "cpu"
+    assert set(p.formats.values()) == {"bf16"}
 
 
-def test_24go_tout_sur_gpu():
-    assert choose_memory_strategy(23000, KLEIN_4B) == "gpu"
+def test_blackwell_32go_fp8_natif_et_encodeur_pleine_precision():
+    p = plan(30000, (12, 0))
+    assert p.formats == {"text_encoder": "bf16", "transformer": "fp8dyn"}
+    assert p.strategy == "gpu"
 
 
-def test_16go_un_composant_a_la_fois():
-    assert choose_memory_strategy(13000, KLEIN_4B) == "offload"
+def test_blackwell_16go_quantifie_aussi_l_encodeur_pour_tout_garder_sur_gpu():
+    p = plan(14500, (12, 0))
+    assert p.formats == {"text_encoder": "int8wo", "transformer": "fp8dyn"}
+    assert p.strategy == "gpu"
 
 
-def test_8go_par_blocs():
-    assert choose_memory_strategy(7500, KLEIN_4B) == "sequential"
+def test_ampere_8go_un_composant_a_la_fois():
+    p = plan(7500, (8, 6), allowed=NO_FP8)
+    assert p.formats == {"text_encoder": "nf4", "transformer": "int8wo"}
+    assert p.strategy == "offload"
+
+
+def test_ampere_24go_tout_en_bf16():
+    p = plan(23000, (8, 6), allowed=NO_FP8)
+    assert p.formats == {"text_encoder": "bf16", "transformer": "bf16"}
+    assert p.strategy == "gpu"
+
+
+def test_format_impose():
+    p = plan(14500, (12, 0), forced={"transformer": "nf4"})
+    assert p.formats["transformer"] == "nf4"
+
+
+def test_jamais_de_sequentiel_quantifie():
+    p = plan(3000, (8, 6), allowed=NO_FP8)
+    assert p.strategy == "sequential"
+    assert set(p.formats.values()) == {"bf16"}

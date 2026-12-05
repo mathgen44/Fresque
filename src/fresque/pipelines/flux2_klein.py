@@ -31,6 +31,14 @@ DOWNLOAD_PATTERNS = [
 ]
 COMPONENTS = ("text_encoder", "transformer", "vae")
 
+# Taille quantifiée / taille BF16, mesurée (RTX 5070 Ti). L'encodeur garde ses
+# embeddings en BF16, d'où un ratio plus élevé.
+SIZE_FACTORS = {
+    "text_encoder": {"bf16": 1.0, "int8wo": 0.55, "fp8dyn": 0.55, "nf4": 0.32},
+    "transformer": {"bf16": 1.0, "int8wo": 0.50, "fp8dyn": 0.50, "nf4": 0.26},
+}
+QUANTIZABLE = ("text_encoder", "transformer")
+
 DEFAULT_STEPS = 4
 DEFAULT_GUIDANCE = 1.0
 MAX_SEQUENCE_LENGTH = 512
@@ -103,30 +111,54 @@ class Flux2Klein:
         model_dir: Path,
         strategy: str,
         *,
+        formats: dict[str, str] | None = None,
         budget_mib: float | None = None,
         cache_dir: Path | None = None,
     ):
         import torch
 
+        from fresque.quantize import quantize_module
+
         self.strategy = strategy
+        self.formats = {c: "bf16" for c in QUANTIZABLE} | (formats or {})
         self.cache = EmbeddingCache(cache_dir)
-        # La révision (dossier snapshot) fait partie de la clé : un modèle mis à jour
-        # n'utilise pas les embeddings de l'ancien.
-        self._model_tag = {"model": model_dir.parent.parent.name, "revision": model_dir.name}
+        # La révision (dossier snapshot) et le format de l'encodeur font partie de la
+        # clé : un modèle mis à jour ou quantifié autrement n'a pas les mêmes embeddings.
+        self._model_tag = {
+            "model": model_dir.parent.parent.name,
+            "revision": model_dir.name,
+            "text_encoder_format": self.formats["text_encoder"],
+        }
 
         t0 = time.perf_counter()
-        pipe = _pipeline_class().from_pretrained(model_dir, torch_dtype=torch.bfloat16)
+        pipe = _pipeline_class().from_pretrained(model_dir, dtype=torch.bfloat16)
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
-
         modules = {n: getattr(pipe, n) for n in COMPONENTS}
         sizes = component_sizes_mib(model_dir)
+
+        quantized = {c: f for c, f in self.formats.items() if f != "bf16"}
+        if quantized and strategy not in ("gpu", "offload"):
+            raise ValueError(f"quantification impossible avec la stratégie {strategy}")
+        self.quantize_s = 0.0
+        for name, fmt in quantized.items():
+            tq = time.perf_counter()
+            torch.cuda.empty_cache()
+            before = torch.cuda.memory_allocated()
+            quantize_module(modules[name], fmt, "cuda")
+            sizes[name] = (torch.cuda.memory_allocated() - before) // metrics.MIB
+            if strategy == "offload":
+                modules[name].to("cpu")
+                torch.cuda.empty_cache()
+            self.quantize_s += time.perf_counter() - tq
+        self.sizes_mib = sizes
+
         self.residency: Residency | None = None
         if strategy in ("gpu", "offload"):
             pipe.fresque_device = torch.device("cuda")
             budget = float("inf") if strategy == "gpu" else budget_mib
             self.residency = Residency(modules, sizes, budget, release=torch.cuda.empty_cache)
-            if strategy == "gpu":
+            if strategy == "gpu":  # en offload, tout part de la RAM
                 for name in COMPONENTS:
                     self.residency.ensure(name)
         elif strategy == "sequential":

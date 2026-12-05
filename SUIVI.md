@@ -95,7 +95,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 |---|---|---|
 | Langage backend | Python 3.12 géré par uv (venv intégré `.venv`, PyTorch via extras `cu128` / `cpu`) | ✅ Décidé |
 | API | FastAPI | ✅ Décidé |
-| Moteur d'inférence | diffusers (+ GGUF / bitsandbytes / torchao) | 🟡 À valider |
+| Moteur d'inférence | diffusers + torchao (INT8, FP8) + bitsandbytes (NF4) ; GGUF à évaluer pour 8 Go | ✅ Décidé |
 | Encodeur de texte sur CPU | llama.cpp (GGUF) ou transformers | 🟡 À tester |
 | File de tâches | Redis + RQ / Celery, ou file maison | ❓ Ouvert |
 | Transport entre workers | HTTP + safetensors, ou gRPC | ❓ Ouvert |
@@ -121,7 +121,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [ ] Variante quantifiée avec chargement par blocs pour 8 Go de VRAM
 - [~] Mesures de référence : temps par image, pic de VRAM, pic de RAM (16 Go fait, 8 Go à faire)
 - [~] Module `hardware_profile` : détection automatique des ressources (v0 : GPU via NVML/nvidia-smi, CPU, RAM, compatibilité PyTorch, profil)
-- [~] Planificateur v1 : choix de la quantification et de la stratégie mémoire selon le profil (stratégie mémoire faite, quantification à faire)
+- [x] Planificateur v1 : choix de la quantification et de la stratégie mémoire selon le profil (coût qualité / vitesse / placement par combinaison de formats)
 - [x] Séparation des étapes (encodeur de texte, débruitage, VAE) avec cache des embeddings (mémoire + disque) et gestionnaire de résidence VRAM
 
 ### Phase 2 — Distribué
@@ -159,6 +159,9 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
+- Mettre en cache les poids quantifiés sur disque pour éviter ~5 s de quantification à chaque chargement ?
+- Encodeur de texte sur CPU (9800X3D) plutôt que quantifié sur GPU : à mesurer, surtout pour 8 Go.
+- NVFP4 sur Blackwell : à réévaluer quand torchao le proposera sans dépendance supplémentaire sous Windows.
 - Comment gérer les licences des modèles (certains sont non commerciaux) dans la documentation ?
 - Windows : régler « CUDA – Sysmem Fallback Policy » sur *Prefer No Sysmem Fallback* dans le panneau NVIDIA pour obtenir une erreur de mémoire franche plutôt qu'un ralentissement silencieux ? (à documenter, voire à détecter)
 
@@ -170,8 +173,23 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | BF16 | 1024×1024 | 4 | 8,6 s (1re : 29,5 s) | 7,8 Go | 18,5 Go | Stratégie `offload` (encodeur 7,5 Go + transformer 7,2 Go > VRAM libre). Chargement 5 s. |
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | BF16 | 1024×1024 | 4 | **3,0 s** (débruitage 2,7 + VAE 0,3 ; 1re : 7,2 s) | 9,8 Go | 15,6 Go | Étapes séparées, embedding en cache, transformer résident. Images identiques au pixel près à la mesure précédente. |
+| 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | Encodeur INT8 + transformer FP8 natif | 1024×1024 | 4 | **2,65 s** (débruitage 2,38 ; 1re : 3,7 s) | 10,3 Go | 8,4 Go | Plan automatique, tout résident sur GPU : un prompt nouveau ne coûte que l'encodage (0,8 s). Quantification au chargement : 4,9 s. |
 
 ---
+
+### Formats de quantification (FLUX.2 Klein 4B, RTX 5070 Ti, 1024², 4 étapes)
+
+| Composant | Format | VRAM | Débruitage | PSNR / BF16 | Remarque |
+|---|---|---|---|---|---|
+| Transformer | BF16 | 7,4 Go | 2,70 s | — | référence |
+| Transformer | INT8 poids (torchao) | 3,7 Go | 2,87 s | 24,5 dB | |
+| Transformer | FP8 poids (torchao) | 3,7 Go | 3,12 s | 26,4 dB | dominé par INT8, écarté |
+| Transformer | **FP8 natif** (torchao, par tenseur) | 3,7 Go | **2,38 s** | 23,0 dB | seul format plus rapide ; Ada/Blackwell |
+| Transformer | NF4 (bitsandbytes) | 1,9 Go | 2,75 s | 18,3 dB | composition un peu modifiée |
+| Encodeur | INT8 poids | 4,2 Go | — | 21,3 dB | |
+| Encodeur | NF4 | ~2,5 Go | — | 17,5 dB | |
+
+Visuellement, tous les formats donnent une image propre ; le PSNR mesure l'écart à la référence, pas la qualité. Non utilisables ici : FP8 par ligne (non supporté sur sm_120), NVFP4 complet (requiert la bibliothèque mslk), NVFP4 poids seuls (lent, pic à 17,7 Go).
 
 ## 8. Journal
 
@@ -182,6 +200,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | 2026-12-05 | Environnement intégré : Python géré par uv uniquement, PyTorch déclaré par variante (`uv sync --extra cu128` ou `--extra cpu`) et verrouillé dans `uv.lock`. Distribution portable reportée en Phase 5. |
 | 2026-12-05 | Phase 1 : première image FLUX.2 Klein 4B (BF16, stratégie `offload`) en 8,6 s à chaud sur la 5070 Ti. Commande `fresque` (hw, generate), lanceur `fresque.bat`, planificateur de stratégie mémoire v0. |
 | 2026-12-05 | Étapes séparées (encode / denoise / decode), cache des embeddings sur disque, gestionnaire de résidence VRAM (éviction LRU) remplaçant l'offload de diffusers : 8,6 s → 3,0 s par image. Piège Windows identifié : sans `torch.cuda.empty_cache()` après éviction, l'allocateur réserve plus que la VRAM physique et le pilote déborde en RAM partagée (×3 à ×8 plus lent). |
+| 2026-12-05 | Planificateur v1 : choix automatique du format par composant (BF16, INT8, FP8 natif, NF4) et du placement. Banc d'essai des formats (§7). Marge VRAM dépendant de la résolution + surcoût CUDA (contexte, réserve de l'allocateur) : une marge trop juste redéclenchait le débordement en RAM partagée. 5070 Ti : 3,0 s → 2,65 s par image, RAM 16 → 8,6 Go. |
 
 ---
 
