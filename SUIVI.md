@@ -97,7 +97,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | Langage backend | Python 3.12 géré par uv (venv intégré `.venv`, PyTorch via extras `cu128` / `cpu`) | ✅ Décidé |
 | API | FastAPI | ✅ Décidé |
 | Moteur d'inférence | diffusers + torchao (INT8, FP8) + bitsandbytes (NF4) ; GGUF à évaluer pour 8 Go | ✅ Décidé |
-| Encodeur de texte sur CPU | llama.cpp (GGUF) ou transformers | 🟡 À tester |
+| Encodeur de texte sur CPU | transformers en FP32 (BF16 émulé ×5 plus lent sans AVX-512) ; option `--quant text_encoder=cpu` | ✅ Mesuré |
 | File de tâches | Redis + RQ / Celery, ou file maison | ❓ Ouvert |
 | Transport entre workers | HTTP + safetensors, ou gRPC | ❓ Ouvert |
 | Éditeur graphique | LiteGraph.js ou React Flow | ❓ Ouvert |
@@ -160,7 +160,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
-- Encodeur de texte sur CPU plutôt que quantifié sur GPU : à mesurer, surtout pour 8 Go (sur ALI, un prompt nouveau coûte ~3 s de va-et-vient en VRAM).
+- Travail à la chaîne : encoder le prompt suivant sur CPU pendant que le GPU débruite rendrait l'encodeur CPU rentable pour des séries de prompts différents (ALI : ~6,3 s/image au lieu de 8,4 s).
 - NVFP4 sur Blackwell : à réévaluer quand torchao le proposera sans dépendance supplémentaire sous Windows.
 - Comment gérer les licences des modèles (certains sont non commerciaux) dans la documentation ?
 - Windows : régler « CUDA – Sysmem Fallback Policy » sur *Prefer No Sysmem Fallback* dans le panneau NVIDIA pour obtenir une erreur de mémoire franche plutôt qu'un ralentissement silencieux ? (à documenter, voire à détecter)
@@ -176,6 +176,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | Encodeur INT8 + transformer FP8 natif | 1024×1024 | 4 | **2,65 s** (débruitage 2,38 ; 1re : 3,7 s) | 10,3 Go | 8,4 Go | Plan automatique, tout résident sur GPU : un prompt nouveau ne coûte que l'encodage (0,8 s). Quantification au chargement : 4,9 s. |
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | Encodeur INT8 + transformer FP8 natif, poids depuis le cache | 1024×1024 | 4 | 2,70 s (1re : 3,75 s) | 10,3 Go (réservé 12,2 Go) | 5,0 Go | Chargement 11,4 s (17,0 s avec quantification). Images identiques au pixel près au chemin sans cache. |
 | 2026-12-05 | Entrée (3070 8 Go, Linux) | FLUX.2 Klein 4B | Encodeur INT8 + transformer INT8, tuiles VAE 512 | 1024×1024 | 4 | **4,96 s** (débruitage 4,22 + VAE 0,73 ; 1re : 7,8 s) | 4,5 Go (réservé 5,4 Go) | 9,0 Go | Stratégie `offload` prévue par le planificateur et confirmée. Chargement 8,2 s depuis le cache (17,1 s avec quantification). Prompt nouveau : ~+3 s (va-et-vient encodeur / transformer). |
+| 2026-12-05 | Entrée (3070 8 Go, Linux) | FLUX.2 Klein 4B | Encodeur **CPU FP32** (5800X) + transformer INT8, tuiles VAE 512 | 1024×1024 | 4 | 4,98 s (prompt nouveau : 11,6 s) | 4,5 Go (réservé 5,4 Go) | 16,8 Go | Encodage CPU 6,3 s par prompt nouveau, contre +3,4 s en offload (8,4 s). Identique à chaud. Chargement 4,8 s. |
 
 ---
 
@@ -206,6 +207,8 @@ Visuellement, tous les formats donnent une image propre ; le PSNR mesure l'écar
 | 2026-12-05 | Cache disque des poids quantifiés (`cache/quantized/`, ~7,9 Go pour la config 16 Go) : composant reconstruit vide puis rempli, sans lire les poids BF16 ; chargement `weights_only=True` (aucun code exécuté depuis le cache). Chargement 17 → 11,4 s, RAM 8,6 → 5,0 Go. |
 | 2026-12-05 | Mémoire réservée : le VAE réserve ~4,4 Go à 1024² (17,8 Go à 1536² sans tuiles), ce qui suffisait à déborder en RAM partagée selon la fragmentation. Corrections : cache CUDA vidé avant et après le VAE, décodage par tuiles toujours actif, marge du planificateur recalibrée sur la mémoire *réservée* (contexte CUDA 512 Mio + max(débruitage 2 Go/MP, VAE selon tuiles)). Le planificateur choisit aussi la taille des tuiles (512 réduit le pic VAE à ~1,2 Go). `expandable_segments` sans effet sous Windows. |
 | 2026-12-05 | Validation sur la VM ALI (RTX 3070 8 Go, Ubuntu) : installation par `uv sync`, plan automatique INT8 / INT8 / offload / tuiles 512 conforme aux tests, 4,96 s par image, cache quantifié fonctionnel (passes identiques à l'octet). 2,2 Go de VRAM restent inutilisés au pic : la marge est prudente sur 8 Go. |
+| 2026-12-05 | Encodeur de texte tronqué à 28 couches (seules les couches 9, 18, 27 sont utilisées) : embeddings identiques au bit près, −20 % de calcul, encodeur BF16 7,7 → 6,1 Go, INT8 4,2 → 3,4 Go. Cache quantifié en schéma v2. |
+| 2026-12-05 | Encodeur sur CPU (FP32) ajouté au planificateur, imposable par `--quant text_encoder=cpu`. Sur ALI (5800X) : 6,3 s par prompt nouveau, plus lent que l'offload (+3,4 s) ; le planificateur garde l'offload. Intérêt réel : libérer la VRAM et, plus tard, encoder en parallèle du débruitage. Le BF16 sur CPU est à proscrire sans AVX-512 (29 s). |
 
 ---
 

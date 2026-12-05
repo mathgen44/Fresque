@@ -36,6 +36,11 @@ libre, puis l'affiche (`Plan : …`). Formats disponibles :
 Pour imposer un choix : `--quant int8wo` (tous les composants) ou
 `--quant transformer=fp8dyn,text_encoder=bf16`.
 
+`--quant text_encoder=cpu` exécute l'encodeur de texte sur le processeur (FP32,
+~16 Go de RAM) : la VRAM est réservée au débruitage, mais chaque prompt nouveau coûte
+quelques secondes d'encodage (~6 s sur un Ryzen 5800X). Les prompts déjà vus sont
+servis par le cache d'embeddings.
+
 Les poids quantifiés sont enregistrés dans `cache/quantized/` au premier lancement
 (~8 Go pour la configuration 16 Go) : les lancements suivants les relisent directement,
 sans charger ni quantifier les poids BF16. Ce dossier peut être supprimé sans risque ;

@@ -1,6 +1,6 @@
 from fresque.scheduler import activation_margin_mib, choose_memory_strategy, plan_pipeline
 
-KLEIN_4B = {"text_encoder": 7672, "transformer": 7392, "vae": 160}
+KLEIN_4B = {"text_encoder": 6132, "transformer": 7392, "vae": 160}
 KLEIN_FACTORS = {
     "text_encoder": {"bf16": 1.0, "int8wo": 0.55, "fp8dyn": 0.55, "nf4": 0.32},
     "transformer": {"bf16": 1.0, "int8wo": 0.50, "fp8dyn": 0.50, "nf4": 0.26},
@@ -65,6 +65,20 @@ def test_ampere_24go_tout_en_bf16():
 def test_format_impose():
     p = plan(14500, (12, 0), forced={"transformer": "nf4"})
     assert p.formats["transformer"] == "nf4"
+
+
+def test_encodeur_cpu_impose_libere_la_vram():
+    p = plan(7500, (8, 6), allowed=NO_FP8, forced={"text_encoder": "cpu"})
+    assert p.formats["text_encoder"] == "cpu"
+    assert p.est_mib["text_encoder"] == 0
+    # Le transformer INT8 tient seul sur le GPU : plus de va-et-vient.
+    assert p.formats["transformer"] == "int8wo"
+    assert p.strategy == "gpu"
+
+
+def test_encodeur_cpu_pas_choisi_quand_le_gpu_suffit():
+    assert plan(7500, (8, 6), allowed=NO_FP8).formats["text_encoder"] != "cpu"
+    assert plan(14500, (12, 0)).formats["text_encoder"] != "cpu"
 
 
 def test_jamais_de_sequentiel_quantifie():

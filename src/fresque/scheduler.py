@@ -33,7 +33,14 @@ FORMATS: dict[str, FormatSpec] = {
     "int8wo": FormatSpec("int8wo", (7, 5), 1.0, "torchao"),  # INT8, poids seuls
     "fp8dyn": FormatSpec("fp8dyn", (8, 9), 1.0, "torchao"),  # FP8 natif (poids + activations)
     "nf4": FormatSpec("nf4", (7, 5), 3.0, "bitsandbytes"),
+    # Pas une quantification : l'encodeur de texte tourne en FP32 sur le CPU.
+    "cpu": FormatSpec("cpu", (0, 0), 0.0, None),
 }
+CPU_ONLY_COMPONENTS = ("text_encoder",)  # composants qui peuvent tourner sur le CPU
+# Encodeur sur CPU : libère la VRAM, mais un prompt nouveau coûte ~6 s sur un Ryzen
+# 5800X (AVX2), contre ~3 s de va-et-vient en VRAM en offload. Il n'est donc retenu
+# que si les alternatives sont nettement pires (ou s'il est imposé).
+CPU_TEXT_ENCODER_COST = 2.0
 
 # Sensibilité de l'image à la quantification de chaque composant.
 COMPONENT_WEIGHT = {"transformer": 1.0, "text_encoder": 0.5}
@@ -44,7 +51,7 @@ PLACEMENT_COST = {"gpu": 0.0, "offload": 1.0, "sequential": 5.0, "cpu": 0.0}
 
 # Ratio taille quantifiée / taille BF16 par défaut ; les couches non linéaires
 # (embeddings, normes) restent en BF16, d'où des ratios propres à chaque modèle.
-DEFAULT_SIZE_FACTORS = {"bf16": 1.0, "int8wo": 0.55, "fp8dyn": 0.55, "nf4": 0.33}
+DEFAULT_SIZE_FACTORS = {"bf16": 1.0, "int8wo": 0.55, "fp8dyn": 0.55, "nf4": 0.33, "cpu": 0.0}
 
 
 # Marge de VRAM, calibrée sur la mémoire *réservée* par l'allocateur de PyTorch
@@ -73,6 +80,8 @@ def available_formats(cc: tuple[int, int] | None) -> list[str]:
     """Formats utilisables : bibliothèque installée et architecture compatible."""
     out = []
     for spec in FORMATS.values():
+        if spec.name == "cpu":  # placement, proposé à part pour les composants éligibles
+            continue
         if spec.backend and importlib.util.find_spec(spec.backend) is None:
             continue
         if spec.name != "bf16" and (cc is None or cc < spec.min_cc):
@@ -109,7 +118,10 @@ class Plan:
     alternatives: list[tuple[float, str, dict[str, str]]] = field(default_factory=list)
 
     def describe(self) -> str:
-        parts = ", ".join(f"{c}={f} (~{self.est_mib[c]} Mio)" for c, f in self.formats.items())
+        parts = ", ".join(
+            f"{c}=cpu (FP32, RAM)" if f == "cpu" else f"{c}={f} (~{self.est_mib[c]} Mio)"
+            for c, f in self.formats.items()
+        )
         budget = f"{self.budget_mib} Mio" if self.budget_mib is not None else "aucun GPU"
         return f"{parts}, tuiles VAE {self.vae_tile} | budget VRAM {budget} → {self.strategy}"
 
@@ -119,6 +131,8 @@ def _cost(formats: dict[str, str], strategy: str, vae_tile: int = 1024) -> float
     for comp, fmt in formats.items():
         cost += COMPONENT_WEIGHT.get(comp, 1.0) * FORMATS[fmt].quality_cost
         cost -= SPEED_BONUS.get((comp, fmt), 0.0)
+        if fmt == "cpu":
+            cost += CPU_TEXT_ENCODER_COST
     return cost
 
 
@@ -151,7 +165,12 @@ def plan_pipeline(
         factor = size_factors.get(comp, {}).get(fmt, DEFAULT_SIZE_FACTORS[fmt])
         return int(bf16_mib[comp] * factor)
 
-    choices = [[forced[c]] if c in forced else allowed for c in quantizable]
+    def options(comp: str) -> list[str]:
+        if comp in forced:
+            return [forced[comp]]
+        return allowed + (["cpu"] if comp in CPU_ONLY_COMPONENTS else [])
+
+    choices = [options(c) for c in quantizable]
     candidates = []
     for vae_tile in VAE_TILE_RESERVE_MIB:
         budget = vram_free_mib - activation_margin_mib(width, height, vae_tile)

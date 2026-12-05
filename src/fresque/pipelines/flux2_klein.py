@@ -58,13 +58,46 @@ def ensure_downloaded(model_id: str, models_dir: Path) -> Path:
     )
 
 
+# Seules les couches 9, 18 et 27 de l'encodeur (36 couches) sont utilisées : les
+# suivantes sont retirées (−20 % de calcul et de mémoire, embeddings identiques au
+# bit près). La couche 27 est conservée car `hidden_states[27]` est son *entrée* ;
+# le dernier état caché renvoyé par transformers est normalisé, il ne doit pas
+# tomber sur une couche utilisée.
+TEXT_ENCODER_KEEP_LAYERS = max(TEXT_ENCODER_LAYERS) + 1
+
+
+def _kept(component: str, tensor_name: str) -> bool:
+    if component != "text_encoder":
+        return True
+    if tensor_name.startswith("model.layers."):
+        return int(tensor_name.split(".")[2]) < TEXT_ENCODER_KEEP_LAYERS
+    return not tensor_name.startswith(("model.norm.", "lm_head."))
+
+
 def component_sizes_mib(model_dir: Path) -> dict[str, int]:
-    """Taille des poids de chaque composant, lue sur le disque."""
+    """Taille BF16 des poids réellement chargés, lue dans les en-têtes safetensors."""
+    import json
+    import struct
+
     sizes = {}
     for name in COMPONENTS:
-        files = (model_dir / name).glob("*.safetensors")
-        sizes[name] = sum(f.stat().st_size for f in files) // metrics.MIB
+        total = 0
+        for f in (model_dir / name).glob("*.safetensors"):
+            with open(f, "rb") as fh:
+                (length,) = struct.unpack("<Q", fh.read(8))
+                header = json.loads(fh.read(length))
+            for tensor, info in header.items():
+                if tensor != "__metadata__" and _kept(name, tensor):
+                    start, end = info["data_offsets"]
+                    total += end - start
+        sizes[name] = total // metrics.MIB
     return sizes
+
+
+def truncate_text_encoder(text_encoder) -> None:
+    """Retire les couches de l'encodeur postérieures à la dernière utilisée."""
+    text_encoder.model.layers = text_encoder.model.layers[:TEXT_ENCODER_KEEP_LAYERS]
+    text_encoder.config.num_hidden_layers = TEXT_ENCODER_KEEP_LAYERS
 
 
 @dataclass
@@ -104,7 +137,9 @@ def _empty_component(name: str, model_dir: Path):
         if name == "text_encoder":
             from transformers import AutoConfig, Qwen3ForCausalLM
 
-            return Qwen3ForCausalLM(AutoConfig.from_pretrained(model_dir / "text_encoder"))
+            model = Qwen3ForCausalLM(AutoConfig.from_pretrained(model_dir / "text_encoder"))
+            truncate_text_encoder(model)
+            return model
     raise ValueError(f"composant non pris en charge par le cache : {name}")
 
 
@@ -152,7 +187,10 @@ class Flux2Klein:
             "text_encoder_format": self.formats["text_encoder"],
         }
 
-        quantized = {c: f for c, f in self.formats.items() if f != "bf16"}
+        # « cpu » n'est pas une quantification : l'encodeur tourne en FP32 sur le CPU
+        # (le BF16 y est émulé, ~5× plus lent, sur les processeurs sans AVX-512).
+        self.text_encoder_on_cpu = self.formats["text_encoder"] == "cpu"
+        quantized = {c: f for c, f in self.formats.items() if f not in ("bf16", "cpu")}
         if quantized and strategy not in ("gpu", "offload"):
             raise ValueError(f"quantification impossible avec la stratégie {strategy}")
 
@@ -181,8 +219,15 @@ class Flux2Klein:
         pipe.vae.tile_latent_min_size = vae_tile // pipe.vae_scale_factor
         self.vae_tile = vae_tile
         self.pipe = pipe
-        modules = {n: getattr(pipe, n) for n in COMPONENTS}
-        sizes = component_sizes_mib(model_dir)
+        if "text_encoder" not in preloaded:  # ceux du cache sont construits déjà tronqués
+            truncate_text_encoder(pipe.text_encoder)
+        if self.text_encoder_on_cpu:
+            pipe.text_encoder.to(torch.float32)
+        gpu_components = [
+            n for n in COMPONENTS if not (n == "text_encoder" and self.text_encoder_on_cpu)
+        ]
+        modules = {n: getattr(pipe, n) for n in gpu_components}
+        sizes = {n: s for n, s in component_sizes_mib(model_dir).items() if n in gpu_components}
 
         self.quantize_s = 0.0
         for name, fmt in quantized.items():
@@ -208,7 +253,7 @@ class Flux2Klein:
             budget = float("inf") if strategy == "gpu" else budget_mib
             self.residency = Residency(modules, sizes, budget, release=torch.cuda.empty_cache)
             if strategy == "gpu":  # en offload, tout part de la RAM
-                for name in COMPONENTS:
+                for name in gpu_components:
                     self.residency.ensure(name)
         elif strategy == "sequential":
             pipe.enable_sequential_cpu_offload()
@@ -241,15 +286,20 @@ class Flux2Klein:
         embeds = self.cache.get(key)
         timings.encode_cached = embeds is not None
         if embeds is None:
-            self._ensure("text_encoder")
+            if self.text_encoder_on_cpu:
+                device = torch.device("cpu")
+            else:
+                self._ensure("text_encoder")
+                device = self.device
             with torch.inference_mode():
                 embeds, _ = self.pipe.encode_prompt(
-                    prompt, device=self.device,
+                    prompt, device=device,
                     max_sequence_length=MAX_SEQUENCE_LENGTH,
                     text_encoder_out_layers=TEXT_ENCODER_LAYERS,
                 )
+            embeds = embeds.to(torch.bfloat16)
             self.cache.put(key, embeds)
-        embeds = embeds.to(self.device)
+        embeds = embeds.to(self.device, torch.bfloat16)
         self._sync()
         timings.encode_s = time.perf_counter() - t0
         return embeds

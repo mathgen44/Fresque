@@ -17,7 +17,8 @@ from pathlib import Path
 from fresque.scheduler import FORMATS
 
 # À incrémenter quand la façon de quantifier change (couches exclues, granularité…).
-SCHEME_VERSION = 1
+# v2 : encodeur de texte tronqué à 28 couches.
+SCHEME_VERSION = 2
 
 
 def _backend_version(fmt: str) -> str:

@@ -118,6 +118,9 @@ def _parse_quant(value: str, components: tuple[str, ...]) -> dict[str, str]:
             raise SystemExit(f"composant inconnu : {comp} (attendu : {', '.join(components)})")
         if fmt not in scheduler.FORMATS:
             raise SystemExit(f"format inconnu : {fmt} (attendu : {', '.join(scheduler.FORMATS)})")
+        if fmt == "cpu" and comp not in scheduler.CPU_ONLY_COMPONENTS:
+            raise SystemExit(f"{comp} ne peut pas tourner sur le CPU (seulement : "
+                             f"{', '.join(scheduler.CPU_ONLY_COMPONENTS)})")
     return pairs
 
 
@@ -153,7 +156,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--quant", default="auto",
         help="quantification : auto (défaut), un format pour tout ("
         + "|".join(scheduler.FORMATS)
-        + ") ou par composant, ex. transformer=fp8dyn,text_encoder=bf16",
+        + ") ou par composant, ex. transformer=fp8dyn,text_encoder=bf16 ;"
+        " text_encoder=cpu place l'encodeur sur le CPU (FP32)",
     )
     gen.set_defaults(func=_cmd_generate)
     return parser
