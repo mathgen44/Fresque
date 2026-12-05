@@ -7,9 +7,17 @@ Alternative légère à ComfyUI, avec FLUX.2 Klein comme premier modèle cible.
 
 ## Démarrage rapide (Windows)
 
+**Double-cliquer sur `fresque.bat`** lance l'application : l'API (sur
+`http://localhost:8420`, documentation sur `/docs`) et le calcul sur cette machine,
+en poste partagé (pause automatique pendant les jeux). Tout est dans la même
+application ; d'autres machines peuvent la rejoindre (voir *Génération distribuée*).
+
+Autres commandes :
+
 ```bat
 fresque.bat hw
 fresque.bat generate "une fresque murale représentant un phare sous l'orage" --runs 3
+fresque.bat submit --count 4 "un phare sous l'orage"
 ```
 
 Le lanceur installe uv si besoin (après confirmation), choisit la variante PyTorch
@@ -48,22 +56,23 @@ il est régénéré au besoin. `--no-cache` désactive les caches disque.
 
 ## Génération distribuée
 
-Un **coordinateur** (sans GPU) reçoit les demandes et les découpe en trois étapes
-— encodage du prompt, débruitage, décodage — que des **workers** viennent chercher
-selon leurs rôles. Les workers n'ouvrent aucun port : ils se connectent au coordinateur.
+L'application (`fresque serve`, lancée par `fresque.bat`) contient le coordinateur :
+il reçoit les demandes et les découpe en trois étapes — encodage du prompt,
+débruitage, décodage — que les **workers** viennent chercher selon leurs rôles : le
+worker local de l'application, et ceux des autres machines qui la rejoignent. Ces
+derniers n'ouvrent aucun port : ils se connectent à l'application.
 
 ```bash
-# Machine coordinatrice (aucun GPU requis)
-uv sync --extra server
-uv run fresque coordinator --host 0.0.0.0 --port 8420
+# Machine principale : l'application complète
+fresque.bat                                   # = fresque serve --shared
 
-# Chaque machine de calcul
-fresque.bat worker --coordinator http://<coordinateur>:8420 --name pc --shared
-uv run fresque worker --coordinator http://<coordinateur>:8420 --name ali
-
-# N'importe quel client
-uv run fresque submit --coordinator http://<coordinateur>:8420 --count 8 "un phare" "un renard"
+# Autres machines : rejoindre l'application
+uv run fresque worker --coordinator http://<machine-principale>:8420 --name ali
 ```
+
+La machine principale doit accepter les connexions entrantes sur le port 8420
+(pare-feu Windows) pour que d'autres machines la rejoignent. `fresque serve
+--no-worker` coordonne sans calculer localement.
 
 - `--roles encode,denoise,decode` restreint les étapes acceptées (seuls les modèles
   nécessaires sont chargés).
@@ -76,7 +85,7 @@ uv run fresque submit --coordinator http://<coordinateur>:8420 --count 8 "un pha
   workers et conservées d'un démarrage à l'autre (`cache/workers/`).
 - Si un worker disparaît ou échoue, ses tâches sont reprises par un autre.
 - API HTTP documentée sur `http://<coordinateur>:8420/docs` (création de job,
-  attente du résultat, image PNG, état des workers) — utilisable depuis n8n.
+  attente du résultat, image PNG, état des workers).
 - Pas d'authentification pour l'instant : réseau local ou VPN uniquement.
 
 ## Installation (développement)

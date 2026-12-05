@@ -1,5 +1,6 @@
 @echo off
 rem Lanceur Fresque pour Windows.
+rem   fresque.bat                lance l'application (coordinateur + worker local)
 rem   fresque.bat hw
 rem   fresque.bat generate "un chat sur une fresque murale" --runs 3
 rem Variante PyTorch : detectee automatiquement (cu128 si GPU NVIDIA, sinon cpu),
@@ -29,7 +30,8 @@ if not defined FRESQUE_TORCH (
 )
 
 if "%~1"=="" (
-    uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque --help
+    rem Double-clic : l'application complete, en poste partage (pause pendant les jeux).
+    uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque serve --shared
     pause
     exit /b 0
 )

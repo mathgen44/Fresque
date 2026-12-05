@@ -2,9 +2,10 @@
 
   hw           profil matériel
   generate     génération locale (une machine)
-  coordinator  lance le coordinateur (API HTTP, sans GPU)
-  worker       lance un worker qui exécute des étapes pour le coordinateur
-  submit       envoie des demandes au coordinateur et récupère les images
+  serve        lance l'application : coordinateur (API) + worker local
+  worker       rejoint une application Fresque comme worker
+  coordinator  coordinateur seul, sans calcul local
+  submit       envoie des demandes à l'application et récupère les images
 """
 
 from __future__ import annotations
@@ -160,11 +161,13 @@ def _coordinator_url(args: argparse.Namespace) -> str:
     return f"http://127.0.0.1:{cfg.coordinator.port}"
 
 
-def _cmd_worker(args: argparse.Namespace) -> int:
+def _make_worker(args: argparse.Namespace, coordinator_url: str):
+    """Charge le moteur selon les rôles et prépare le worker (sans le lancer)."""
+    import hashlib
+
     from fresque.protocol import StepKind, WorkerRegistration
     from fresque.worker import ROLE_COMPONENTS, GpuMonitor, Worker
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     roles = [StepKind(r) for r in args.roles.split(",")]
     # Seuls les composants des rôles tenus sont chargés et planifiés (le VAE reste
     # toujours présent en RAM : le débruitage utilise ses statistiques).
@@ -183,18 +186,56 @@ def _cmd_worker(args: argparse.Namespace) -> int:
         shared=args.shared,
     )
     # Les durées dépendent du plan (formats, placement) : un fichier par plan.
-    import hashlib
-
     plan_tag = hashlib.sha256(plan.describe().split(" | ")[0].encode()).hexdigest()[:10]
     estimates_file = cfg.cache_path / "workers" / f"{reg.name}-{plan_tag}.json"
-    worker = Worker(_coordinator_url(args), reg, engine, monitor=GpuMonitor(),
+    worker = Worker(coordinator_url, reg, engine, monitor=GpuMonitor(),
                     estimates_file=estimates_file)
     print(f"Worker {reg.name} → {worker.base} (rôles : {args.roles}"
           f"{', poste partagé' if args.shared else ''})")
+    return worker
+
+
+def _setup_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+
+
+def _cmd_worker(args: argparse.Namespace) -> int:
+    _setup_logging()
+    worker = _make_worker(args, _coordinator_url(args))
     try:
         worker.run()
     except KeyboardInterrupt:
         worker.stop()
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    """L'application complète dans un seul processus : coordinateur (API) et worker
+    local. Les autres machines la rejoignent avec `fresque worker --coordinator`."""
+    import threading
+
+    import uvicorn
+
+    from fresque.coordinator import create_app
+
+    _setup_logging()
+    cfg = load_config(args.config)
+    host = args.host or cfg.coordinator.host
+    port = args.port or cfg.coordinator.port
+    if not args.no_worker:
+        # Le moteur se charge en arrière-plan : l'API répond tout de suite, et le
+        # worker local s'enregistre dès que ses modèles sont prêts.
+        def local_worker():
+            try:
+                _make_worker(args, f"http://127.0.0.1:{port}").run()
+            except Exception:
+                logging.getLogger("fresque").exception("le worker local s'est arrêté")
+
+        threading.Thread(target=local_worker, name="worker-local", daemon=True).start()
+    shown = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host
+    print(f"Fresque sur http://{shown}:{port} (API : /docs)"
+          f"{'' if host == '127.0.0.1' else ' — accessible depuis le réseau local'}")
+    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
     return 0
 
 
@@ -291,20 +332,31 @@ def build_parser() -> argparse.ArgumentParser:
     _add_engine_args(gen)
     gen.set_defaults(func=_cmd_generate)
 
-    co = sub.add_parser("coordinator", help="lance le coordinateur (API HTTP)")
+    def add_worker_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
+        p.add_argument("--roles", default="encode,denoise,decode",
+                       help="étapes acceptées, parmi encode,denoise,decode")
+        p.add_argument("--shared", action="store_true",
+                       help="poste partagé : pause quand une autre application occupe le GPU")
+        _add_generation_args(p)  # --width/--height : résolution maximale prévue
+        _add_engine_args(p)
+
+    sv = sub.add_parser("serve", help="lance l'application (coordinateur + worker local)")
+    sv.add_argument("--host", help="adresse d'écoute (défaut : configuration, tout le réseau)")
+    sv.add_argument("--port", type=int, help="port (défaut : configuration)")
+    sv.add_argument("--no-worker", action="store_true",
+                    help="ne pas calculer sur cette machine (coordination seule)")
+    add_worker_args(sv)
+    sv.set_defaults(func=_cmd_serve)
+
+    co = sub.add_parser("coordinator", help="coordinateur seul (équivaut à serve --no-worker)")
     co.add_argument("--host", help="adresse d'écoute (défaut : configuration)")
     co.add_argument("--port", type=int, help="port (défaut : configuration)")
     co.set_defaults(func=_cmd_coordinator)
 
-    wk = sub.add_parser("worker", help="lance un worker relié au coordinateur")
-    wk.add_argument("--coordinator", help="URL du coordinateur (ex. http://192.168.0.40:8420)")
-    wk.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
-    wk.add_argument("--roles", default="encode,denoise,decode",
-                    help="étapes acceptées, parmi encode,denoise,decode")
-    wk.add_argument("--shared", action="store_true",
-                    help="poste partagé : pause quand une autre application occupe le GPU")
-    _add_generation_args(wk)  # --width/--height : résolution maximale prévue
-    _add_engine_args(wk)
+    wk = sub.add_parser("worker", help="rejoint une application Fresque comme worker")
+    wk.add_argument("--coordinator", help="URL de l'application Fresque (ex. http://pc:8420)")
+    add_worker_args(wk)
     wk.set_defaults(func=_cmd_worker)
 
     sb = sub.add_parser("submit", help="envoie des demandes au coordinateur")

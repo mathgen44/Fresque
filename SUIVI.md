@@ -13,7 +13,7 @@ Proposer une alternative légère à ComfyUI pour la génération d'images local
 - **s'adapter automatiquement au matériel** : détecter la VRAM, l'architecture du GPU, la RAM et le CPU, puis choisir la quantification et le placement de chaque étape ;
 - **répartir le travail sur plusieurs machines** d'un même réseau local ;
 - **proposer un éditeur graphique de workflows** en nœuds ;
-- **exposer une API HTTP** pour l'intégrer à des outils d'automatisation (n8n, scripts, etc.).
+- **tout réunir dans une seule application** : une même commande lance le coordinateur, l'éditeur graphique et le worker local ; les autres machines la rejoignent comme workers. L'API HTTP sert l'interface de l'application (et reste utilisable par des scripts), sans outil d'automatisation externe.
 
 ### Hors périmètre (pour l'instant)
 - Génération vidéo
@@ -102,7 +102,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | Transport entre workers | HTTP + safetensors via le coordinateur ; workers en mode « pull » (aucun port ouvert) | ✅ Décidé |
 | Éditeur graphique | LiteGraph.js ou React Flow | ❓ Ouvert |
 | Support Windows | Natif ou WSL2 | ❓ Ouvert |
-| Déploiement | Docker (coordinateur, worker Linux) | 🟡 Probable |
+| Déploiement | Application unique (`fresque serve` / `fresque.bat`) sur la machine principale ; `fresque worker` sur les autres. Pas de coordinateur séparé ni de n8n | ✅ Décidé |
 | Configuration | Fichier YAML + variables d'environnement (`FRESQUE_<SECTION>_<CLÉ>`) | ✅ Décidé |
 | Premier modèle supporté | FLUX.2 Klein (4B puis 9B) | ✅ Décidé |
 
@@ -150,7 +150,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [ ] Métriques (GPU, file de tâches) exportables vers un outil de supervision
 - [ ] Documentation d'installation et exemples de workflows
 - [ ] Version portable Windows (Python + venv + PyTorch embarqués, lancement par `.bat`)
-- [ ] CI : lint, tests, build des images Docker
+- [ ] CI : lint, tests
 
 ---
 
@@ -160,8 +160,8 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
 - Un worker n'exécute qu'une tâche à la fois : encoder sur CPU *et* débruiter sur GPU en parallèle sur la même machine ?
-- Persistance de la file (SQLite) pour survivre à un redémarrage du coordinateur ?
-- Déploiement du coordinateur sur 192.168.0.40 (Docker) : à faire.
+- Persistance de la file (SQLite) pour survivre à un redémarrage de l'application ?
+- Pare-feu Windows : autoriser le port 8420 en entrée sur le PC pour qu'ALI rejoigne l'application.
 - Postes partagés sous Windows : le bureau seul occupe ~15 % du GPU ; seuils de pause (40 % / 20 %) à valider avec un vrai jeu.
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
 - Travail à la chaîne : encoder le prompt suivant sur CPU pendant que le GPU débruite rendrait l'encodeur CPU rentable pour des séries de prompts différents (ALI : ~6,3 s/image au lieu de 8,4 s).
@@ -228,6 +228,7 @@ Simulation (32 jobs, durées mesurées) : PC seul 3,10 s/image ; PC + ALI 2,42�
 | 2026-12-05 | Encodeur sur CPU (FP32) ajouté au planificateur, imposable par `--quant text_encoder=cpu`. Sur ALI (5800X) : 6,3 s par prompt nouveau, plus lent que l'offload (+3,4 s) ; le planificateur garde l'offload. Intérêt réel : libérer la VRAM et, plus tard, encoder en parallèle du débruitage. Le BF16 sur CPU est à proscrire sans AVX-512 (29 s). |
 | 2026-12-05 | Phase 2 : coordinateur FastAPI (file en mémoire, registre, API /v1 + OpenAPI), workers en mode « pull » (attente longue), étapes encode / denoise / decode réparties par ordonnancement par liste (fin prévue la plus tôt, tâche gardée pour un worker rapide bientôt libre), repli sur worker silencieux, tâche ratée confiée à un autre worker, réenregistrement automatique après redémarrage du coordinateur, pause des postes partagés (utilisation GPU) avec libération de la VRAM, estimations de durée conservées par worker. Chargement partiel des composants selon les rôles. Mesure PC + ALI : 3,28 → 2,50 s/image. |
 | 2026-12-05 | Anticipation : le coordinateur simule toute la file (étapes futures comprises) ; un job à démarrer est confié en entier au worker qui le finira le plus tôt (ou réparti étape par étape si aucun worker n'a tous les rôles), un job commencé reste sur sa machine (affinité). La répartition étape par étape seule laissait le PC inactif en attendant un décodage qui lui était réservé. Simulateur à événements discrets dans les tests. Mesures réelles : 2,42 s/image (offload) et 2,62 s/image (encodeur CPU), contre 3,28 s pour le PC seul. |
+| 2026-12-05 | Décision : pas de n8n ni de coordinateur séparé — tout reste dans la même application. `fresque serve` (lancé par un double-clic sur `fresque.bat`) réunit coordinateur, API et worker local dans un seul processus ; les autres machines la rejoignent avec `fresque worker`. L'éditeur graphique (Phase 3) sera servi par cette même application. |
 
 ---
 

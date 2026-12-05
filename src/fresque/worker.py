@@ -290,8 +290,8 @@ class Worker:
                 self.register()
                 break
             except Exception as exc:
-                log.warning("coordinateur injoignable (%s), nouvel essai dans 5 s", exc)
-                time.sleep(5)
+                log.warning("coordinateur injoignable (%s), nouvel essai dans 2 s", exc)
+                time.sleep(2)
         threading.Thread(target=self._heartbeat_loop, daemon=True).start()
         while not self._stop.is_set():
             try:
