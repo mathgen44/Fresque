@@ -7,10 +7,28 @@ Alternative légère à ComfyUI, avec FLUX.2 Klein comme premier modèle cible.
 
 ## Démarrage rapide (Windows)
 
-**Double-cliquer sur `fresque.bat`** lance l'application : l'API (sur
-`http://localhost:8420`, documentation sur `/docs`) et le calcul sur cette machine,
-en poste partagé (pause automatique pendant les jeux). Tout est dans la même
-application ; d'autres machines peuvent la rejoindre (voir *Génération distribuée*).
+**Double-cliquer sur `fresque.bat`** lance l'application, puis ouvrir
+**http://localhost:8420** : l'éditeur graphique, l'API (documentation sur `/docs`)
+et le calcul sur cette machine, en poste partagé (pause automatique pendant les
+jeux). Tout est dans la même application ; d'autres machines peuvent la rejoindre
+(voir *Génération distribuée*).
+
+## Éditeur graphique
+
+Les workflows s'assemblent en nœuds : **Modèle → Encodage du prompt → Débruitage →
+Décodage VAE → Enregistrer l'image**. Clic droit sur le fond pour ajouter un nœud ;
+on relie une sortie à une entrée de même couleur. **▶ Lancer** (Ctrl+Entrée) envoie le
+workflow : chaque nœud affiche son état, le worker qui l'exécute et la progression,
+et l'image apparaît dans « Enregistrer l'image » (double-clic pour l'ouvrir en grand).
+Une erreur (prompt vide, entrée non reliée…) est signalée sur le nœud concerné.
+
+Les workflows sont enregistrés en JSON dans `workflows/` (versionnables) ; un
+exemple, *Exemple simple*, est fourni. Le format d'exécution (`POST /v1/runs`) peut
+aussi être envoyé par un script.
+
+Les nœuds sont déclarés en Python dans [`src/fresque/nodes.py`](src/fresque/nodes.py)
+avec le décorateur `@node` (entrées et sorties typées, widgets) ; l'éditeur les
+construit à partir du schéma exporté (`GET /v1/nodes`).
 
 Autres commandes :
 

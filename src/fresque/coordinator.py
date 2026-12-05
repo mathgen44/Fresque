@@ -62,6 +62,7 @@ class Task:
     output_blob: str | None = None
     leased_at: float | None = None
     duration_s: float | None = None
+    progress: float | None = None  # 0 → 1, déclaré par le worker pendant l'étape
     failed_on: set[str] = field(default_factory=set)  # workers qui ont échoué dessus
 
 
@@ -147,7 +148,7 @@ class Coordinator:
             request=job.request,
             tasks=[
                 TaskView(kind=t.kind, state=t.state, worker=t.worker, attempts=t.attempts,
-                         duration_s=t.duration_s)
+                         duration_s=t.duration_s, progress=t.progress)
                 for t in job.tasks
             ],
             created_at=job.created_at,
@@ -245,6 +246,10 @@ class Coordinator:
             raise CoordinatorError(409, f"la tâche {task_id} n'est pas attribuée à {name}")
         return w, task
 
+    def progress(self, name: str, task_id: str, value: float) -> None:
+        _, task = self._running_task(name, task_id)
+        task.progress = max(0.0, min(1.0, value))
+
     def complete(self, name: str, task_id: str, data: bytes, duration_s: float | None) -> None:
         w, task = self._running_task(name, task_id)
         job = self.jobs[task.job_id]
@@ -283,7 +288,7 @@ class Coordinator:
         if task.attempts >= self.max_attempts:
             self._fail_job(job, f"abandon après {task.attempts} essais ({reason})")
             return
-        task.state, task.worker, task.leased_at = State.QUEUED, None, None
+        task.state, task.worker, task.leased_at, task.progress = State.QUEUED, None, None, None
         job.error = reason  # dernier incident, informatif
         if task not in self.ready:
             self.ready.append(task)
@@ -425,7 +430,9 @@ class Coordinator:
 # --- API HTTP ---------------------------------------------------------------------
 
 
-def create_app(coordinator: Coordinator | None = None):
+def create_app(coordinator: Coordinator | None = None, workflows_dir=None):
+    """Application HTTP : API du coordinateur, de l'éditeur, et page web de l'éditeur.
+    `workflows_dir` : dossier des workflows enregistrés (défaut : ./workflows)."""
     from fastapi import FastAPI, HTTPException, Query, Request, Response
     from fastapi.responses import JSONResponse
 
@@ -525,4 +532,79 @@ def create_app(coordinator: Coordinator | None = None):
     def fail(task_id: str, failure: TaskFailure, worker: str = Query(...)):
         coord.fail(worker, task_id, failure)
 
+    @app.post(f"{API_PREFIX}/tasks/{{task_id}}/progress", status_code=204, tags=["workers"])
+    def progress(task_id: str, value: float = Query(..., ge=0, le=1), worker: str = Query(...)):
+        coord.progress(worker, task_id, value)
+
+    _add_editor_routes(app, coord, workflows_dir)
     return app
+
+
+def _add_editor_routes(app, coord: Coordinator, workflows_dir):
+    """Éditeur graphique : schéma des nœuds, exécutions, workflows enregistrés, page web."""
+    from pathlib import Path
+    from typing import Annotated
+
+    from fastapi import Body, HTTPException
+    from fastapi.responses import FileResponse, JSONResponse
+    from fastapi.staticfiles import StaticFiles
+
+    from fresque import nodes
+    from fresque.workflow import CompileError, Runs, RunView, Workflow, WorkflowStore
+
+    runs = Runs(coord)
+    store = WorkflowStore(Path(workflows_dir or "workflows"))
+    app.state.runs, app.state.workflows = runs, store
+    web = Path(__file__).parent / "web"
+
+    @app.get(f"{API_PREFIX}/nodes", tags=["éditeur"], summary="Schéma des nœuds disponibles")
+    def node_schema():
+        served = sorted({w.reg.model for w in coord.workers.values() if coord.alive(w)})
+        return nodes.schema({"models": served or [nodes.DEFAULT_MODEL]})
+
+    @app.post(f"{API_PREFIX}/runs", response_model=RunView, status_code=201, tags=["éditeur"],
+              summary="Lancer un workflow (format d'exécution)")
+    def run_workflow(workflow: Workflow):
+        try:
+            return runs.view(runs.submit(workflow))
+        except CompileError as exc:
+            return JSONResponse({"detail": str(exc), "node": exc.node}, status_code=422)
+
+    @app.get(f"{API_PREFIX}/runs/{{run_id}}", response_model=RunView, tags=["éditeur"])
+    def get_run(run_id: str):
+        return runs.view(runs.get(run_id))
+
+    @app.get(f"{API_PREFIX}/workflows", tags=["éditeur"], summary="Workflows enregistrés")
+    def list_workflows():
+        return store.list()
+
+    @app.get(f"{API_PREFIX}/workflows/{{name}}", tags=["éditeur"])
+    def load_workflow(name: str):
+        try:
+            return store.load(name)
+        except FileNotFoundError:
+            raise HTTPException(404, f"workflow inconnu : {name}") from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.put(f"{API_PREFIX}/workflows/{{name}}", status_code=204, tags=["éditeur"])
+    def save_workflow(name: str, graph: Annotated[dict, Body()]):
+        try:
+            store.save(name, graph)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.delete(f"{API_PREFIX}/workflows/{{name}}", status_code=204, tags=["éditeur"])
+    def delete_workflow(name: str):
+        try:
+            store.delete(name)
+        except FileNotFoundError:
+            raise HTTPException(404, f"workflow inconnu : {name}") from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(web / "index.html")
+
+    app.mount("/ui", StaticFiles(directory=web), name="ui")

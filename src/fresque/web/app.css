@@ -1,0 +1,114 @@
+:root {
+  --bg: #1b1d21;
+  --panel: #23262c;
+  --border: #33373f;
+  --text: #e6e6e6;
+  --muted: #8a909c;
+  --accent: #6aa9ff;
+  --ok: #5cc98a;
+  --warn: #e3b341;
+  --err: #ef6a6a;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow: hidden;
+}
+
+#toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand { font-weight: 700; letter-spacing: .02em; margin-right: 8px; }
+#workflow-name { font-weight: 500; }
+.spacer { flex: 1; }
+.muted { color: var(--muted); }
+
+button, select {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #2c3037;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover, select:hover { border-color: #4a505b; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #0d1726; font-weight: 600; }
+button.primary:hover { filter: brightness(1.08); }
+button:disabled { opacity: .5; cursor: default; }
+
+#stage { position: relative; height: calc(100% - 44px); display: flex; }
+#graph { flex: 1; min-width: 0; display: block; outline: none; }
+
+#panel {
+  width: 260px;
+  padding: 12px;
+  overflow-y: auto;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+#panel h2 {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--muted);
+}
+#panel section + section { margin-top: 18px; }
+#panel p { margin: 0; color: var(--muted); font-size: 13px; }
+
+#workers { list-style: none; margin: 0; padding: 0; }
+#workers li { padding: 6px 0; border-bottom: 1px solid var(--border); }
+#workers li:last-child { border-bottom: 0; }
+.worker-name { font-weight: 600; }
+.worker-detail { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.dot.idle { background: var(--ok); }
+.dot.busy { background: var(--accent); }
+.dot.paused { background: var(--warn); }
+.dot.down { background: var(--err); }
+
+#run-status .bar { height: 6px; margin-top: 6px; background: #30343b; border-radius: 3px; overflow: hidden; }
+#run-status .bar > div { height: 100%; background: var(--accent); transition: width .3s; }
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  max-width: min(640px, calc(100% - 32px));
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #30343b;
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s;
+}
+#toast.show { opacity: 1; }
+#toast.error { border-color: var(--err); }
+
+/* Saisie des prompts (fenêtre de LiteGraph) : plus large, plusieurs lignes. */
+.graphdialog textarea.value { width: 420px; height: 120px; font: inherit; }
+
+@media (max-width: 760px) {
+  #panel { display: none; }
+  #btn-save-as { display: none; }
+}

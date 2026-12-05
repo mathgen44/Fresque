@@ -52,6 +52,7 @@ class TaskView(BaseModel):
     worker: str | None = None
     attempts: int = 0
     duration_s: float | None = None  # temps d'exécution déclaré par le worker
+    progress: float | None = None  # 0 → 1 pendant l'exécution
 
 
 class JobView(BaseModel):

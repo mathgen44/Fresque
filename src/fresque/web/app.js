@@ -1,0 +1,548 @@
+/* Éditeur Fresque : nœuds construits à partir du schéma déclaré en Python
+   (GET /v1/nodes), exécution via POST /v1/runs, suivi en direct par nœud. */
+(() => {
+  "use strict";
+
+  const API = "/v1";
+  const STORAGE_KEY = "fresque.brouillon";
+  const STATE_COLORS = { queued: "#8a909c", running: "#6aa9ff", done: "#5cc98a", failed: "#ef6a6a" };
+  const STATE_LABELS = { queued: "en file", running: "en cours", done: "terminé", failed: "échec" };
+  const CATEGORY_COLORS = {
+    "Modèles": ["#3d3550", "#2e2a38"],
+    "Génération": ["#2f3f52", "#262e38"],
+    "Sorties": ["#2f4a40", "#25332d"],
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  let schema = null;
+  let graph, canvas;
+  let currentName = null;
+  let dirty = false;
+  let currentRun = null;
+  let pollTimer = null;
+
+  // --- Utilitaires -------------------------------------------------------------------
+
+  async function api(path, options = {}) {
+    const res = await fetch(API + path, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+    if (!res.ok) {
+      let body = {};
+      try { body = await res.json(); } catch (_) { /* réponse non JSON */ }
+      const err = new Error(body.detail || `${res.status} ${res.statusText}`);
+      err.node = body.node;
+      throw err;
+    }
+    return res.status === 204 ? null : res.json();
+  }
+
+  let toastTimer = null;
+  function toast(message, isError = false) {
+    const el = $("#toast");
+    el.textContent = message;
+    el.classList.toggle("error", isError);
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), isError ? 6000 : 3000);
+  }
+
+  function setDirty(value) {
+    dirty = value;
+    $("#dirty").hidden = !value;
+  }
+
+  function setName(name) {
+    currentName = name;
+    $("#workflow-name").textContent = name || "sans titre";
+    document.title = name ? `${name} — Fresque` : "Fresque";
+  }
+
+  // --- Nœuds à partir du schéma --------------------------------------------------------
+
+  function registerNodes() {
+    LiteGraph.clearRegisteredTypes();
+    for (const [type, color] of Object.entries(schema.types)) {
+      LGraphCanvas.link_type_colors[type] = color;
+    }
+    for (const spec of schema.nodes) {
+      function FresqueNode() {
+        this.fspec = spec;
+        this.serialize_widgets = true;  // sinon LiteGraph n'enregistre pas les valeurs
+        this.fwidgets = {};
+        this.fstatus = null;
+        this.fimages = [];
+        for (const port of spec.inputs) this.addInput(port.name, port.type, { label: port.label });
+        for (const port of spec.outputs) this.addOutput(port.name, port.type, { label: port.label });
+        for (const w of spec.widgets) this.fwidgets[w.name] = addWidget(this, w);
+        const colors = CATEGORY_COLORS[spec.category];
+        if (colors) { this.color = colors[0]; this.bgcolor = colors[1]; }
+        this.size = this.computeSize();
+        // Largeur selon le contenu : libellé + valeur des widgets texte et listes.
+        const textWidth = Math.max(0, ...spec.widgets
+          .filter((w) => w.kind === "text" || w.kind === "combo")
+          .map((w) => (w.label.length + String(w.default).length) * 7 + 70));
+        this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, spec.terminal ? 300 : 240));
+        if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
+      }
+      FresqueNode.title = spec.title;
+      FresqueNode.desc = spec.description;
+      FresqueNode.prototype.onDrawForeground = drawStatus;
+      FresqueNode.prototype.onDrawBackground = drawImages;
+      FresqueNode.prototype.onDblClick = openImage;
+      LiteGraph.registerNodeType(`${spec.category}/${spec.type}`, FresqueNode);
+    }
+  }
+
+  function addWidget(node, w) {
+    const changed = () => setDirty(true);
+    switch (w.kind) {
+      case "int":
+      case "float": {
+        const isInt = w.kind === "int";
+        // LiteGraph incrémente de 0,1 × step : on lui passe 10 × le pas voulu.
+        const widget = node.addWidget("number", w.name, w.default, (v) => {
+          let value = isInt ? Math.round(v / (w.step || 1)) * (w.step || 1) : v;
+          if (w.min !== null) value = Math.max(w.min, value);
+          if (w.max !== null) value = Math.min(w.max, value);
+          widget.value = isInt ? value : Math.round(value * 1000) / 1000;
+          changed();
+        }, { min: w.min, max: w.max, step: (w.step || 1) * 10, precision: isInt ? 0 : 2 });
+        widget.label = w.label;
+        return widget;
+      }
+      case "combo": {
+        const widget = node.addWidget("combo", w.name, w.default, changed, { values: w.options });
+        widget.label = w.label;
+        return widget;
+      }
+      case "toggle": {
+        const widget = node.addWidget("toggle", w.name, w.default, changed);
+        widget.label = w.label;
+        return widget;
+      }
+      default: {
+        const widget = node.addWidget("text", w.name, w.default, changed,
+          { multiline: w.multiline });
+        widget.label = w.label;
+        return widget;
+      }
+    }
+  }
+
+  // --- Affichage de l'état d'exécution sur les nœuds ----------------------------------------
+
+  function drawStatus(ctx) {
+    const st = this.fstatus;
+    if (!st) return;
+    const titleH = LiteGraph.NODE_TITLE_HEIGHT;
+    const color = STATE_COLORS[st.state] || STATE_COLORS.queued;
+    // Barre de progression sous le titre.
+    ctx.fillStyle = "rgba(0,0,0,.35)";
+    ctx.fillRect(0, -3, this.size[0], 3);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, -3, this.size[0] * Math.max(0, Math.min(1, st.progress || 0)), 3);
+    // Étiquette au-dessus du nœud : état, worker(s), avancement.
+    let label = STATE_LABELS[st.state] || "";
+    if (st.workers && st.workers.length) label += ` · ${st.workers.join(", ")}`;
+    if (st.total > 1) label += ` · ${st.done}/${st.total}`;
+    if (st.error && !this.fspec.terminal) label += ` : ${st.error}`;
+    else if (st.state === "running" && st.progress) label += ` · ${Math.round(st.progress * 100)} %`;
+    ctx.font = "12px system-ui, sans-serif";
+    const w = ctx.measureText(label).width + 16;
+    const y = -titleH - 24;
+    ctx.fillStyle = "rgba(20,22,26,.92)";
+    roundRect(ctx, 0, y, w, 20, 10);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(10, y + 10, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#e6e6e6";
+    ctx.fillText(label, 18, y + 14);
+    if (st.state === "failed") {
+      ctx.strokeStyle = STATE_COLORS.failed;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-1, -titleH - 1, this.size[0] + 2, this.size[1] + titleH + 2);
+    }
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawImages(ctx) {
+    if (!this.fspec.terminal) return;
+    const top = (this.widgets ? this.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 16;
+    const areaW = this.size[0] - 16;
+    const areaH = this.size[1] - top - 8;
+    if (areaH < 40) return;
+    const img = this.fimages[this.fimages.length - 1];
+    if (!img || !img.complete || !img.naturalWidth) {
+      ctx.fillStyle = "#8a909c";
+      ctx.font = "12px system-ui, sans-serif";
+      const msg = this.fstatus && this.fstatus.error ? this.fstatus.error : "l'image apparaîtra ici";
+      wrapText(ctx, msg, 8, top + 16, areaW, 16);
+      return;
+    }
+    const scale = Math.min(areaW / img.naturalWidth, areaH / img.naturalHeight);
+    const w = img.naturalWidth * scale;
+    const h = img.naturalHeight * scale;
+    ctx.drawImage(img, 8 + (areaW - w) / 2, top, w, h);
+    if (this.fimages.length > 1) {
+      ctx.fillStyle = "rgba(20,22,26,.85)";
+      roundRect(ctx, 12, top + 4, 64, 18, 9);
+      ctx.fill();
+      ctx.fillStyle = "#e6e6e6";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.fillText(`${this.fimages.length} images`, 18, top + 17);
+    }
+  }
+
+  function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+    let line = "";
+    for (const word of String(text).split(" ")) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width > maxWidth && line) {
+        ctx.fillText(line, x, y);
+        line = word;
+        y += lineHeight;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, x, y);
+  }
+
+  function openImage() {
+    const img = this.fimages && this.fimages[this.fimages.length - 1];
+    if (img) window.open(img.src, "_blank", "noopener");
+  }
+
+  // --- Graphe par défaut, sérialisation ---------------------------------------------------
+
+  function nodeType(type) {
+    const spec = schema.nodes.find((n) => n.type === type);
+    return `${spec.category}/${spec.type}`;
+  }
+
+  function defaultGraph() {
+    graph.clear();
+    const add = (type, x, y) => {
+      const n = LiteGraph.createNode(nodeType(type));
+      n.pos = [x, y];
+      graph.add(n);
+      return n;
+    };
+    const model = add("LoadModel", 0, 0);
+    const encode = add("EncodePrompt", 0, 120);
+    const denoise = add("Denoise", 500, 0);
+    const decode = add("DecodeVAE", 500, 230);
+    const save = add("SaveImage", 800, 0);
+    model.connect(0, encode, 0);
+    encode.connect(0, denoise, 0);
+    denoise.connect(0, decode, 0);
+    decode.connect(0, save, 0);
+  }
+
+  /** Cadre la vue sur l'ensemble des nœuds (sans agrandir au-delà de 100 %). */
+  function fitView() {
+    const nodes = graph._nodes;
+    if (!nodes.length) return;
+    const titleH = LiteGraph.NODE_TITLE_HEIGHT;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of nodes) {
+      minX = Math.min(minX, n.pos[0]);
+      minY = Math.min(minY, n.pos[1] - titleH - 30);  // place pour l'étiquette d'état
+      maxX = Math.max(maxX, n.pos[0] + n.size[0]);
+      maxY = Math.max(maxY, n.pos[1] + n.size[1]);
+    }
+    const margin = 40;
+    const w = canvas.canvas.width, h = canvas.canvas.height;
+    const scale = Math.min(1, (w - 2 * margin) / (maxX - minX), (h - 2 * margin) / (maxY - minY));
+    canvas.ds.scale = scale;
+    canvas.ds.offset[0] = (w / scale - (maxX - minX)) / 2 - minX;
+    canvas.ds.offset[1] = (h / scale - (maxY - minY)) / 2 - minY;
+    canvas.setDirty(true, true);
+  }
+
+  /** Format d'exécution attendu par POST /v1/runs. */
+  function toWorkflow() {
+    const nodes = {};
+    for (const node of graph._nodes) {
+      if (!node.fspec) continue;
+      const widgets = {};
+      for (const [name, w] of Object.entries(node.fwidgets)) widgets[name] = w.value;
+      const inputs = {};
+      (node.inputs || []).forEach((slot) => {
+        if (slot.link == null) return;
+        const link = graph.links[slot.link];
+        const origin = graph.getNodeById(link.origin_id);
+        inputs[slot.name] = { node: String(origin.id), output: origin.outputs[link.origin_slot].name };
+      });
+      nodes[String(node.id)] = { type: node.fspec.type, widgets, inputs };
+    }
+    return { nodes };
+  }
+
+  function serialize() {
+    return { fresque: { version: 1 }, graph: graph.serialize() };
+  }
+
+  function load(data, name) {
+    graph.clear();
+    graph.configure(data.graph || data);
+    for (const node of graph._nodes) {
+      // Les valeurs restaurées par LiteGraph sont dans node.widgets : on resynchronise.
+      if (node.fspec && node.widgets) {
+        node.fspec.widgets.forEach((w, i) => { if (node.widgets[i]) node.fwidgets[w.name] = node.widgets[i]; });
+      }
+    }
+    setName(name);
+    setDirty(false);
+    clearStatuses();
+    fitView();
+  }
+
+  function saveDraft() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ name: currentName, data: serialize() }));
+    } catch (_) { /* stockage indisponible : sans importance */ }
+  }
+
+  function loadDraft() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      const draft = JSON.parse(raw);
+      load(draft.data, draft.name);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // --- Workflows enregistrés --------------------------------------------------------------
+
+  async function refreshList() {
+    const select = $("#open-select");
+    const items = await api("/workflows");
+    select.innerHTML = '<option value="">Ouvrir…</option>';
+    for (const item of items) {
+      const opt = document.createElement("option");
+      opt.value = item.name;
+      opt.textContent = item.name;
+      select.appendChild(opt);
+    }
+  }
+
+  async function save(askName) {
+    let name = currentName;
+    if (askName || !name) {
+      name = prompt("Nom du workflow :", name || "mon workflow");
+      if (!name) return;
+      name = name.trim();
+    }
+    try {
+      await api(`/workflows/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify(serialize()) });
+      setName(name);
+      setDirty(false);
+      saveDraft();
+      await refreshList();
+      toast(`« ${name} » enregistré`);
+    } catch (e) {
+      toast(`Enregistrement impossible : ${e.message}`, true);
+    }
+  }
+
+  async function open(name) {
+    if (!name) return;
+    if (dirty && !confirm("Abandonner les modifications non enregistrées ?")) return;
+    try {
+      load(await api(`/workflows/${encodeURIComponent(name)}`), name);
+      toast(`« ${name} » ouvert`);
+    } catch (e) {
+      toast(`Ouverture impossible : ${e.message}`, true);
+    }
+  }
+
+  // --- Exécution et suivi -------------------------------------------------------------------
+
+  function clearStatuses() {
+    for (const node of graph._nodes) { node.fstatus = null; node.fimages = []; }
+  }
+
+  async function run() {
+    const btn = $("#btn-run");
+    btn.disabled = true;
+    clearStatuses();
+    try {
+      const view = await api("/runs", { method: "POST", body: JSON.stringify(toWorkflow()) });
+      currentRun = view.id;
+      applyRun(view);
+      poll();
+    } catch (e) {
+      btn.disabled = false;
+      if (e.node) {
+        const node = graph.getNodeById(Number(e.node));
+        if (node) {
+          const error = e.message.replace(`${node.fspec.title} : `, "");
+          node.fstatus = { state: "failed", error, progress: 0 };
+          canvas.centerOnNode(node);
+        }
+      }
+      toast(e.message, true);
+      $("#run-status").textContent = `non lancé : ${e.message}`;
+      canvas.setDirty(true, true);
+    }
+  }
+
+  function poll() {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      try {
+        const view = await api(`/runs/${currentRun}`);
+        applyRun(view);
+        if (view.state === "done" || view.state === "failed") {
+          $("#btn-run").disabled = false;
+          toast(view.state === "done" ? "Génération terminée" : "La génération a échoué", view.state === "failed");
+          return;
+        }
+      } catch (e) {
+        toast(`Suivi interrompu : ${e.message}`, true);
+        $("#btn-run").disabled = false;
+        return;
+      }
+      poll();
+    }, 400);
+  }
+
+  function applyRun(view) {
+    let done = 0;
+    let total = 0;
+    for (const [id, st] of Object.entries(view.nodes)) {
+      const node = graph.getNodeById(Number(id));
+      if (!node) continue;
+      node.fstatus = st;
+      if (node.fspec.terminal) {
+        done += st.done;
+        total += st.total;
+        const known = new Set(node.fimages.map((img) => img.dataset.url));
+        for (const url of st.images) {
+          if (known.has(url)) continue;
+          const img = new Image();
+          img.dataset.url = url;
+          img.onload = () => canvas.setDirty(true, true);
+          img.src = url;
+          node.fimages.push(img);
+        }
+      }
+    }
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    $("#run-status").innerHTML =
+      `<div>${STATE_LABELS[view.state]} — ${done}/${total} image(s)</div>` +
+      `<div class="bar"><div style="width:${pct}%"></div></div>`;
+    canvas.setDirty(true, true);
+  }
+
+  // --- Workers ----------------------------------------------------------------------------
+
+  async function refreshWorkers() {
+    try {
+      const workers = await api("/workers");
+      const list = $("#workers");
+      list.innerHTML = "";
+      if (!workers.length) {
+        list.innerHTML = '<li class="muted">aucun worker connecté</li>';
+        return;
+      }
+      for (const w of workers) {
+        const state = !w.alive ? "down" : w.paused ? "paused" : w.busy_with ? "busy" : "idle";
+        const text = { down: "injoignable", paused: w.pause_reason || "en pause",
+          busy: "occupé", idle: "disponible" }[state];
+        const li = document.createElement("li");
+        li.title = w.plan;
+        li.innerHTML = `<div><span class="dot ${state}"></span><span class="worker-name"></span></div>
+          <div class="worker-detail"></div>`;
+        li.querySelector(".worker-name").textContent = w.name;
+        li.querySelector(".worker-detail").textContent =
+          `${text} · ${w.roles.join(", ")} · ${w.completed} tâche(s)`;
+        list.appendChild(li);
+      }
+    } catch (_) {
+      /* application momentanément injoignable : on réessaie */
+    }
+  }
+
+  // --- Démarrage -------------------------------------------------------------------------
+
+  function resize() {
+    const stage = $("#stage");
+    const panel = $("#panel");
+    const width = stage.clientWidth - (panel.offsetParent ? panel.offsetWidth : 0);
+    canvas.resize(width, stage.clientHeight);
+  }
+
+  async function start() {
+    LiteGraph.dialog_close_on_mouse_leave = false;
+    LiteGraph.search_hide_on_mouse_leave = false;
+    LiteGraph.release_link_on_empty_shows_menu = true;
+    // Fenêtre de saisie de LiteGraph : titre en français.
+    const basePrompt = LGraphCanvas.prototype.prompt;
+    LGraphCanvas.prototype.prompt = function (title, ...rest) {
+      return basePrompt.call(this, title === "Value" ? "Valeur" : title, ...rest);
+    };
+    schema = await api("/nodes");
+    registerNodes();
+
+    graph = new LGraph();
+    canvas = new LGraphCanvas("#graph", graph);
+    canvas.allow_searchbox = true;
+    canvas.show_info = false;
+    canvas.render_canvas_border = false;
+    graph.onNodeAdded = () => setDirty(true);
+    graph.onNodeRemoved = () => setDirty(true);
+    graph.onConnectionChange = () => setDirty(true);
+    window.addEventListener("resize", resize);
+    resize();
+
+    if (!loadDraft()) {
+      defaultGraph();
+      setName(null);
+      setDirty(false);
+      fitView();
+    }
+    graph.start();
+    setInterval(() => { if (dirty) saveDraft(); }, 3000);
+
+    $("#btn-new").onclick = () => {
+      if (dirty && !confirm("Abandonner les modifications non enregistrées ?")) return;
+      defaultGraph();
+      setName(null);
+      setDirty(false);
+      clearStatuses();
+      fitView();
+    };
+    $("#btn-save").onclick = () => save(false);
+    $("#btn-save-as").onclick = () => save(true);
+    $("#btn-run").onclick = run;
+    $("#open-select").onchange = (e) => { open(e.target.value); e.target.value = ""; };
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(false); }
+    });
+
+    await refreshList();
+    refreshWorkers();
+    setInterval(refreshWorkers, 3000);
+  }
+
+  start().catch((e) => toast(`Démarrage impossible : ${e.message}`, true));
+})();

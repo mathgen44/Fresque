@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fresque</title>
+  <link rel="stylesheet" href="/ui/vendor/litegraph/litegraph.css">
+  <link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+  <header id="toolbar">
+    <span class="brand">Fresque</span>
+    <span id="workflow-name" title="Workflow en cours">sans titre</span>
+    <span id="dirty" class="muted" hidden>• modifié</span>
+    <div class="spacer"></div>
+    <button id="btn-new" title="Nouveau workflow">Nouveau</button>
+    <select id="open-select" title="Ouvrir un workflow enregistré">
+      <option value="">Ouvrir…</option>
+    </select>
+    <button id="btn-save" title="Enregistrer (Ctrl+S)">Enregistrer</button>
+    <button id="btn-save-as" title="Enregistrer sous un autre nom">Enregistrer sous…</button>
+    <button id="btn-run" class="primary" title="Lancer (Ctrl+Entrée)">▶ Lancer</button>
+  </header>
+  <main id="stage">
+    <canvas id="graph"></canvas>
+    <aside id="panel">
+      <section>
+        <h2>Workers</h2>
+        <ul id="workers"><li class="muted">aucun worker connecté</li></ul>
+      </section>
+      <section>
+        <h2>Exécution</h2>
+        <div id="run-status" class="muted">aucune exécution</div>
+      </section>
+      <section class="help">
+        <h2>Aide</h2>
+        <p>Clic droit sur le fond : ajouter un nœud. Glisser d'une sortie vers une entrée
+          de même couleur pour relier. Double-clic sur une image : l'ouvrir en grand.</p>
+      </section>
+    </aside>
+  </main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/ui/vendor/litegraph/litegraph.core.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

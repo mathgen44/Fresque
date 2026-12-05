@@ -23,8 +23,11 @@ class FakeEngine:
         self.calls.append("encode")
         return torch.full((1, 4, 8), float(len(prompt)), dtype=torch.bfloat16)
 
-    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings):
+    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings, progress=None):
         self.calls.append("denoise")
+        for i in range(steps):
+            if progress:
+                progress((i + 1) / steps)
         return embeds.float() + seed
 
     def decode(self, latents, timings):

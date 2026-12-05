@@ -38,7 +38,8 @@ ROLE_COMPONENTS = {
 
 class Engine(Protocol):
     def encode(self, prompt: str, timings): ...
-    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings): ...
+    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings,
+                progress=None): ...
     def decode(self, latents, timings): ...
     def release_vram(self) -> None: ...
 
@@ -220,11 +221,21 @@ class Worker:
             latents = self.engine.denoise(
                 embeds, width=req.width, height=req.height, steps=req.steps,
                 guidance=req.guidance, seed=req.seed, timings=timings,
+                progress=lambda f: self._report_progress(task.task_id, f),
             )
             return tensor_to_bytes(latents)
         latents = bytes_to_tensor(self._input(task))
         image = self.engine.decode(latents, timings)
         return self._png(image, task)
+
+    def _report_progress(self, task_id: str, fraction: float) -> None:
+        """Progression de l'étape en cours, pour l'éditeur ; un échec est sans gravité."""
+        try:
+            self.http.post(self._url(f"/tasks/{task_id}/progress"),
+                           params={"worker": self.reg.name, "value": round(fraction, 3)},
+                           timeout=2.0)
+        except Exception as exc:
+            log.debug("progression non transmise : %s", exc)
 
     def _png(self, image, task: TaskAssignment) -> bytes:
         from PIL.PngImagePlugin import PngInfo

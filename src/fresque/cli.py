@@ -150,7 +150,8 @@ def _cmd_coordinator(args: argparse.Namespace) -> int:
     host = args.host or cfg.coordinator.host
     port = args.port or cfg.coordinator.port
     print(f"Coordinateur sur http://{host}:{port} (API : /docs)")
-    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+    uvicorn.run(create_app(workflows_dir=cfg.workflows_path), host=host, port=port,
+                log_level="warning")
     return 0
 
 
@@ -235,7 +236,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     shown = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host
     print(f"Fresque sur http://{shown}:{port} (API : /docs)"
           f"{'' if host == '127.0.0.1' else ' — accessible depuis le réseau local'}")
-    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+    uvicorn.run(create_app(workflows_dir=cfg.workflows_path), host=host, port=port,
+                log_level="warning")
     return 0
 
 

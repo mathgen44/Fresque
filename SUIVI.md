@@ -100,7 +100,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | Encodeur de texte sur CPU | transformers en FP32 (BF16 émulé ×5 plus lent sans AVX-512) ; option `--quant text_encoder=cpu` | ✅ Mesuré |
 | File de tâches | File maison en mémoire (asyncio) ; tâches perdues si le coordinateur redémarre | ✅ Décidé |
 | Transport entre workers | HTTP + safetensors via le coordinateur ; workers en mode « pull » (aucun port ouvert) | ✅ Décidé |
-| Éditeur graphique | LiteGraph.js ou React Flow | ❓ Ouvert |
+| Éditeur graphique | LiteGraph.js 0.7.18 (MIT), intégré dans `src/fresque/web/vendor/` | ✅ Décidé |
 | Support Windows | Natif ou WSL2 | ❓ Ouvert |
 | Déploiement | Application unique (`fresque serve` / `fresque.bat`) sur la machine principale ; `fresque worker` sur les autres. Pas de coordinateur séparé ni de n8n | ✅ Décidé |
 | Configuration | Fichier YAML + variables d'environnement (`FRESQUE_<SECTION>_<CLÉ>`) | ✅ Décidé |
@@ -134,10 +134,10 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [x] API de génération documentée (OpenAPI sur `/docs`)
 
 ### Phase 3 — Éditeur graphique
-- [ ] Choix entre LiteGraph.js et React Flow
-- [ ] Déclaration des nœuds côté Python et export du schéma
-- [ ] Éditeur web : créer, enregistrer et lancer un workflow
-- [ ] Suivi en direct : progression, aperçu, worker utilisé
+- [x] Choix entre LiteGraph.js et React Flow → **LiteGraph.js 0.7.18**, intégré au dépôt (aucune compilation, fonctionne hors ligne)
+- [x] Déclaration des nœuds côté Python et export du schéma (`@node`, `GET /v1/nodes`)
+- [x] Éditeur web : créer, enregistrer et lancer un workflow (servi par l'application sur `/`)
+- [~] Suivi en direct : progression, aperçu, worker utilisé (état, worker et progression par nœud, image finale dans le nœud ; aperçu des latents en cours de débruitage à faire)
 
 ### Phase 4 — Nœuds avancés
 - [ ] Multi-référence (plusieurs images d'entrée)
@@ -159,6 +159,8 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Encodeurs de texte volumineux (ex. 24B pour FLUX.2 dev) : est-ce que l'exécution sur CPU est acceptable, ou faut-il du GGUF sur GPU ?
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
+- Éditeur : aperçu des latents pendant le débruitage, graine aléatoire à chaque lancement, édition du prompt directement dans le nœud (aujourd'hui via une fenêtre de saisie).
+- Graphe généralisé : aujourd'hui chaque chemin vers « Enregistrer l'image » devient un job encode → denoise → decode ; les nœuds de la Phase 4 (multi-référence, visages) demanderont un DAG de tâches quelconque.
 - Un worker n'exécute qu'une tâche à la fois : encoder sur CPU *et* débruiter sur GPU en parallèle sur la même machine ?
 - Persistance de la file (SQLite) pour survivre à un redémarrage de l'application ?
 - Pare-feu Windows : autoriser le port 8420 en entrée sur le PC pour qu'ALI rejoigne l'application.
@@ -229,6 +231,7 @@ Simulation (32 jobs, durées mesurées) : PC seul 3,10 s/image ; PC + ALI 2,42�
 | 2026-12-05 | Phase 2 : coordinateur FastAPI (file en mémoire, registre, API /v1 + OpenAPI), workers en mode « pull » (attente longue), étapes encode / denoise / decode réparties par ordonnancement par liste (fin prévue la plus tôt, tâche gardée pour un worker rapide bientôt libre), repli sur worker silencieux, tâche ratée confiée à un autre worker, réenregistrement automatique après redémarrage du coordinateur, pause des postes partagés (utilisation GPU) avec libération de la VRAM, estimations de durée conservées par worker. Chargement partiel des composants selon les rôles. Mesure PC + ALI : 3,28 → 2,50 s/image. |
 | 2026-12-05 | Anticipation : le coordinateur simule toute la file (étapes futures comprises) ; un job à démarrer est confié en entier au worker qui le finira le plus tôt (ou réparti étape par étape si aucun worker n'a tous les rôles), un job commencé reste sur sa machine (affinité). La répartition étape par étape seule laissait le PC inactif en attendant un décodage qui lui était réservé. Simulateur à événements discrets dans les tests. Mesures réelles : 2,42 s/image (offload) et 2,62 s/image (encodeur CPU), contre 3,28 s pour le PC seul. |
 | 2026-12-05 | Décision : pas de n8n ni de coordinateur séparé — tout reste dans la même application. `fresque serve` (lancé par un double-clic sur `fresque.bat`) réunit coordinateur, API et worker local dans un seul processus ; les autres machines la rejoignent avec `fresque worker`. L'éditeur graphique (Phase 3) sera servi par cette même application. |
+| 2026-12-06 | Phase 3 : éditeur graphique LiteGraph servi par l'application. Nœuds déclarés en Python (`@node` : entrées/sorties typées, widgets) et schéma exporté ; Modèle → Encodage → Débruitage → Décodage VAE → Enregistrer l'image. Deux formats comme ComfyUI : graphe de l'éditeur enregistré dans `workflows/` (versionnable) et format d'exécution validé côté Python (types, liaisons, boucles, paramètres) puis compilé en jobs. Suivi en direct par nœud (état, worker, progression du débruitage étape par étape), image affichée dans le nœud, erreur signalée sur le nœud fautif. Testé dans le navigateur avec le worker GPU. |
 
 ---
 

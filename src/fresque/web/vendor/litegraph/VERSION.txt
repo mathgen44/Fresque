@@ -1,0 +1,3 @@
+litegraph.js 0.7.18 (MIT) — https://www.npmjs.com/package/litegraph.js
+Fichiers : build/litegraph.core.js, css/litegraph.css, LICENSE
+Intégrité npm vérifiée : sha512-1WEwjOO58j4FcLX8DvsuMXM371MEq4Y+8pBr3q2pBhJ9nDkwBtBd9Gj6bxArBKhW6i42bSOyv9ybeuez6NAxoQ==

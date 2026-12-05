@@ -322,7 +322,9 @@ class Flux2Klein:
         timings.encode_s = time.perf_counter() - t0
         return embeds
 
-    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings):
+    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings,
+                progress=None):
+        """`progress(fraction)` est appelé après chaque étape de débruitage."""
         import torch
 
         t0 = time.perf_counter()
@@ -331,11 +333,18 @@ class Flux2Klein:
         embeds = embeds.to(self.device, torch.bfloat16)
         # Générateur CPU : même graine → même image, quelle que soit la machine.
         generator = torch.Generator("cpu").manual_seed(seed)
+
+        def on_step(_pipe, index, _timestep, tensors):
+            if progress is not None:
+                progress((index + 1) / steps)
+            return tensors
+
         latents = self.pipe(
             prompt=None, prompt_embeds=embeds,
             width=width, height=height,
             num_inference_steps=steps, guidance_scale=guidance,
             generator=generator, output_type="latent",
+            callback_on_step_end=on_step,
         ).images
         self._sync()
         timings.denoise_s = time.perf_counter() - t0
