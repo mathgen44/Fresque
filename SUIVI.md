@@ -98,8 +98,8 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | API | FastAPI | ✅ Décidé |
 | Moteur d'inférence | diffusers + torchao (INT8, FP8) + bitsandbytes (NF4) ; GGUF à évaluer pour 8 Go | ✅ Décidé |
 | Encodeur de texte sur CPU | transformers en FP32 (BF16 émulé ×5 plus lent sans AVX-512) ; option `--quant text_encoder=cpu` | ✅ Mesuré |
-| File de tâches | Redis + RQ / Celery, ou file maison | ❓ Ouvert |
-| Transport entre workers | HTTP + safetensors, ou gRPC | ❓ Ouvert |
+| File de tâches | File maison en mémoire (asyncio) ; tâches perdues si le coordinateur redémarre | ✅ Décidé |
+| Transport entre workers | HTTP + safetensors via le coordinateur ; workers en mode « pull » (aucun port ouvert) | ✅ Décidé |
 | Éditeur graphique | LiteGraph.js ou React Flow | ❓ Ouvert |
 | Support Windows | Natif ou WSL2 | ❓ Ouvert |
 | Déploiement | Docker (coordinateur, worker Linux) | 🟡 Probable |
@@ -126,12 +126,12 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [x] Séparation des étapes (encodeur de texte, débruitage, VAE) avec cache des embeddings (mémoire + disque) et gestionnaire de résidence VRAM
 
 ### Phase 2 — Distribué
-- [ ] Coordinateur : file de tâches, registre des workers
-- [ ] Worker : enregistrement, battement de cœur, exécution d'étapes
-- [ ] Transfert des embeddings et des latents entre workers
-- [ ] Planificateur v2 : répartition des étapes entre machines
-- [ ] Workers à usage partagé et repli automatique
-- [ ] API de génération documentée (OpenAPI)
+- [x] Coordinateur : file de tâches, registre des workers (`fresque coordinator`)
+- [x] Worker : enregistrement, battement de cœur, exécution d'étapes (`fresque worker`)
+- [x] Transfert des embeddings et des latents entre workers (safetensors via le coordinateur, copie locale réutilisée)
+- [~] Planificateur v2 : répartition des étapes entre machines (ordonnancement par liste fait ; anticipation des jobs complets à faire)
+- [~] Workers à usage partagé et repli automatique (repli et reprise après redémarrage validés ; pause GPU testée en unitaire, à valider en conditions de jeu)
+- [x] API de génération documentée (OpenAPI sur `/docs`)
 
 ### Phase 3 — Éditeur graphique
 - [ ] Choix entre LiteGraph.js et React Flow
@@ -159,6 +159,11 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Encodeurs de texte volumineux (ex. 24B pour FLUX.2 dev) : est-ce que l'exécution sur CPU est acceptable, ou faut-il du GGUF sur GPU ?
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
+- Ordonnancement : anticiper les jobs en file (réserver un job complet à un worker inactif) pour exploiter un GPU lent quand le rapide est saturé.
+- Un worker n'exécute qu'une tâche à la fois : encoder sur CPU *et* débruiter sur GPU en parallèle sur la même machine ?
+- Persistance de la file (SQLite) pour survivre à un redémarrage du coordinateur ?
+- Déploiement du coordinateur sur 192.168.0.40 (Docker) : à faire.
+- Postes partagés sous Windows : le bureau seul occupe ~15 % du GPU ; seuils de pause (40 % / 20 %) à valider avec un vrai jeu.
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
 - Travail à la chaîne : encoder le prompt suivant sur CPU pendant que le GPU débruite rendrait l'encodeur CPU rentable pour des séries de prompts différents (ALI : ~6,3 s/image au lieu de 8,4 s).
 - NVFP4 sur Blackwell : à réévaluer quand torchao le proposera sans dépendance supplémentaire sous Windows.
@@ -194,6 +199,14 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 
 Visuellement, tous les formats donnent une image propre ; le PSNR mesure l'écart à la référence, pas la qualité. Non utilisables ici : FP8 par ligne (non supporté sur sm_120), NVFP4 complet (requiert la bibliothèque mslk), NVFP4 poids seuls (lent, pic à 17,7 Go).
 
+### Distribué (FLUX.2 Klein 4B, 1024², 4 étapes, 8 prompts tous nouveaux, coordinateur sur ALI)
+
+| Configuration | Temps par image | Remarques |
+|---|---|---|
+| PC seul (5070 Ti) | 3,28 s | encodage 0,11 s + débruitage 2,58 s + VAE 0,42 s ; surcoût du coordinateur ~0,1 s/image |
+| **PC + ALI (3070, offload)** | **2,50 s (+31 %)** | ALI encode pendant que le PC débruite, et prend des jobs complets ; son débruitage monte à 6,5 s (va-et-vient encodeur / transformer) |
+| PC + ALI (encodeur CPU) | 3,23 s | ALI quasi inutilisé : encodage CPU 6 s, et aucun débruitage ne lui revient faute d'anticipation |
+
 ## 8. Journal
 
 | Date | Entrée |
@@ -209,6 +222,7 @@ Visuellement, tous les formats donnent une image propre ; le PSNR mesure l'écar
 | 2026-12-05 | Validation sur la VM ALI (RTX 3070 8 Go, Ubuntu) : installation par `uv sync`, plan automatique INT8 / INT8 / offload / tuiles 512 conforme aux tests, 4,96 s par image, cache quantifié fonctionnel (passes identiques à l'octet). 2,2 Go de VRAM restent inutilisés au pic : la marge est prudente sur 8 Go. |
 | 2026-12-05 | Encodeur de texte tronqué à 28 couches (seules les couches 9, 18, 27 sont utilisées) : embeddings identiques au bit près, −20 % de calcul, encodeur BF16 7,7 → 6,1 Go, INT8 4,2 → 3,4 Go. Cache quantifié en schéma v2. |
 | 2026-12-05 | Encodeur sur CPU (FP32) ajouté au planificateur, imposable par `--quant text_encoder=cpu`. Sur ALI (5800X) : 6,3 s par prompt nouveau, plus lent que l'offload (+3,4 s) ; le planificateur garde l'offload. Intérêt réel : libérer la VRAM et, plus tard, encoder en parallèle du débruitage. Le BF16 sur CPU est à proscrire sans AVX-512 (29 s). |
+| 2026-12-05 | Phase 2 : coordinateur FastAPI (file en mémoire, registre, API /v1 + OpenAPI), workers en mode « pull » (attente longue), étapes encode / denoise / decode réparties par ordonnancement par liste (fin prévue la plus tôt, tâche gardée pour un worker rapide bientôt libre), repli sur worker silencieux, tâche ratée confiée à un autre worker, réenregistrement automatique après redémarrage du coordinateur, pause des postes partagés (utilisation GPU) avec libération de la VRAM, estimations de durée conservées par worker. Chargement partiel des composants selon les rôles. Mesure PC + ALI : 3,28 → 2,50 s/image. |
 
 ---
 

@@ -45,6 +45,14 @@ class Residency:
         self.modules[name].to(device)
         self.transfer_s += time.perf_counter() - t0
 
+    def release_all(self) -> None:
+        """Renvoie tous les modèles en RAM (poste partagé qui se met en pause)."""
+        while self.resident:
+            name, _ = self.resident.popitem(last=False)
+            self._move(name, self.offload_device)
+        if self.release:
+            self.release()
+
     def ensure(self, name: str) -> None:
         """Garantit que `name` est sur le GPU, en évinçant d'autres modèles si besoin."""
         if name in self.resident:

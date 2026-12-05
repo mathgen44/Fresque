@@ -46,6 +46,35 @@ Les poids quantifiés sont enregistrés dans `cache/quantized/` au premier lance
 sans charger ni quantifier les poids BF16. Ce dossier peut être supprimé sans risque ;
 il est régénéré au besoin. `--no-cache` désactive les caches disque.
 
+## Génération distribuée
+
+Un **coordinateur** (sans GPU) reçoit les demandes et les découpe en trois étapes
+— encodage du prompt, débruitage, décodage — que des **workers** viennent chercher
+selon leurs rôles. Les workers n'ouvrent aucun port : ils se connectent au coordinateur.
+
+```bash
+# Machine coordinatrice (aucun GPU requis)
+uv sync --extra server
+uv run fresque coordinator --host 0.0.0.0 --port 8420
+
+# Chaque machine de calcul
+fresque.bat worker --coordinator http://<coordinateur>:8420 --name pc --shared
+uv run fresque worker --coordinator http://<coordinateur>:8420 --name ali
+
+# N'importe quel client
+uv run fresque submit --coordinator http://<coordinateur>:8420 --count 8 "un phare" "un renard"
+```
+
+- `--roles encode,denoise,decode` restreint les étapes acceptées (seuls les modèles
+  nécessaires sont chargés).
+- `--shared` : poste partagé (jeu, travail). Le worker se met en pause et libère sa
+  VRAM quand une autre application occupe le GPU, puis reprend.
+- Chaque tâche va au worker qui la terminera le plus tôt ; si un worker disparaît ou
+  échoue, ses tâches sont reprises par un autre.
+- API HTTP documentée sur `http://<coordinateur>:8420/docs` (création de job,
+  attente du résultat, image PNG, état des workers) — utilisable depuis n8n.
+- Pas d'authentification pour l'instant : réseau local ou VPN uniquement.
+
 ## Installation (développement)
 
 Seul prérequis : [uv](https://docs.astral.sh/uv/). uv télécharge lui-même le Python
@@ -55,7 +84,7 @@ du système n'est jamais utilisé.
 Choisir la variante PyTorch selon la machine :
 
 ```bash
-uv sync --extra cu128 --extra inference --extra quant   # GPU NVIDIA Ampere → Blackwell, pilote ≥ 570
+uv sync --extra cu128 --extra inference --extra quant --extra server   # GPU NVIDIA Ampere → Blackwell, pilote ≥ 570
 uv sync --extra cpu --extra inference                   # machine sans GPU NVIDIA
 ```
 

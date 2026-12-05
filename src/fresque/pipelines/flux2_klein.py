@@ -170,26 +170,34 @@ class Flux2Klein:
         cache_dir: Path | None = None,
         quant_cache_dir: Path | None = None,
         vae_tile: int = 1024,
+        components: tuple[str, ...] = COMPONENTS,
     ):
+        """`components` : composants à charger (un worker dédié à l'encodage n'a pas
+        besoin du transformer). Le VAE est toujours chargé — le débruitage utilise ses
+        statistiques de normalisation — mais ne va sur le GPU que s'il décode."""
         import torch
 
         from fresque import quant_cache
         from fresque.quantize import quantize_module
 
         self.strategy = strategy
-        self.formats = {c: "bf16" for c in QUANTIZABLE} | (formats or {})
+        self.components = tuple(components)
+        loaded_quantizable = [c for c in QUANTIZABLE if c in self.components]
+        self.formats = {c: "bf16" for c in loaded_quantizable} | {
+            c: f for c, f in (formats or {}).items() if c in loaded_quantizable
+        }
         self.cache = EmbeddingCache(cache_dir)
         # La révision (dossier snapshot) et le format de l'encodeur font partie de la
         # clé : un modèle mis à jour ou quantifié autrement n'a pas les mêmes embeddings.
         self._model_tag = {
             "model": model_dir.parent.parent.name,
             "revision": model_dir.name,
-            "text_encoder_format": self.formats["text_encoder"],
+            "text_encoder_format": self.formats.get("text_encoder", "none"),
         }
 
         # « cpu » n'est pas une quantification : l'encodeur tourne en FP32 sur le CPU
         # (le BF16 y est émulé, ~5× plus lent, sur les processeurs sans AVX-512).
-        self.text_encoder_on_cpu = self.formats["text_encoder"] == "cpu"
+        self.text_encoder_on_cpu = self.formats.get("text_encoder") == "cpu"
         quantized = {c: f for c, f in self.formats.items() if f not in ("bf16", "cpu")}
         if quantized and strategy not in ("gpu", "offload"):
             raise ValueError(f"quantification impossible avec la stratégie {strategy}")
@@ -210,7 +218,10 @@ class Flux2Klein:
             quant_cache.load_into(module, cache_files[name], quantized[name])
             preloaded[name] = module
 
-        pipe = _pipeline_class().from_pretrained(model_dir, dtype=torch.bfloat16, **preloaded)
+        skipped = {c: None for c in QUANTIZABLE if c not in self.components}
+        pipe = _pipeline_class().from_pretrained(
+            model_dir, dtype=torch.bfloat16, **preloaded, **skipped
+        )
         pipe.set_progress_bar_config(disable=True)
         # Décodage par tuiles : ne se déclenche qu'au-delà de `vae_tile` pixels et
         # plafonne le pic de VRAM du VAE (sans tuiles, 1536² réserve ~17,8 Go).
@@ -219,12 +230,14 @@ class Flux2Klein:
         pipe.vae.tile_latent_min_size = vae_tile // pipe.vae_scale_factor
         self.vae_tile = vae_tile
         self.pipe = pipe
-        if "text_encoder" not in preloaded:  # ceux du cache sont construits déjà tronqués
+        # Ceux du cache sont construits déjà tronqués.
+        if "text_encoder" in self.components and "text_encoder" not in preloaded:
             truncate_text_encoder(pipe.text_encoder)
         if self.text_encoder_on_cpu:
             pipe.text_encoder.to(torch.float32)
         gpu_components = [
-            n for n in COMPONENTS if not (n == "text_encoder" and self.text_encoder_on_cpu)
+            n for n in self.components
+            if not (n == "text_encoder" and self.text_encoder_on_cpu)
         ]
         modules = {n: getattr(pipe, n) for n in gpu_components}
         sizes = {n: s for n, s in component_sizes_mib(model_dir).items() if n in gpu_components}
@@ -265,6 +278,11 @@ class Flux2Klein:
     def _ensure(self, name: str) -> None:
         if self.residency:
             self.residency.ensure(name)
+
+    def release_vram(self) -> None:
+        """Renvoie les modèles en RAM : ils reviennent sur le GPU à la tâche suivante."""
+        if self.residency:
+            self.residency.release_all()
 
     @staticmethod
     def _sync() -> None:
@@ -309,6 +327,8 @@ class Flux2Klein:
 
         t0 = time.perf_counter()
         self._ensure("transformer")
+        # Les embeddings peuvent venir d'un autre worker (reçus en RAM).
+        embeds = embeds.to(self.device, torch.bfloat16)
         # Générateur CPU : même graine → même image, quelle que soit la machine.
         generator = torch.Generator("cpu").manual_seed(seed)
         latents = self.pipe(

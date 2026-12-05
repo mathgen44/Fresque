@@ -26,9 +26,11 @@ quant = [
     "torchao>=0.18",
     "bitsandbytes>=0.50",
 ]
+# Coordinateur (sans PyTorch) et communication des workers.
 server = [
-    "fastapi",
+    "fastapi>=0.115",
     "uvicorn[standard]",
+    "httpx>=0.27",
 ]
 
 [dependency-groups]

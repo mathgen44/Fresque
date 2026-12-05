@@ -1,0 +1,107 @@
+"""Messages échangés entre clients, coordinateur et workers (API HTTP /v1).
+
+Ce module ne dépend pas de PyTorch : le coordinateur peut tourner sur une machine
+sans GPU (conteneur léger).
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+API_PREFIX = "/v1"
+META_HEADER = "X-Fresque-Meta"  # métadonnées JSON accompagnant un résultat binaire
+
+
+class StepKind(StrEnum):
+    ENCODE = "encode"    # prompt → embeddings (safetensors)
+    DENOISE = "denoise"  # embeddings → latents (safetensors)
+    DECODE = "decode"    # latents → image (PNG)
+
+
+STEP_ORDER = (StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE)
+
+
+class State(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
+def output_blob_id(task_id: str) -> str:
+    """Identifiant sous lequel le coordinateur range le résultat d'une tâche : le
+    worker qui l'a produit peut ainsi réutiliser sa copie locale sans la télécharger."""
+    return f"{task_id}.out"
+
+
+class GenerateRequest(BaseModel):
+    prompt: str = Field(min_length=1)
+    model: str = "black-forest-labs/FLUX.2-klein-4B"
+    width: int = Field(1024, ge=256, le=2048, multiple_of=16)
+    height: int = Field(1024, ge=256, le=2048, multiple_of=16)
+    steps: int = Field(4, ge=1, le=100)
+    guidance: float = Field(1.0, ge=0.0, le=20.0)
+    seed: int = Field(0, ge=0)
+
+
+class TaskView(BaseModel):
+    kind: StepKind
+    state: State
+    worker: str | None = None
+    attempts: int = 0
+    duration_s: float | None = None  # temps d'exécution déclaré par le worker
+
+
+class JobView(BaseModel):
+    id: str
+    state: State
+    request: GenerateRequest
+    tasks: list[TaskView]
+    created_at: float
+    finished_at: float | None = None
+    error: str | None = None
+    image_url: str | None = None
+
+
+class WorkerRegistration(BaseModel):
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    roles: list[StepKind]
+    model: str
+    plan: str = ""  # description lisible du plan matériel
+    hardware: dict = Field(default_factory=dict)
+    shared: bool = False  # poste partagé (jeu, travail) : peut se mettre en pause
+    # Durée estimée de chaque étape (s), affinée par le worker au fil des exécutions.
+    estimates: dict[StepKind, float] = Field(default_factory=dict)
+
+
+class Heartbeat(BaseModel):
+    paused: bool = False
+    pause_reason: str | None = None
+    estimates: dict[StepKind, float] = Field(default_factory=dict)
+
+
+class WorkerView(WorkerRegistration):
+    alive: bool
+    paused: bool
+    pause_reason: str | None
+    busy_with: str | None  # identifiant de tâche en cours
+    last_seen_s: float
+    completed: int
+
+
+class TaskAssignment(BaseModel):
+    """Tâche confiée à un worker : il télécharge `input_url` (s'il y en a une)."""
+
+    task_id: str
+    job_id: str
+    kind: StepKind
+    request: GenerateRequest
+    input_url: str | None = None
+    input_blob: str | None = None  # identifiant, pour réutiliser une copie locale
+
+
+class TaskFailure(BaseModel):
+    error: str
+    retryable: bool = True

@@ -1,0 +1,121 @@
+"""Bout en bout sans GPU : API HTTP du coordinateur + workers avec un moteur factice."""
+
+import io
+
+import torch
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from fresque.coordinator import Coordinator, create_app
+from fresque.protocol import GenerateRequest, StepKind, WorkerRegistration
+from fresque.worker import GpuMonitor, Worker
+
+ALL = [StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE]
+MODEL = GenerateRequest(prompt="x").model
+
+
+class FakeEngine:
+    def __init__(self):
+        self.calls = []
+        self.released = 0
+
+    def encode(self, prompt, timings):
+        self.calls.append("encode")
+        return torch.full((1, 4, 8), float(len(prompt)), dtype=torch.bfloat16)
+
+    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings):
+        self.calls.append("denoise")
+        return embeds.float() + seed
+
+    def decode(self, latents, timings):
+        self.calls.append("decode")
+        value = int(latents.flatten()[0].item()) % 256
+        return Image.new("RGB", (8, 8), (value, 0, 0))
+
+    def release_vram(self):
+        self.released += 1
+
+
+def make_worker(client, name, roles=ALL, **kw):
+    reg = WorkerRegistration(name=name, roles=roles, model=MODEL, **kw)
+    w = Worker("http://test", reg, FakeEngine(), lease_wait_s=0.2, client=client)
+    w.base = ""  # TestClient : URL relatives
+    w.register()
+    return w
+
+
+def test_generation_complete_via_http():
+    with TestClient(create_app(Coordinator())) as client:
+        w = make_worker(client, "pc")
+        job = client.post("/v1/jobs", json={"prompt": "abc", "seed": 2}).json()
+        for _ in range(3):
+            assert w.run_once()
+        view = client.get(f"/v1/jobs/{job['id']}").json()
+        assert view["state"] == "done"
+        assert [t["worker"] for t in view["tasks"]] == ["pc"] * 3
+        png = client.get(view["image_url"]).content
+        img = Image.open(io.BytesIO(png))
+        assert img.getpixel((0, 0)) == (3 + 2, 0, 0)  # len("abc") + seed
+        assert "fresque" in img.info
+        # Le worker a réutilisé ses propres résultats sans les retélécharger.
+        assert w.engine.calls == ["encode", "denoise", "decode"]
+
+
+def test_etapes_reparties_entre_deux_workers():
+    with TestClient(create_app(Coordinator())) as client:
+        ali = make_worker(client, "ali", roles=[StepKind.ENCODE])
+        pc = make_worker(client, "pc", roles=[StepKind.DENOISE, StepKind.DECODE])
+        job = client.post("/v1/jobs", json={"prompt": "abcd"}).json()
+        assert not pc.run_once()  # rien pour pc tant que l'encodage n'est pas fait
+        assert ali.run_once()
+        assert pc.run_once() and pc.run_once()
+        view = client.get(f"/v1/jobs/{job['id']}").json()
+        assert [t["worker"] for t in view["tasks"]] == ["ali", "pc", "pc"]
+        assert view["state"] == "done"
+
+
+def test_workers_visibles_et_openapi():
+    with TestClient(create_app(Coordinator())) as client:
+        make_worker(client, "pc", shared=True)
+        workers = client.get("/v1/workers").json()
+        assert workers[0]["name"] == "pc" and workers[0]["alive"] and workers[0]["shared"]
+        paths = client.get("/openapi.json").json()["paths"]
+        assert "/v1/jobs" in paths and "/v1/workers/{name}/lease" in paths
+
+
+def test_pause_du_poste_partage():
+    readings = iter([90, 90, 90, 10, 10])
+    mon = GpuMonitor(busy_samples=3, idle_s=0.0, read=lambda: next(readings))
+    with TestClient(create_app(Coordinator())) as client:
+        w = make_worker(client, "pc", shared=True)
+        w.monitor = mon
+        for _ in range(3):
+            w.heartbeat()
+        assert w.paused and w.engine.released == 1
+        assert client.get("/v1/workers").json()[0]["paused"]
+        w.heartbeat()
+        w.heartbeat()
+        assert not w.paused
+
+
+def test_estimations_conservees_d_un_demarrage_a_l_autre(tmp_path):
+    path = tmp_path / "w.json"
+    with TestClient(create_app(Coordinator())) as client:
+        reg = WorkerRegistration(name="ali", roles=ALL, model=MODEL)
+        w = Worker("", reg, FakeEngine(), lease_wait_s=0.2, client=client, estimates_file=path)
+        w._learn(StepKind.ENCODE, 6.0)
+        again = Worker("", reg.model_copy(), FakeEngine(), client=client, estimates_file=path)
+        assert again.estimates[StepKind.ENCODE] == 6.0
+        again.base = ""
+        again.register()
+        view = client.get("/v1/workers").json()[0]
+        assert view["estimates"]["encode"] == 6.0
+
+
+def test_coordinateur_redemarre_le_worker_se_reenregistre():
+    app = create_app(Coordinator())
+    with TestClient(app) as client:
+        w = make_worker(client, "pc")
+        app.state.coordinator.workers.clear()  # simule un redémarrage
+        w.heartbeat()
+        assert "pc" in app.state.coordinator.workers

@@ -29,10 +29,10 @@ if not defined FRESQUE_TORCH (
 )
 
 if "%~1"=="" (
-    uv run --extra %FRESQUE_TORCH% --extra inference --extra quant fresque --help
+    uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque --help
     pause
     exit /b 0
 )
 
-uv run --extra %FRESQUE_TORCH% --extra inference --extra quant fresque %*
+uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque %*
 exit /b %errorlevel%

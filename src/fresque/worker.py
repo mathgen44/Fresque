@@ -1,4 +1,304 @@
-"""Worker : s'enregistre auprès du coordinateur, envoie un battement de cœur, exécute des étapes.
+"""Worker : s'enregistre auprès du coordinateur, signale sa présence, vient chercher
+des tâches pour ses rôles, les exécute et renvoie le résultat.
 
-À implémenter en Phase 2.
+Le worker n'ouvre aucun port : toutes les connexions partent de lui. Un poste
+partagé (jeu, travail) surveille le GPU et se met en pause, en libérant sa VRAM,
+quand une autre application l'occupe.
 """
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import threading
+import time
+from collections import OrderedDict
+from typing import Protocol
+
+from fresque.protocol import (
+    API_PREFIX,
+    META_HEADER,
+    Heartbeat,
+    StepKind,
+    TaskAssignment,
+    TaskFailure,
+    WorkerRegistration,
+    output_blob_id,
+)
+
+log = logging.getLogger("fresque.worker")
+
+ROLE_COMPONENTS = {
+    StepKind.ENCODE: "text_encoder",
+    StepKind.DENOISE: "transformer",
+    StepKind.DECODE: "vae",
+}
+
+
+class Engine(Protocol):
+    def encode(self, prompt: str, timings): ...
+    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings): ...
+    def decode(self, latents, timings): ...
+    def release_vram(self) -> None: ...
+
+
+# --- Sérialisation des tenseurs ------------------------------------------------------
+
+
+def tensor_to_bytes(tensor) -> bytes:
+    from safetensors.torch import save
+
+    return save({"t": tensor.detach().to("cpu").contiguous()})
+
+
+def bytes_to_tensor(data: bytes):
+    from safetensors.torch import load
+
+    return load(data)["t"]
+
+
+# --- Surveillance du GPU (poste partagé) ----------------------------------------------
+
+
+class GpuMonitor:
+    """Détecte qu'une autre application occupe le GPU pendant que le worker est inactif.
+
+    Pause après `busy_samples` mesures consécutives au-dessus de `busy_pct` ; reprise
+    après `idle_s` secondes sous `idle_pct`.
+    """
+
+    def __init__(self, busy_pct=40, idle_pct=20, busy_samples=3, idle_s=15.0, read=None):
+        self.busy_pct, self.idle_pct = busy_pct, idle_pct
+        self.busy_samples, self.idle_s = busy_samples, idle_s
+        self._read = read or self._nvml_utilization
+        self._streak = 0
+        self._idle_since: float | None = None
+        self.paused = False
+
+    @staticmethod
+    def _nvml_utilization() -> int | None:
+        try:
+            import pynvml
+
+            pynvml.nvmlInit()
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            return pynvml.nvmlDeviceGetUtilizationRates(handle).gpu
+        except Exception:
+            return None
+
+    def sample(self, now: float) -> bool:
+        """À appeler quand le worker n'exécute rien. Renvoie l'état de pause."""
+        util = self._read()
+        if util is None:
+            return self.paused
+        if not self.paused:
+            self._streak = self._streak + 1 if util >= self.busy_pct else 0
+            if self._streak >= self.busy_samples:
+                self.paused, self._idle_since = True, None
+        else:
+            if util < self.idle_pct:
+                self._idle_since = self._idle_since or now
+                if now - self._idle_since >= self.idle_s:
+                    self.paused, self._streak = False, 0
+            else:
+                self._idle_since = None
+        return self.paused
+
+
+# --- Worker ---------------------------------------------------------------------------
+
+
+class Worker:
+    def __init__(
+        self,
+        coordinator_url: str,
+        registration: WorkerRegistration,
+        engine: Engine,
+        *,
+        heartbeat_s: float = 5.0,
+        lease_wait_s: float = 25.0,
+        monitor: GpuMonitor | None = None,
+        client=None,
+        estimates_file=None,
+    ):
+        """`estimates_file` : durées mesurées, conservées d'un démarrage à l'autre pour
+        que le coordinateur répartisse correctement dès la première tâche."""
+        import httpx
+
+        self.base = coordinator_url.rstrip("/")
+        self.reg = registration
+        self.engine = engine
+        self.heartbeat_s = heartbeat_s
+        self.lease_wait_s = lease_wait_s
+        self.monitor = monitor if registration.shared else None
+        self.http = client or httpx.Client(timeout=httpx.Timeout(30.0, read=lease_wait_s + 30))
+        self.estimates_file = estimates_file
+        self.estimates: dict[StepKind, float] = dict(registration.estimates)
+        if estimates_file is not None and estimates_file.is_file():
+            try:
+                saved = json.loads(estimates_file.read_text(encoding="utf-8"))
+                self.estimates.update({StepKind(k): float(v) for k, v in saved.items()})
+            except (ValueError, OSError) as exc:
+                log.warning("estimations illisibles (%s) : ignorées", exc)
+        self.local_blobs: OrderedDict[str, bytes] = OrderedDict()  # derniers résultats
+        self.executing = False
+        self.paused = False
+        self._last_exec_end = 0.0
+        self._stop = threading.Event()
+
+    # Communication
+
+    def _url(self, path: str) -> str:
+        return f"{self.base}{API_PREFIX}{path}"
+
+    def register(self) -> None:
+        self.reg.estimates = self.estimates
+        r = self.http.post(self._url("/workers"), json=self.reg.model_dump(mode="json"))
+        r.raise_for_status()
+        log.info("enregistré auprès de %s (rôles : %s)", self.base, ", ".join(self.reg.roles))
+
+    def heartbeat(self) -> None:
+        # Juste après une tâche, l'utilisation mesurée est encore la nôtre.
+        settled = time.monotonic() - self._last_exec_end > 5.0
+        if self.monitor and not self.executing and settled:
+            was = self.paused
+            self.paused = self.monitor.sample(time.monotonic())
+            if self.paused and not was:
+                log.info("GPU occupé par une autre application : pause, VRAM libérée")
+                self.engine.release_vram()
+            elif was and not self.paused:
+                log.info("GPU de nouveau libre : reprise")
+        hb = Heartbeat(
+            paused=self.paused,
+            pause_reason="GPU occupé par une autre application" if self.paused else None,
+            estimates=self.estimates,
+        )
+        r = self.http.post(self._url(f"/workers/{self.reg.name}/heartbeat"),
+                           json=hb.model_dump(mode="json"))
+        if r.status_code == 404:  # coordinateur redémarré : il ne nous connaît plus
+            self.register()
+        else:
+            r.raise_for_status()
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.wait(self.heartbeat_s):
+            try:
+                self.heartbeat()
+            except Exception as exc:  # coordinateur indisponible : on réessaie
+                log.warning("battement de cœur impossible : %s", exc)
+
+    def lease(self) -> TaskAssignment | None:
+        r = self.http.post(self._url(f"/workers/{self.reg.name}/lease"),
+                           params={"wait": self.lease_wait_s})
+        if r.status_code == 204:
+            return None
+        if r.status_code == 404:
+            self.register()
+            return None
+        r.raise_for_status()
+        return TaskAssignment.model_validate(r.json())
+
+    def _input(self, task: TaskAssignment) -> bytes:
+        if task.input_blob in self.local_blobs:
+            return self.local_blobs[task.input_blob]
+        r = self.http.get(f"{self.base}{task.input_url}")
+        r.raise_for_status()
+        return r.content
+
+    # Exécution
+
+    def execute(self, task: TaskAssignment) -> bytes:
+        from fresque.pipelines.flux2_klein import StageTimings
+
+        req = task.request
+        timings = StageTimings()
+        if task.kind == StepKind.ENCODE:
+            return tensor_to_bytes(self.engine.encode(req.prompt, timings))
+        if task.kind == StepKind.DENOISE:
+            embeds = bytes_to_tensor(self._input(task))
+            latents = self.engine.denoise(
+                embeds, width=req.width, height=req.height, steps=req.steps,
+                guidance=req.guidance, seed=req.seed, timings=timings,
+            )
+            return tensor_to_bytes(latents)
+        latents = bytes_to_tensor(self._input(task))
+        image = self.engine.decode(latents, timings)
+        return self._png(image, task)
+
+    def _png(self, image, task: TaskAssignment) -> bytes:
+        from PIL.PngImagePlugin import PngInfo
+
+        meta = PngInfo()
+        info = task.request.model_dump() | {"job": task.job_id, "decoded_by": self.reg.name}
+        meta.add_text("fresque", json.dumps(info, ensure_ascii=False))
+        buf = io.BytesIO()
+        image.save(buf, format="PNG", pnginfo=meta)
+        return buf.getvalue()
+
+    def _remember(self, blob_id: str, data: bytes) -> None:
+        self.local_blobs[blob_id] = data
+        while len(self.local_blobs) > 8:
+            self.local_blobs.popitem(last=False)
+
+    def _learn(self, kind: StepKind, seconds: float) -> None:
+        old = self.estimates.get(kind)
+        self.estimates[kind] = round(seconds if old is None else 0.7 * old + 0.3 * seconds, 3)
+        if self.estimates_file is not None:
+            try:
+                self.estimates_file.parent.mkdir(parents=True, exist_ok=True)
+                self.estimates_file.write_text(
+                    json.dumps({k.value: v for k, v in self.estimates.items()}), encoding="utf-8"
+                )
+            except OSError as exc:
+                log.warning("estimations non enregistrées : %s", exc)
+
+    def run_once(self) -> bool:
+        """Une demande de travail ; renvoie True si une tâche a été exécutée."""
+        if self.paused:
+            time.sleep(min(2.0, self.heartbeat_s))
+            return False
+        task = self.lease()
+        if task is None:
+            return False
+        self.executing = True
+        t0 = time.perf_counter()
+        try:
+            data = self.execute(task)
+        except Exception as exc:
+            log.exception("échec de %s", task.task_id)
+            self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
+                           params={"worker": self.reg.name},
+                           json=TaskFailure(error=f"{type(exc).__name__}: {exc}").model_dump())
+            return True
+        finally:
+            self.executing = False
+            self._last_exec_end = time.monotonic()
+        duration = time.perf_counter() - t0
+        self._learn(task.kind, duration)
+        self._remember(output_blob_id(task.task_id), data)
+        self.http.post(
+            self._url(f"/tasks/{task.task_id}/complete"), params={"worker": self.reg.name},
+            content=data, headers={META_HEADER: json.dumps({"duration_s": round(duration, 3)})},
+        ).raise_for_status()
+        log.info("%s %s en %.2f s", task.kind, task.job_id, duration)
+        return True
+
+    def run(self) -> None:
+        while True:
+            try:
+                self.register()
+                break
+            except Exception as exc:
+                log.warning("coordinateur injoignable (%s), nouvel essai dans 5 s", exc)
+                time.sleep(5)
+        threading.Thread(target=self._heartbeat_loop, daemon=True).start()
+        while not self._stop.is_set():
+            try:
+                self.run_once()
+            except Exception as exc:
+                log.warning("erreur de communication : %s ; nouvel essai dans 3 s", exc)
+                time.sleep(3)
+
+    def stop(self) -> None:
+        self._stop.set()
