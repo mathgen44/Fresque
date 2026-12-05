@@ -1,0 +1,42 @@
+# --- Configuration locale et secrets (ne jamais versionner) ---
+*.local.*
+config.local.yaml
+.env
+.env.*
+!.env.example
+
+# --- Modèles, sorties, caches de génération ---
+models/
+outputs/
+cache/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+*.bin
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Front (éditeur graphique, phase 3) ---
+node_modules/
+
+# --- Éditeurs / OS ---
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store

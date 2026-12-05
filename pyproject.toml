@@ -1,0 +1,75 @@
+[project]
+name = "fresque"
+version = "0.0.1"
+description = "Moteur de génération d'images distribué et adaptatif au matériel"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "psutil>=5.9",
+    "nvidia-ml-py>=12.535",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# PyTorch : choisir UNE variante selon la machine (voir README).
+#   cu128 : GPU NVIDIA Ampere → Blackwell (sm_80 à sm_120), pilote ≥ 570
+#   cpu   : machine sans GPU NVIDIA
+cu128 = ["torch>=2.9"]
+cpu = ["torch>=2.9"]
+inference = [
+    "diffusers",
+    "transformers",
+    "accelerate",
+    "safetensors",
+]
+server = [
+    "fastapi",
+    "uvicorn[standard]",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[tool.uv]
+# Python géré par uv, jamais celui du système (qui peut traîner un vieux PyTorch).
+python-preference = "only-managed"
+conflicts = [[{ extra = "cu128" }, { extra = "cpu" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu128", extra = "cu128" },
+    { index = "pytorch-cpu", extra = "cpu" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[project.scripts]
+fresque-hw = "fresque.hardware_profile:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fresque"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

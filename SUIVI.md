@@ -1,0 +1,190 @@
+# Suivi de projet — Moteur de génération d'images distribué
+
+> Nom du projet : **Fresque**
+> Auteur : mathgen44
+> Statut : 🟡 Conception
+
+---
+
+## 1. Objectif
+
+Proposer une alternative légère à ComfyUI pour la génération d'images locale (FLUX.2 et modèles similaires). L'outil doit :
+
+- **s'adapter automatiquement au matériel** : détecter la VRAM, l'architecture du GPU, la RAM et le CPU, puis choisir la quantification et le placement de chaque étape ;
+- **répartir le travail sur plusieurs machines** d'un même réseau local ;
+- **proposer un éditeur graphique de workflows** en nœuds ;
+- **exposer une API HTTP** pour l'intégrer à des outils d'automatisation (n8n, scripts, etc.).
+
+### Hors périmètre (pour l'instant)
+- Génération vidéo
+- Entraînement ou fine-tuning (LoRA, etc.)
+- Exposition sur Internet (usage prévu : réseau local ou VPN)
+
+---
+
+## 2. Profils matériels de référence
+
+Le projet doit fonctionner sur des configurations variées. Ces profils servent de cibles de test :
+
+| Profil | Exemple de GPU | VRAM | Architecture | Formats privilégiés | Stratégie attendue |
+|---|---|---|---|---|---|
+| Entrée de gamme | RTX 3060 Ti / 3070 | 8 Go | Ampere (sm_86) | GGUF Q4/Q5, NF4 | Chargement par blocs, encodeur de texte sur CPU |
+| Milieu de gamme | RTX 4070 Ti Super / 5070 Ti | 16 Go | Ada / Blackwell | FP8, NVFP4 (Blackwell) | Débruitage entièrement sur GPU |
+| Haut de gamme | RTX 3090 / 4090 / 5090 | 24 Go et + | Ampere → Blackwell | BF16, FP8 | Tout sur GPU, plusieurs modèles résidents |
+| CPU seul | — | — | — | GGUF | Encodeur de texte, analyse d'images, VAE (repli) |
+
+La configuration propre à chaque installation (adresses, machines, chemins) est décrite dans un fichier local non versionné (voir §9).
+
+---
+
+## 3. Architecture
+
+```
+                 ┌──────────────────────────────┐
+ API / UI  ───▶  │ Coordinateur                 │
+                 │  - file de tâches            │
+                 │  - planificateur             │
+                 │  - registre des workers      │
+                 │  - éditeur graphique (web)   │
+                 └──────┬─────────────────┬─────┘
+                        │                 │
+               ┌────────▼──────┐  ┌───────▼───────┐
+               │ Worker A      │  │ Worker B      │
+               │ (GPU, CPU)    │  │ (GPU, CPU)    │
+               └────────┬──────┘  └───────┬───────┘
+                        └───────┬─────────┘
+                    Stockage partagé des modèles
+```
+
+Une seule machine peut tenir les deux rôles, coordinateur et worker.
+
+### 3.1 Nœuds abstraits
+Les workflows ne manipulent que des étapes logiques. Le planificateur décide où et comment chacune s'exécute.
+
+- Base : `LoadModel`, `EncodePrompt`, `Denoise`, `DecodeVAE`, `SaveImage`
+- Plus tard : `ReferenceImages` (multi-référence), `FaceAnalyze`, `SimilarityScore`, `Upscale`
+
+### 3.2 Planificateur
+- Profil matériel de chaque worker : VRAM libre, compute capability, RAM, nombre de cœurs
+- Choix de la quantification selon l'architecture du GPU
+- Choix de la stratégie mémoire : tout sur le GPU, chargement par blocs avec flux CUDA, ou CPU
+- Répartition des étapes entre les workers disponibles
+
+### 3.3 Optimisations prévues
+- Travail à la chaîne : le CPU encode le prompt suivant pendant que le GPU débruite
+- Cache des embeddings de prompt
+- First Block Cache / TeaCache
+- `torch.compile`, mémoire épinglée
+- VAE tuilé ou sur CPU selon la VRAM disponible
+
+### 3.4 Disponibilité des workers
+- Un worker peut être déclaré **à usage partagé** (poste de travail, machine de jeu) : il se met en pause quand le GPU est déjà occupé par une autre application
+- Repli automatique sur les autres workers si l'un est occupé, éteint ou injoignable
+
+### 3.5 Éditeur graphique
+- Base envisagée : **LiteGraph.js** ou **React Flow / xyflow**
+- Nœuds déclarés côté Python (décorateur, entrées et sorties typées) → schéma exporté automatiquement vers l'interface
+- Workflow = graphe enregistré en JSON, versionnable, lançable via l'API
+- Affichage, pour chaque nœud, du worker qui l'exécutera
+
+---
+
+## 4. Choix techniques
+
+| Sujet | Choix | Statut |
+|---|---|---|
+| Langage backend | Python 3.12 géré par uv (venv intégré `.venv`, PyTorch via extras `cu128` / `cpu`) | ✅ Décidé |
+| API | FastAPI | ✅ Décidé |
+| Moteur d'inférence | diffusers (+ GGUF / bitsandbytes / torchao) | 🟡 À valider |
+| Encodeur de texte sur CPU | llama.cpp (GGUF) ou transformers | 🟡 À tester |
+| File de tâches | Redis + RQ / Celery, ou file maison | ❓ Ouvert |
+| Transport entre workers | HTTP + safetensors, ou gRPC | ❓ Ouvert |
+| Éditeur graphique | LiteGraph.js ou React Flow | ❓ Ouvert |
+| Support Windows | Natif ou WSL2 | ❓ Ouvert |
+| Déploiement | Docker (coordinateur, worker Linux) | 🟡 Probable |
+| Configuration | Fichier YAML + variables d'environnement (`FRESQUE_<SECTION>_<CLÉ>`) | ✅ Décidé |
+| Premier modèle supporté | FLUX.2 Klein (4B puis 9B) | ✅ Décidé |
+
+---
+
+## 5. Feuille de route
+
+### Phase 0 — Préparation
+- [x] Choisir un nom de projet → **Fresque**
+- [x] Créer le dépôt git, `.gitignore` (dont `*.local.*`, `config.local.yaml`, `.env`, dossiers de modèles et de sorties)
+- [ ] Choisir une licence
+- [x] Définir le format du fichier de configuration (workers, chemins des modèles) → `config.example.yaml` + surcharges `FRESQUE_*`
+- [ ] Vérifier la compatibilité PyTorch / CUDA sur les architectures cibles — Blackwell (sm_120) : build CUDA ≥ 12.8 requis ; détection en place dans `fresque-hw`, reste à tester sur la VM ALI (sm_86)
+
+### Phase 1 — Pipeline mono-machine
+- [ ] Script minimal FLUX.2 Klein 4B avec diffusers
+- [ ] Variante quantifiée avec chargement par blocs pour 8 Go de VRAM
+- [ ] Mesures de référence : temps par image, pic de VRAM, pic de RAM
+- [~] Module `hardware_profile` : détection automatique des ressources (v0 : GPU via NVML/nvidia-smi, CPU, RAM, compatibilité PyTorch, profil)
+- [ ] Planificateur v1 : choix de la quantification et de la stratégie mémoire selon le profil
+- [ ] Séparation des étapes (encodeur de texte, débruitage, VAE) avec cache des embeddings
+
+### Phase 2 — Distribué
+- [ ] Coordinateur : file de tâches, registre des workers
+- [ ] Worker : enregistrement, battement de cœur, exécution d'étapes
+- [ ] Transfert des embeddings et des latents entre workers
+- [ ] Planificateur v2 : répartition des étapes entre machines
+- [ ] Workers à usage partagé et repli automatique
+- [ ] API de génération documentée (OpenAPI)
+
+### Phase 3 — Éditeur graphique
+- [ ] Choix entre LiteGraph.js et React Flow
+- [ ] Déclaration des nœuds côté Python et export du schéma
+- [ ] Éditeur web : créer, enregistrer et lancer un workflow
+- [ ] Suivi en direct : progression, aperçu, worker utilisé
+
+### Phase 4 — Nœuds avancés
+- [ ] Multi-référence (plusieurs images d'entrée)
+- [ ] Analyse de visages et score de similarité (CPU)
+- [ ] Compositions multi-sujets
+- [ ] Transfert de vêtement / essayage virtuel
+
+### Phase 5 — Finitions
+- [ ] Authentification
+- [ ] Métriques (GPU, file de tâches) exportables vers un outil de supervision
+- [ ] Documentation d'installation et exemples de workflows
+- [ ] Version portable Windows (Python + venv + PyTorch embarqués, lancement par `.bat`)
+- [ ] CI : lint, tests, build des images Docker
+
+---
+
+## 6. Questions ouvertes
+
+- Encodeurs de texte volumineux (ex. 24B pour FLUX.2 dev) : est-ce que l'exécution sur CPU est acceptable, ou faut-il du GGUF sur GPU ?
+- Quelle latence réseau accepter entre les étapes réparties ?
+- Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
+- Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
+- Comment gérer les licences des modèles (certains sont non commerciaux) dans la documentation ?
+
+---
+
+## 7. Mesures de performance
+
+| Date | Profil | Modèle | Quantif. | Résolution | Étapes | Temps/image | VRAM max | RAM max | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| | | | | | | | | | |
+
+---
+
+## 8. Journal
+
+| Date | Entrée |
+|---|---|
+| 2026-12-04 | Conception initiale : planificateur adaptatif, architecture coordinateur + workers, éditeur graphique en nœuds. Premier modèle visé : FLUX.2 Klein. |
+| 2026-12-05 | Phase 0 : nom « Fresque », dépôt git, squelette Python (uv), format de configuration, premier module `hardware_profile`. Constat : le PyTorch 2.1.2+cu118 du Python système ne gère pas la RTX 5070 Ti (sm_120). |
+| 2026-12-05 | Environnement intégré : Python géré par uv uniquement, PyTorch déclaré par variante (`uv sync --extra cu128` ou `--extra cpu`) et verrouillé dans `uv.lock`. Distribution portable reportée en Phase 5. |
+
+---
+
+## 9. Configuration locale (non versionnée)
+
+Les informations propres à une installation (noms et adresses des machines, chemins, identifiants) vont dans des fichiers exclus du dépôt :
+
+- `config.local.yaml` — workers, chemins des modèles, ports
+- `.env` — secrets
+- `NOTES.local.md` — notes personnelles d'infrastructure

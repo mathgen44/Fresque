@@ -1,0 +1,29 @@
+# Modèle de configuration Fresque.
+# Copier en config.local.yaml (non versionné) et adapter à votre installation.
+# Toute valeur peut être surchargée par une variable d'environnement FRESQUE_<SECTION>_<CLÉ>,
+# par exemple FRESQUE_COORDINATOR_PORT=9000.
+
+coordinator:
+  host: 0.0.0.0
+  port: 8420
+
+models:
+  # Dossier local ou point de montage du partage (NFS/SMB) contenant les modèles.
+  path: ./models
+
+outputs:
+  path: ./outputs
+
+workers:
+  - name: local
+    url: http://127.0.0.1:8421
+    # true = poste partagé (jeu, travail) : le worker se met en pause si le GPU
+    # est déjà utilisé par une autre application.
+    shared: false
+    # Étapes que ce worker accepte ; vide = toutes.
+    roles: []
+
+  # - name: gpu-secondaire
+  #   url: http://192.0.2.10:8421
+  #   shared: false
+  #   roles: [EncodePrompt, DecodeVAE]
