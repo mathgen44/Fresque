@@ -1,0 +1,1 @@
+"""Pipelines de génération supportés."""

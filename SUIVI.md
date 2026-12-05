@@ -117,11 +117,11 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [ ] Vérifier la compatibilité PyTorch / CUDA sur les architectures cibles — Blackwell (sm_120) : build CUDA ≥ 12.8 requis ; détection en place dans `fresque-hw`, reste à tester sur la VM ALI (sm_86)
 
 ### Phase 1 — Pipeline mono-machine
-- [ ] Script minimal FLUX.2 Klein 4B avec diffusers
+- [x] Script minimal FLUX.2 Klein 4B avec diffusers → `fresque generate`, lanceur `fresque.bat`
 - [ ] Variante quantifiée avec chargement par blocs pour 8 Go de VRAM
-- [ ] Mesures de référence : temps par image, pic de VRAM, pic de RAM
+- [~] Mesures de référence : temps par image, pic de VRAM, pic de RAM (16 Go fait, 8 Go à faire)
 - [~] Module `hardware_profile` : détection automatique des ressources (v0 : GPU via NVML/nvidia-smi, CPU, RAM, compatibilité PyTorch, profil)
-- [ ] Planificateur v1 : choix de la quantification et de la stratégie mémoire selon le profil
+- [~] Planificateur v1 : choix de la quantification et de la stratégie mémoire selon le profil (stratégie mémoire faite, quantification à faire)
 - [ ] Séparation des étapes (encodeur de texte, débruitage, VAE) avec cache des embeddings
 
 ### Phase 2 — Distribué
@@ -167,7 +167,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 
 | Date | Profil | Modèle | Quantif. | Résolution | Étapes | Temps/image | VRAM max | RAM max | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| | | | | | | | | | |
+| 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | BF16 | 1024×1024 | 4 | 8,6 s (1re : 29,5 s) | 7,8 Go | 18,5 Go | Stratégie `offload` (encodeur 7,5 Go + transformer 7,2 Go > VRAM libre). Chargement 5 s. |
 
 ---
 
@@ -178,6 +178,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | 2026-12-04 | Conception initiale : planificateur adaptatif, architecture coordinateur + workers, éditeur graphique en nœuds. Premier modèle visé : FLUX.2 Klein. |
 | 2026-12-05 | Phase 0 : nom « Fresque », dépôt git, squelette Python (uv), format de configuration, premier module `hardware_profile`. Constat : le PyTorch 2.1.2+cu118 du Python système ne gère pas la RTX 5070 Ti (sm_120). |
 | 2026-12-05 | Environnement intégré : Python géré par uv uniquement, PyTorch déclaré par variante (`uv sync --extra cu128` ou `--extra cpu`) et verrouillé dans `uv.lock`. Distribution portable reportée en Phase 5. |
+| 2026-12-05 | Phase 1 : première image FLUX.2 Klein 4B (BF16, stratégie `offload`) en 8,6 s à chaud sur la 5070 Ti. Commande `fresque` (hw, generate), lanceur `fresque.bat`, planificateur de stratégie mémoire v0. |
 
 ---
 

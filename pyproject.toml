@@ -55,7 +55,7 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [project.scripts]
-fresque-hw = "fresque.hardware_profile:main"
+fresque = "fresque.cli:main"
 
 [build-system]
 requires = ["hatchling"]
