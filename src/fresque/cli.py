@@ -40,7 +40,11 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         f" → stratégie {strategy}"
     )
 
-    engine = flux2_klein.Flux2Klein(model_dir, strategy)
+    engine = flux2_klein.Flux2Klein(
+        model_dir, strategy,
+        budget_mib=(gpu.vram_free_mib - scheduler.ACTIVATION_MARGIN_MIB) if gpu else None,
+        cache_dir=None if args.no_cache else cfg.cache_path / "embeddings",
+    )
     print(f"Chargement : {engine.load_s:.1f} s")
     res = engine.generate(
         args.prompt,
@@ -60,19 +64,25 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         "guidance": args.guidance, "width": args.width, "height": args.height,
         "strategy": strategy,
     }
-    for i, (image, secs) in enumerate(zip(res.images, res.gen_s, strict=True)):
+    for i, (image, t) in enumerate(zip(res.images, res.timings, strict=True)):
         seed = args.seed + i
         meta = PngInfo()
         meta.add_text("fresque", json.dumps({**params, "seed": seed}, ensure_ascii=False))
         path = out_dir / f"{stamp}_{seed}.png"
         image.save(path, pnginfo=meta)
-        print(f"Image {i + 1}/{args.runs} : {secs:.2f} s → {path}")
+        print(
+            f"Image {i + 1}/{args.runs} : {t.total_s:.2f} s"
+            f" (encodage {t.encode_s:.2f}{' cache' if t.encode_cached else ''},"
+            f" débruitage {t.denoise_s:.2f}, VAE {t.decode_s:.2f},"
+            f" dont transferts {t.transfer_s:.2f}) → {path}"
+        )
 
-    warm = res.gen_s[1:]
+    totals = [t.total_s for t in res.timings]
+    warm = totals[1:]
     summary = {
         "strategy": strategy,
         "load_s": round(res.load_s, 1),
-        "first_s": round(res.gen_s[0], 2),
+        "first_s": round(totals[0], 2),
         "warm_mean_s": round(sum(warm) / len(warm), 2) if warm else None,
         "vram_peak_mib": res.vram_peak_mib,
         "ram_peak_mib": res.ram_peak_mib,
@@ -101,6 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--guidance", type=float, default=DEFAULT_GUIDANCE)
     gen.add_argument("--seed", type=int, default=0)
     gen.add_argument("--runs", type=int, default=1, help="nombre d'images (graines successives)")
+    gen.add_argument("--no-cache", action="store_true", help="ne pas utiliser le cache disque")
     gen.add_argument(
         "--memory", default="auto", choices=("auto", *scheduler.STRATEGIES),
         help="stratégie mémoire (défaut : choisie selon la VRAM libre)",

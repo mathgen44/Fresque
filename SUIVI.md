@@ -122,7 +122,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [~] Mesures de référence : temps par image, pic de VRAM, pic de RAM (16 Go fait, 8 Go à faire)
 - [~] Module `hardware_profile` : détection automatique des ressources (v0 : GPU via NVML/nvidia-smi, CPU, RAM, compatibilité PyTorch, profil)
 - [~] Planificateur v1 : choix de la quantification et de la stratégie mémoire selon le profil (stratégie mémoire faite, quantification à faire)
-- [ ] Séparation des étapes (encodeur de texte, débruitage, VAE) avec cache des embeddings
+- [x] Séparation des étapes (encodeur de texte, débruitage, VAE) avec cache des embeddings (mémoire + disque) et gestionnaire de résidence VRAM
 
 ### Phase 2 — Distribué
 - [ ] Coordinateur : file de tâches, registre des workers
@@ -160,6 +160,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
 - Comment gérer les licences des modèles (certains sont non commerciaux) dans la documentation ?
+- Windows : régler « CUDA – Sysmem Fallback Policy » sur *Prefer No Sysmem Fallback* dans le panneau NVIDIA pour obtenir une erreur de mémoire franche plutôt qu'un ralentissement silencieux ? (à documenter, voire à détecter)
 
 ---
 
@@ -168,6 +169,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | Date | Profil | Modèle | Quantif. | Résolution | Étapes | Temps/image | VRAM max | RAM max | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | BF16 | 1024×1024 | 4 | 8,6 s (1re : 29,5 s) | 7,8 Go | 18,5 Go | Stratégie `offload` (encodeur 7,5 Go + transformer 7,2 Go > VRAM libre). Chargement 5 s. |
+| 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | BF16 | 1024×1024 | 4 | **3,0 s** (débruitage 2,7 + VAE 0,3 ; 1re : 7,2 s) | 9,8 Go | 15,6 Go | Étapes séparées, embedding en cache, transformer résident. Images identiques au pixel près à la mesure précédente. |
 
 ---
 
@@ -179,6 +181,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | 2026-12-05 | Phase 0 : nom « Fresque », dépôt git, squelette Python (uv), format de configuration, premier module `hardware_profile`. Constat : le PyTorch 2.1.2+cu118 du Python système ne gère pas la RTX 5070 Ti (sm_120). |
 | 2026-12-05 | Environnement intégré : Python géré par uv uniquement, PyTorch déclaré par variante (`uv sync --extra cu128` ou `--extra cpu`) et verrouillé dans `uv.lock`. Distribution portable reportée en Phase 5. |
 | 2026-12-05 | Phase 1 : première image FLUX.2 Klein 4B (BF16, stratégie `offload`) en 8,6 s à chaud sur la 5070 Ti. Commande `fresque` (hw, generate), lanceur `fresque.bat`, planificateur de stratégie mémoire v0. |
+| 2026-12-05 | Étapes séparées (encode / denoise / decode), cache des embeddings sur disque, gestionnaire de résidence VRAM (éviction LRU) remplaçant l'offload de diffusers : 8,6 s → 3,0 s par image. Piège Windows identifié : sans `torch.cuda.empty_cache()` après éviction, l'allocateur réserve plus que la VRAM physique et le pilote déborde en RAM partagée (×3 à ×8 plus lent). |
 
 ---
 

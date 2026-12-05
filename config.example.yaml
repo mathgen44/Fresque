@@ -14,6 +14,10 @@ models:
 outputs:
   path: ./outputs
 
+cache:
+  # Embeddings de prompt déjà calculés (réutilisés si le même prompt revient).
+  path: ./cache
+
 workers:
   - name: local
     url: http://127.0.0.1:8421

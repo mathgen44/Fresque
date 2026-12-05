@@ -32,6 +32,7 @@ class Config:
     coordinator: CoordinatorConfig = field(default_factory=CoordinatorConfig)
     models_path: Path = Path("./models")
     outputs_path: Path = Path("./outputs")
+    cache_path: Path = Path("./cache")
     workers: list[WorkerEntry] = field(default_factory=list)
 
 
@@ -70,11 +71,13 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
     raw["coordinator"] = {**asdict(CoordinatorConfig()), **(raw.get("coordinator") or {})}
     raw["models"] = {"path": "./models", **(raw.get("models") or {})}
     raw["outputs"] = {"path": "./outputs", **(raw.get("outputs") or {})}
+    raw["cache"] = {"path": "./cache", **(raw.get("cache") or {})}
     _apply_env(raw, environ)
 
     return Config(
         coordinator=CoordinatorConfig(**raw["coordinator"]),
         models_path=Path(raw["models"].get("path", "./models")),
-        outputs_path=Path(raw["outputs"].get("path", "./outputs")),
+        outputs_path=Path(raw["outputs"]["path"]),
+        cache_path=Path(raw["cache"]["path"]),
         workers=[WorkerEntry(**w) for w in raw.get("workers") or []],
     )

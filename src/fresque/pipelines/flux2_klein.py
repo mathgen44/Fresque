@@ -1,4 +1,8 @@
-"""FLUX.2 [klein] via diffusers — pipeline monolithique (Phase 1).
+"""FLUX.2 [klein] via diffusers, découpé en trois étapes (Phase 1).
+
+  encode  : prompt → embeddings (encodeur de texte Qwen3), mis en cache
+  denoise : embeddings → latents (transformer)
+  decode  : latents → image (VAE)
 
 La variante 4B est distillée : 4 étapes, guidance 1.0.
 """
@@ -10,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fresque import metrics
+from fresque.embedding_cache import EmbeddingCache, cache_key
+from fresque.residency import Residency
 
 MODEL_4B = "black-forest-labs/FLUX.2-klein-4B"
 
@@ -27,6 +33,8 @@ COMPONENTS = ("text_encoder", "transformer", "vae")
 
 DEFAULT_STEPS = 4
 DEFAULT_GUIDANCE = 1.0
+MAX_SEQUENCE_LENGTH = 512
+TEXT_ENCODER_LAYERS = (9, 18, 27)
 
 
 def ensure_downloaded(model_id: str, models_dir: Path) -> Path:
@@ -52,31 +60,150 @@ def component_sizes_mib(model_dir: Path) -> dict[str, int]:
 
 
 @dataclass
+class StageTimings:
+    encode_s: float = 0.0
+    encode_cached: bool = False
+    denoise_s: float = 0.0
+    decode_s: float = 0.0
+    transfer_s: float = 0.0  # déplacements RAM ↔ VRAM, inclus dans les étapes
+
+    @property
+    def total_s(self) -> float:
+        return self.encode_s + self.denoise_s + self.decode_s
+
+
+@dataclass
 class GenerationResult:
     images: list  # PIL.Image
     load_s: float
-    gen_s: list[float] = field(default_factory=list)
+    timings: list[StageTimings] = field(default_factory=list)
     vram_peak_mib: int | None = None
     ram_peak_mib: int = 0
 
 
+def _pipeline_class():
+    from diffusers import Flux2KleinPipeline
+
+    class _Pipeline(Flux2KleinPipeline):
+        """Le périphérique d'exécution est fixé par Fresque, pas déduit des modules
+        (qui peuvent être répartis entre RAM et VRAM)."""
+
+        fresque_device = None
+
+        @property
+        def _execution_device(self):
+            return self.fresque_device or super()._execution_device
+
+    return _Pipeline
+
+
 class Flux2Klein:
-    def __init__(self, model_dir: Path, strategy: str):
+    def __init__(
+        self,
+        model_dir: Path,
+        strategy: str,
+        *,
+        budget_mib: float | None = None,
+        cache_dir: Path | None = None,
+    ):
         import torch
-        from diffusers import Flux2KleinPipeline
 
         self.strategy = strategy
+        self.cache = EmbeddingCache(cache_dir)
+        # La révision (dossier snapshot) fait partie de la clé : un modèle mis à jour
+        # n'utilise pas les embeddings de l'ancien.
+        self._model_tag = {"model": model_dir.parent.parent.name, "revision": model_dir.name}
+
         t0 = time.perf_counter()
-        pipe = Flux2KleinPipeline.from_pretrained(model_dir, torch_dtype=torch.bfloat16)
-        if strategy == "gpu":
-            pipe.to("cuda")
-        elif strategy == "offload":
-            pipe.enable_model_cpu_offload()
-        elif strategy == "sequential":
-            pipe.enable_sequential_cpu_offload()
+        pipe = _pipeline_class().from_pretrained(model_dir, torch_dtype=torch.bfloat16)
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
+
+        modules = {n: getattr(pipe, n) for n in COMPONENTS}
+        sizes = component_sizes_mib(model_dir)
+        self.residency: Residency | None = None
+        if strategy in ("gpu", "offload"):
+            pipe.fresque_device = torch.device("cuda")
+            budget = float("inf") if strategy == "gpu" else budget_mib
+            self.residency = Residency(modules, sizes, budget, release=torch.cuda.empty_cache)
+            if strategy == "gpu":
+                for name in COMPONENTS:
+                    self.residency.ensure(name)
+        elif strategy == "sequential":
+            pipe.enable_sequential_cpu_offload()
+        else:
+            pipe.fresque_device = torch.device("cpu")
+        self.device = pipe._execution_device
         self.load_s = time.perf_counter() - t0
+
+    def _ensure(self, name: str) -> None:
+        if self.residency:
+            self.residency.ensure(name)
+
+    @staticmethod
+    def _sync() -> None:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+
+    # --- Étapes ---------------------------------------------------------------
+
+    def encode(self, prompt: str, timings: StageTimings):
+        import torch
+
+        t0 = time.perf_counter()
+        key = cache_key(
+            **self._model_tag, prompt=prompt,
+            max_sequence_length=MAX_SEQUENCE_LENGTH, layers=list(TEXT_ENCODER_LAYERS),
+        )
+        embeds = self.cache.get(key)
+        timings.encode_cached = embeds is not None
+        if embeds is None:
+            self._ensure("text_encoder")
+            with torch.inference_mode():
+                embeds, _ = self.pipe.encode_prompt(
+                    prompt, device=self.device,
+                    max_sequence_length=MAX_SEQUENCE_LENGTH,
+                    text_encoder_out_layers=TEXT_ENCODER_LAYERS,
+                )
+            self.cache.put(key, embeds)
+        embeds = embeds.to(self.device)
+        self._sync()
+        timings.encode_s = time.perf_counter() - t0
+        return embeds
+
+    def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings):
+        import torch
+
+        t0 = time.perf_counter()
+        self._ensure("transformer")
+        # Générateur CPU : même graine → même image, quelle que soit la machine.
+        generator = torch.Generator("cpu").manual_seed(seed)
+        latents = self.pipe(
+            prompt=None, prompt_embeds=embeds,
+            width=width, height=height,
+            num_inference_steps=steps, guidance_scale=guidance,
+            generator=generator, output_type="latent",
+        ).images
+        self._sync()
+        timings.denoise_s = time.perf_counter() - t0
+        return latents
+
+    def decode(self, latents, timings: StageTimings):
+        import torch
+
+        t0 = time.perf_counter()
+        self._ensure("vae")
+        vae = self.pipe.vae
+        with torch.inference_mode():
+            pixels = vae.decode(latents.to(self.device, vae.dtype), return_dict=False)[0]
+            image = self.pipe.image_processor.postprocess(pixels, output_type="pil")[0]
+        self._sync()
+        timings.decode_s = time.perf_counter() - t0
+        return image
+
+    # --- Enchaînement ---------------------------------------------------------
 
     def generate(
         self,
@@ -89,26 +216,19 @@ class Flux2Klein:
         seed: int = 0,
         runs: int = 1,
     ) -> GenerationResult:
-        import torch
-
         result = GenerationResult(images=[], load_s=self.load_s)
         metrics.reset_vram_peak()
         for i in range(runs):
-            # Générateur CPU : même graine → même image, quelle que soit la machine.
-            generator = torch.Generator("cpu").manual_seed(seed + i)
-            t0 = time.perf_counter()
-            image = self.pipe(
-                prompt=prompt,
-                width=width,
-                height=height,
-                num_inference_steps=steps,
-                guidance_scale=guidance,
-                generator=generator,
-            ).images[0]
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            result.gen_s.append(time.perf_counter() - t0)
-            result.images.append(image)
+            t = StageTimings()
+            before = self.residency.transfer_s if self.residency else 0.0
+            embeds = self.encode(prompt, t)
+            latents = self.denoise(
+                embeds, width=width, height=height, steps=steps,
+                guidance=guidance, seed=seed + i, timings=t,
+            )
+            result.images.append(self.decode(latents, t))
+            t.transfer_s = (self.residency.transfer_s if self.residency else 0.0) - before
+            result.timings.append(t)
         result.vram_peak_mib = metrics.peak_vram_mib()
         result.ram_peak_mib = metrics.peak_ram_mib()
         return result
