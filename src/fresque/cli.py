@@ -51,8 +51,12 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         formats=plan.formats,
         budget_mib=plan.budget_mib,
         cache_dir=None if args.no_cache else cfg.cache_path / "embeddings",
+        quant_cache_dir=None if args.no_cache else cfg.cache_path / "quantized",
+        vae_tile=plan.vae_tile,
     )
     quant = f" dont quantification {engine.quantize_s:.1f} s" if engine.quantize_s else ""
+    if engine.from_cache:
+        quant += f" | depuis le cache : {', '.join(engine.from_cache)}"
     print(f"Chargement : {engine.load_s:.1f} s{quant} | VRAM réelle (Mio) : {engine.sizes_mib}")
     strategy = plan.strategy
     res = engine.generate(
@@ -71,7 +75,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     params = {
         "prompt": args.prompt, "model": args.model, "steps": args.steps,
         "guidance": args.guidance, "width": args.width, "height": args.height,
-        "strategy": strategy, "formats": plan.formats,
+        "strategy": strategy, "formats": plan.formats, "vae_tile": plan.vae_tile,
     }
     for i, (image, t) in enumerate(zip(res.images, res.timings, strict=True)):
         seed = args.seed + i
@@ -94,6 +98,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         "first_s": round(totals[0], 2),
         "warm_mean_s": round(sum(warm) / len(warm), 2) if warm else None,
         "vram_peak_mib": res.vram_peak_mib,
+        "vram_reserved_peak_mib": res.vram_reserved_peak_mib,
         "ram_peak_mib": res.ram_peak_mib,
     }
     print(json.dumps(summary, ensure_ascii=False))
@@ -136,7 +141,10 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--guidance", type=float, default=DEFAULT_GUIDANCE)
     gen.add_argument("--seed", type=int, default=0)
     gen.add_argument("--runs", type=int, default=1, help="nombre d'images (graines successives)")
-    gen.add_argument("--no-cache", action="store_true", help="ne pas utiliser le cache disque")
+    gen.add_argument(
+        "--no-cache", action="store_true",
+        help="ne pas utiliser les caches disque (embeddings, poids quantifiés)",
+    )
     gen.add_argument(
         "--memory", default="auto", choices=("auto", *scheduler.STRATEGIES),
         help="stratégie mémoire (défaut : choisie selon la VRAM libre)",

@@ -86,7 +86,26 @@ class GenerationResult:
     load_s: float
     timings: list[StageTimings] = field(default_factory=list)
     vram_peak_mib: int | None = None
+    vram_reserved_peak_mib: int | None = None
     ram_peak_mib: int = 0
+
+
+def _empty_component(name: str, model_dir: Path):
+    """Composant construit sans poids (paramètres sur `meta`), mais avec ses buffers
+    non persistants calculés (ex. fréquences rotatives de l'encodeur)."""
+    from accelerate import init_empty_weights
+
+    with init_empty_weights(include_buffers=False):
+        if name == "transformer":
+            from diffusers import Flux2Transformer2DModel
+
+            cfg = Flux2Transformer2DModel.load_config(model_dir / "transformer")
+            return Flux2Transformer2DModel.from_config(cfg)
+        if name == "text_encoder":
+            from transformers import AutoConfig, Qwen3ForCausalLM
+
+            return Qwen3ForCausalLM(AutoConfig.from_pretrained(model_dir / "text_encoder"))
+    raise ValueError(f"composant non pris en charge par le cache : {name}")
 
 
 def _pipeline_class():
@@ -114,9 +133,12 @@ class Flux2Klein:
         formats: dict[str, str] | None = None,
         budget_mib: float | None = None,
         cache_dir: Path | None = None,
+        quant_cache_dir: Path | None = None,
+        vae_tile: int = 1024,
     ):
         import torch
 
+        from fresque import quant_cache
         from fresque.quantize import quantize_module
 
         self.strategy = strategy
@@ -130,27 +152,54 @@ class Flux2Klein:
             "text_encoder_format": self.formats["text_encoder"],
         }
 
+        quantized = {c: f for c, f in self.formats.items() if f != "bf16"}
+        if quantized and strategy not in ("gpu", "offload"):
+            raise ValueError(f"quantification impossible avec la stratégie {strategy}")
+
         t0 = time.perf_counter()
-        pipe = _pipeline_class().from_pretrained(model_dir, dtype=torch.bfloat16)
+        # Composants quantifiés déjà en cache : reconstruits vides puis remplis, ce qui
+        # évite de lire leurs poids BF16 et de les quantifier à nouveau.
+        cache_files = {
+            name: quant_cache.cache_path(
+                quant_cache_dir, self._model_tag["model"], self._model_tag["revision"], name, fmt
+            )
+            for name, fmt in quantized.items()
+        } if quant_cache_dir else {}
+        self.from_cache = [n for n, p in cache_files.items() if p.is_file()]
+        preloaded = {}
+        for name in self.from_cache:
+            module = _empty_component(name, model_dir)
+            quant_cache.load_into(module, cache_files[name], quantized[name])
+            preloaded[name] = module
+
+        pipe = _pipeline_class().from_pretrained(model_dir, dtype=torch.bfloat16, **preloaded)
         pipe.set_progress_bar_config(disable=True)
+        # Décodage par tuiles : ne se déclenche qu'au-delà de `vae_tile` pixels et
+        # plafonne le pic de VRAM du VAE (sans tuiles, 1536² réserve ~17,8 Go).
+        pipe.vae.enable_tiling()
+        pipe.vae.tile_sample_min_size = vae_tile
+        pipe.vae.tile_latent_min_size = vae_tile // pipe.vae_scale_factor
+        self.vae_tile = vae_tile
         self.pipe = pipe
         modules = {n: getattr(pipe, n) for n in COMPONENTS}
         sizes = component_sizes_mib(model_dir)
 
-        quantized = {c: f for c, f in self.formats.items() if f != "bf16"}
-        if quantized and strategy not in ("gpu", "offload"):
-            raise ValueError(f"quantification impossible avec la stratégie {strategy}")
         self.quantize_s = 0.0
         for name, fmt in quantized.items():
             tq = time.perf_counter()
             torch.cuda.empty_cache()
             before = torch.cuda.memory_allocated()
-            quantize_module(modules[name], fmt, "cuda")
+            if name in preloaded:
+                modules[name].to("cuda")
+            else:
+                quantize_module(modules[name], fmt, "cuda")
+                if name in cache_files:
+                    quant_cache.save(modules[name], cache_files[name])
+                self.quantize_s += time.perf_counter() - tq
             sizes[name] = (torch.cuda.memory_allocated() - before) // metrics.MIB
             if strategy == "offload":
                 modules[name].to("cpu")
                 torch.cuda.empty_cache()
-            self.quantize_s += time.perf_counter() - tq
         self.sizes_mib = sizes
 
         self.residency: Residency | None = None
@@ -226,11 +275,18 @@ class Flux2Klein:
         import torch
 
         t0 = time.perf_counter()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()  # rend la réserve du débruitage avant le pic du VAE
         self._ensure("vae")
         vae = self.pipe.vae
         with torch.inference_mode():
             pixels = vae.decode(latents.to(self.device, vae.dtype), return_dict=False)[0]
             image = self.pipe.image_processor.postprocess(pixels, output_type="pil")[0]
+        del pixels
+        if torch.cuda.is_available():
+            # Le VAE réserve jusqu'à ~4,4 Go à 1024² : on les rend au pilote pour ne pas
+            # rester au bord de la VRAM physique entre deux images.
+            torch.cuda.empty_cache()
         self._sync()
         timings.decode_s = time.perf_counter() - t0
         return image
@@ -262,5 +318,6 @@ class Flux2Klein:
             t.transfer_s = (self.residency.transfer_s if self.residency else 0.0) - before
             result.timings.append(t)
         result.vram_peak_mib = metrics.peak_vram_mib()
+        result.vram_reserved_peak_mib = metrics.peak_vram_reserved_mib()
         result.ram_peak_mib = metrics.peak_ram_mib()
         return result

@@ -47,18 +47,26 @@ PLACEMENT_COST = {"gpu": 0.0, "offload": 1.0, "sequential": 5.0, "cpu": 0.0}
 DEFAULT_SIZE_FACTORS = {"bf16": 1.0, "int8wo": 0.55, "fp8dyn": 0.55, "nf4": 0.33}
 
 
-# Contexte CUDA (créé après la mesure de la VRAM libre) et réserve de l'allocateur
-# de PyTorch au-delà de la mémoire réellement allouée.
-CUDA_OVERHEAD_MIB = 1024
+# Marge de VRAM, calibrée sur la mémoire *réservée* par l'allocateur de PyTorch
+# (FLUX.2 Klein 4B, RTX 5070 Ti). Le cache CUDA est vidé entre débruitage et VAE :
+# le pic est le maximum des deux étapes, pas leur somme.
+CUDA_OVERHEAD_MIB = 512  # contexte CUDA (~260 Mio mesurés) + noyaux chargés à la volée
+DENOISE_RESERVE_MIB_PER_MP = 2048
+# Réserve du VAE selon la taille des tuiles de décodage ; au-delà d'une tuile, le pic
+# n'augmente plus avec la résolution.
+VAE_TILE_RESERVE_MIB = {1024: 4400, 512: 1200}
+# Les petites tuiles modifient légèrement l'image (~7/255 en moyenne) et coûtent ~0,2 s.
+VAE_TILE_COST = {1024: 0.0, 512: 0.5}
 
 
-def activation_margin_mib(width: int = 1024, height: int = 1024) -> int:
-    """VRAM à garder libre en plus des poids : activations du débruitage et du VAE
-    (mesuré : ~2,5 Go à 1024×1024 sur FLUX.2 Klein 4B) + surcoût CUDA.
-    Une marge trop juste ne provoque pas d'erreur sous Windows : le pilote déborde
-    en RAM partagée et tout devient 3 à 8 fois plus lent."""
+def activation_margin_mib(width: int = 1024, height: int = 1024, vae_tile: int = 1024) -> int:
+    """VRAM à garder libre en plus des poids. Une marge trop juste ne provoque pas
+    d'erreur sous Windows : le pilote déborde en RAM partagée et tout devient 3 à 8
+    fois plus lent."""
     megapixels = width * height / 2**20
-    return int(CUDA_OVERHEAD_MIB + 768 + 1792 * megapixels)
+    tile_fraction = min(1.0, width * height / vae_tile**2)
+    vae = VAE_TILE_RESERVE_MIB[vae_tile] * tile_fraction
+    return int(CUDA_OVERHEAD_MIB + max(DENOISE_RESERVE_MIB_PER_MP * megapixels, vae))
 
 
 def available_formats(cc: tuple[int, int] | None) -> list[str]:
@@ -97,16 +105,17 @@ class Plan:
     est_mib: dict[str, int]
     budget_mib: int | None
     cost: float
+    vae_tile: int = 1024
     alternatives: list[tuple[float, str, dict[str, str]]] = field(default_factory=list)
 
     def describe(self) -> str:
         parts = ", ".join(f"{c}={f} (~{self.est_mib[c]} Mio)" for c, f in self.formats.items())
         budget = f"{self.budget_mib} Mio" if self.budget_mib is not None else "aucun GPU"
-        return f"{parts} | budget VRAM {budget} → {self.strategy}"
+        return f"{parts}, tuiles VAE {self.vae_tile} | budget VRAM {budget} → {self.strategy}"
 
 
-def _cost(formats: dict[str, str], strategy: str) -> float:
-    cost = PLACEMENT_COST[strategy]
+def _cost(formats: dict[str, str], strategy: str, vae_tile: int = 1024) -> float:
+    cost = PLACEMENT_COST[strategy] + VAE_TILE_COST[vae_tile]
     for comp, fmt in formats.items():
         cost += COMPONENT_WEIGHT.get(comp, 1.0) * FORMATS[fmt].quality_cost
         cost -= SPEED_BONUS.get((comp, fmt), 0.0)
@@ -137,7 +146,6 @@ def plan_pipeline(
         return Plan("cpu", formats, dict(bf16_mib), None, 0.0)
 
     allowed = allowed if allowed is not None else available_formats(cc)
-    budget = vram_free_mib - activation_margin_mib(width, height)
 
     def estimate(comp: str, fmt: str) -> int:
         factor = size_factors.get(comp, {}).get(fmt, DEFAULT_SIZE_FACTORS[fmt])
@@ -145,20 +153,28 @@ def plan_pipeline(
 
     choices = [[forced[c]] if c in forced else allowed for c in quantizable]
     candidates = []
-    for combo in itertools.product(*choices):
-        formats = dict(zip(quantizable, combo, strict=True))
-        sizes = {c: estimate(c, formats[c]) if c in formats else bf16_mib[c] for c in bf16_mib}
-        strategy = choose_memory_strategy(budget, sizes)
-        # Le chargement par blocs n'est supporté qu'en BF16 (hooks diffusers).
-        if strategy == "sequential" and any(f != "bf16" for f in formats.values()):
-            continue
-        candidates.append((_cost(formats, strategy), sum(sizes.values()), strategy, formats, sizes))
+    for vae_tile in VAE_TILE_RESERVE_MIB:
+        budget = vram_free_mib - activation_margin_mib(width, height, vae_tile)
+        for combo in itertools.product(*choices):
+            formats = dict(zip(quantizable, combo, strict=True))
+            sizes = {c: estimate(c, formats[c]) if c in formats else bf16_mib[c] for c in bf16_mib}
+            strategy = choose_memory_strategy(budget, sizes)
+            # Le chargement par blocs n'est supporté qu'en BF16 (hooks diffusers).
+            if strategy == "sequential" and any(f != "bf16" for f in formats.values()):
+                continue
+            cost = _cost(formats, strategy, vae_tile)
+            candidates.append((cost, sum(sizes.values()), -vae_tile, strategy, formats, sizes,
+                               budget, vae_tile))
 
     if not candidates:  # tout est imposé et rien ne tient : on force le séquentiel BF16
         formats = {c: "bf16" for c in quantizable}
-        return Plan("sequential", formats, dict(bf16_mib), budget, _cost(formats, "sequential"))
+        tile = min(VAE_TILE_RESERVE_MIB)
+        budget = vram_free_mib - activation_margin_mib(width, height, tile)
+        cost = _cost(formats, "sequential", tile)
+        return Plan("sequential", formats, dict(bf16_mib), budget, cost, tile)
 
-    candidates.sort(key=lambda c: (c[0], c[1]))
-    cost, _, strategy, formats, sizes = candidates[0]
-    alts = [(round(c[0], 2), c[2], c[3]) for c in candidates[1:4]]
-    return Plan(strategy, formats, sizes, budget, round(cost, 2), alts)
+    # À coût égal : le moins de VRAM, puis les plus grandes tuiles.
+    candidates.sort(key=lambda c: c[:3])
+    cost, _, _, strategy, formats, sizes, budget, vae_tile = candidates[0]
+    alts = [(round(c[0], 2), c[3], c[4]) for c in candidates[1:4]]
+    return Plan(strategy, formats, sizes, budget, round(cost, 2), vae_tile, alts)

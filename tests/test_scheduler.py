@@ -15,8 +15,11 @@ def plan(free, cc, allowed=ALL, **kw):
     )
 
 
-def test_marge_selon_resolution():
-    assert activation_margin_mib(1024, 1024) == 3584
+def test_marge_selon_resolution_et_tuiles():
+    assert activation_margin_mib(1024, 1024) == 512 + 4400  # pic du VAE
+    assert activation_margin_mib(1024, 1024, vae_tile=512) == 512 + 2048  # pic du débruitage
+    # Au-delà d'une tuile, le VAE plafonne ; le débruitage continue de croître.
+    assert activation_margin_mib(1536, 1536) == 512 + int(2048 * 2.25)
     assert activation_margin_mib(512, 512) < activation_margin_mib(1536, 1536)
 
 
@@ -43,12 +46,14 @@ def test_blackwell_16go_quantifie_aussi_l_encodeur_pour_tout_garder_sur_gpu():
     p = plan(14500, (12, 0))
     assert p.formats == {"text_encoder": "int8wo", "transformer": "fp8dyn"}
     assert p.strategy == "gpu"
+    assert p.vae_tile == 1024
 
 
-def test_ampere_8go_un_composant_a_la_fois():
+def test_ampere_8go_petites_tuiles_et_un_composant_a_la_fois():
     p = plan(7500, (8, 6), allowed=NO_FP8)
-    assert p.formats == {"text_encoder": "nf4", "transformer": "int8wo"}
+    assert p.formats == {"text_encoder": "int8wo", "transformer": "int8wo"}
     assert p.strategy == "offload"
+    assert p.vae_tile == 512
 
 
 def test_ampere_24go_tout_en_bf16():

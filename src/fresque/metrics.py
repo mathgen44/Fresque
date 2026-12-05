@@ -33,3 +33,13 @@ def peak_vram_mib() -> int | None:
     if not torch.cuda.is_available():
         return None
     return torch.cuda.max_memory_allocated() // MIB
+
+
+def peak_vram_reserved_mib() -> int | None:
+    """Pic de VRAM réservée par l'allocateur : c'est elle qui, si elle dépasse la VRAM
+    physique, provoque le débordement en RAM partagée sous Windows."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return None
+    return torch.cuda.max_memory_reserved() // MIB

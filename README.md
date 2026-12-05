@@ -36,6 +36,11 @@ libre, puis l'affiche (`Plan : …`). Formats disponibles :
 Pour imposer un choix : `--quant int8wo` (tous les composants) ou
 `--quant transformer=fp8dyn,text_encoder=bf16`.
 
+Les poids quantifiés sont enregistrés dans `cache/quantized/` au premier lancement
+(~8 Go pour la configuration 16 Go) : les lancements suivants les relisent directement,
+sans charger ni quantifier les poids BF16. Ce dossier peut être supprimé sans risque ;
+il est régénéré au besoin. `--no-cache` désactive les caches disque.
+
 ## Installation (développement)
 
 Seul prérequis : [uv](https://docs.astral.sh/uv/). uv télécharge lui-même le Python
