@@ -129,7 +129,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [x] Coordinateur : file de tâches, registre des workers (`fresque coordinator`)
 - [x] Worker : enregistrement, battement de cœur, exécution d'étapes (`fresque worker`)
 - [x] Transfert des embeddings et des latents entre workers (safetensors via le coordinateur, copie locale réutilisée)
-- [~] Planificateur v2 : répartition des étapes entre machines (ordonnancement par liste fait ; anticipation des jobs complets à faire)
+- [x] Planificateur v2 : répartition des étapes entre machines (simulation de toute la file, jobs entiers anticipés, affinité des jobs commencés)
 - [~] Workers à usage partagé et repli automatique (repli et reprise après redémarrage validés ; pause GPU testée en unitaire, à valider en conditions de jeu)
 - [x] API de génération documentée (OpenAPI sur `/docs`)
 
@@ -159,7 +159,6 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Encodeurs de texte volumineux (ex. 24B pour FLUX.2 dev) : est-ce que l'exécution sur CPU est acceptable, ou faut-il du GGUF sur GPU ?
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
-- Ordonnancement : anticiper les jobs en file (réserver un job complet à un worker inactif) pour exploiter un GPU lent quand le rapide est saturé.
 - Un worker n'exécute qu'une tâche à la fois : encoder sur CPU *et* débruiter sur GPU en parallèle sur la même machine ?
 - Persistance de la file (SQLite) pour survivre à un redémarrage du coordinateur ?
 - Déploiement du coordinateur sur 192.168.0.40 (Docker) : à faire.
@@ -206,6 +205,11 @@ Visuellement, tous les formats donnent une image propre ; le PSNR mesure l'écar
 | PC seul (5070 Ti) | 3,28 s | encodage 0,11 s + débruitage 2,58 s + VAE 0,42 s ; surcoût du coordinateur ~0,1 s/image |
 | **PC + ALI (3070, offload)** | **2,50 s (+31 %)** | ALI encode pendant que le PC débruite, et prend des jobs complets ; son débruitage monte à 6,5 s (va-et-vient encodeur / transformer) |
 | PC + ALI (encodeur CPU) | 3,23 s | ALI quasi inutilisé : encodage CPU 6 s, et aucun débruitage ne lui revient faute d'anticipation |
+| **Avec anticipation** (16 prompts nouveaux, après 4 jobs de mise en route) | | |
+| PC + ALI (offload) | **2,42 s (−26 %)** | ALI traite 4 jobs entiers sur 16 (~9 s chacun) |
+| PC + ALI (encodeur CPU) | **2,62 s (−20 %)** | ALI traite 3 jobs entiers sur 16 (11,5 s chacun) |
+
+Simulation (32 jobs, durées mesurées) : PC seul 3,10 s/image ; PC + ALI 2,42–2,43 s/image, pour un optimum théorique de 2,35–2,41 s/image.
 
 ## 8. Journal
 
@@ -223,6 +227,7 @@ Visuellement, tous les formats donnent une image propre ; le PSNR mesure l'écar
 | 2026-12-05 | Encodeur de texte tronqué à 28 couches (seules les couches 9, 18, 27 sont utilisées) : embeddings identiques au bit près, −20 % de calcul, encodeur BF16 7,7 → 6,1 Go, INT8 4,2 → 3,4 Go. Cache quantifié en schéma v2. |
 | 2026-12-05 | Encodeur sur CPU (FP32) ajouté au planificateur, imposable par `--quant text_encoder=cpu`. Sur ALI (5800X) : 6,3 s par prompt nouveau, plus lent que l'offload (+3,4 s) ; le planificateur garde l'offload. Intérêt réel : libérer la VRAM et, plus tard, encoder en parallèle du débruitage. Le BF16 sur CPU est à proscrire sans AVX-512 (29 s). |
 | 2026-12-05 | Phase 2 : coordinateur FastAPI (file en mémoire, registre, API /v1 + OpenAPI), workers en mode « pull » (attente longue), étapes encode / denoise / decode réparties par ordonnancement par liste (fin prévue la plus tôt, tâche gardée pour un worker rapide bientôt libre), repli sur worker silencieux, tâche ratée confiée à un autre worker, réenregistrement automatique après redémarrage du coordinateur, pause des postes partagés (utilisation GPU) avec libération de la VRAM, estimations de durée conservées par worker. Chargement partiel des composants selon les rôles. Mesure PC + ALI : 3,28 → 2,50 s/image. |
+| 2026-12-05 | Anticipation : le coordinateur simule toute la file (étapes futures comprises) ; un job à démarrer est confié en entier au worker qui le finira le plus tôt (ou réparti étape par étape si aucun worker n'a tous les rôles), un job commencé reste sur sa machine (affinité). La répartition étape par étape seule laissait le PC inactif en attendant un décodage qui lui était réservé. Simulateur à événements discrets dans les tests. Mesures réelles : 2,42 s/image (offload) et 2,62 s/image (encodeur CPU), contre 3,28 s pour le PC seul. |
 
 ---
 

@@ -5,13 +5,16 @@ decode. Les workers viennent chercher du travail (attente longue sur `lease`) po
 les rôles qu'ils savent tenir ; les résultats intermédiaires (embeddings, latents)
 transitent par le coordinateur sous forme d'octets opaques (safetensors).
 
-Répartition (planificateur v2) : ordonnancement par liste. Pour chaque tâche prête,
-dans l'ordre d'arrivée, on retient le worker qui la *terminerait* le plus tôt,
-compte tenu de son occupation actuelle et des tâches déjà prévues pour lui dans
-ce passage. Si c'est un worker en attente, la tâche lui est remise ; s'il est
-occupé, la tâche l'attend (un worker lent mais libre ne la prend que si c'est
-réellement plus rapide). Un worker qui ne donne plus signe de vie voit ses tâches
-remises en file : c'est le repli automatique.
+Répartition (planificateur v2) : à chaque événement, la file entière est simulée,
+y compris les étapes pas encore prêtes. Pour chaque job, dans l'ordre d'arrivée,
+chaque étape est affectée en prévision au worker qui la *terminerait* le plus tôt,
+compte tenu de son occupation (tâche en cours et étapes déjà prévues pour lui), de
+la fin prévue de l'étape précédente et d'un coût de transfert si le job change de
+machine. Une tâche prête n'est remise que si son worker prévu attend maintenant :
+une tâche peut ainsi attendre un worker rapide bientôt libre, et un worker lent
+mais inactif reçoit un job entier dès que la file est assez longue pour qu'il le
+termine avant les autres (anticipation). Un worker qui ne donne plus signe de vie
+voit ses tâches remises en file : c'est le repli automatique.
 
 Ce module ne dépend pas de PyTorch.
 """
@@ -42,6 +45,9 @@ from fresque.protocol import (
 
 # Durées par défaut tant qu'un worker n'a rien mesuré (s).
 DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0}
+# Coût d'un changement de machine entre deux étapes d'un job (envoi + téléchargement
+# des embeddings ~7,5 Mo ou des latents ~1 Mo sur le réseau local).
+TRANSFER_S = 0.2
 
 
 @dataclass
@@ -308,34 +314,92 @@ class Coordinator:
             else:
                 available_at[name] = now + 0.5  # entre deux appels (envoi d'un résultat)
 
-        self.ready.sort(key=lambda t: self.jobs[t.job_id].created_at)
-        for task in list(self.ready):
-            model = self.jobs[task.job_id].request.model
+        ready_ids = {t.id for t in self.ready}
+        pending = sorted(
+            (j for j in self.jobs.values() if j.state in (State.QUEUED, State.RUNNING)),
+            key=lambda j: j.created_at,
+        )
+        for job in pending:
+            # Où en est le job : fin prévue de la dernière étape commencée, et machine.
+            prev_end, prev_worker, remaining = now, None, []
+            for task in job.tasks:
+                if task.state == State.DONE:
+                    prev_end, prev_worker = now, task.worker
+                elif task.state == State.RUNNING:
+                    w = self.workers.get(task.worker)
+                    est = w.estimate(task.kind) if w else DEFAULT_ESTIMATES[task.kind]
+                    prev_end, prev_worker = max((task.leased_at or now) + est, now), task.worker
+                elif task.state == State.QUEUED:
+                    remaining.append(task)
+            if not remaining:
+                continue
+
+            if prev_worker is not None:
+                # Job commencé : il reste sur sa machine (affinité). Le renvoyer vers
+                # le worker le plus rapide pour l'étape suivante le fait attendre une
+                # machine occupée, qui reste ensuite inactive en attendant ce job.
+                options = [self._plan_chain(job, remaining, available_at, prev_end,
+                                            prev_worker, prefer=prev_worker)]
+            else:
+                # Job à démarrer : tout sur un même worker, ou étape par étape (utile
+                # quand aucun worker n'a tous les rôles). Le plus tôt terminé l'emporte.
+                options = [self._plan_chain(job, remaining, available_at, prev_end, None,
+                                            prefer=name) for name in available_at]
+                options.append(self._plan_chain(job, remaining, available_at, prev_end, None))
+            # Le plus d'étapes planifiables (un worker manque peut-être pour la fin),
+            # puis la fin prévue la plus tôt, puis un premier worker déjà en attente.
+            options = [o for o in options if o[2]]
+            if not options:
+                continue  # personne pour l'étape suivante : le job attend
+            end, avail, steps = min(options, key=lambda o: (
+                -len(o[2]), round(o[0], 6), not self.workers[o[2][0][1]].waiting,
+            ))
+            available_at.update(avail)
+            task, name, start = steps[0]
+            w = self.workers[name]
+            if task.id in ready_ids and w.waiting and start <= now:
+                self._assign(task, w, now)
+
+    def _plan_chain(self, job, tasks, available_at, prev_end, prev_worker, prefer=None):
+        """Simule les étapes restantes d'un job, sur `prefer` quand il a le rôle, sinon
+        sur le worker qui finit le plus tôt. S'arrête à la première étape sans worker.
+        Renvoie (fin prévue, disponibilités mises à jour, [(tâche, worker, début)])."""
+        avail = dict(available_at)
+        steps = []
+        for task in tasks:
             capable = [
-                n for n in available_at
-                if task.kind in self.workers[n].reg.roles and self.workers[n].reg.model == model
+                n for n in avail
+                if task.kind in self.workers[n].reg.roles
+                and self.workers[n].reg.model == job.request.model
             ]
             # Une tâche ratée va de préférence à un autre worker capable.
-            others = [n for n in capable if n not in task.failed_on]
-            capable = others or capable
+            capable = [n for n in capable if n not in task.failed_on] or capable
+            if prefer in capable:
+                capable = [prefer]
             if not capable:
-                continue
+                break
+
+            def finish(n, task=task, prev_end=prev_end, prev_worker=prev_worker):
+                move = TRANSFER_S if prev_worker and prev_worker != n else 0.0
+                start = max(avail[n], prev_end)
+                return start + move + self.workers[n].estimate(task.kind), start
+
             # Fin prévue la plus tôt ; à égalité, un worker déjà en attente.
-            best = min(capable, key=lambda n: (
-                available_at[n] + self.workers[n].estimate(task.kind),
-                not self.workers[n].waiting,
-            ))
-            w = self.workers[best]
-            available_at[best] += w.estimate(task.kind)
-            if w.waiting:
-                self.ready.remove(task)
-                task.state, task.worker = State.RUNNING, best
-                task.attempts += 1
-                task.leased_at = now
-                w.busy_with = task.id
-                job = self.jobs[task.job_id]
-                job.state = State.RUNNING
-                w.waiter.set_result(task)
+            best = min(capable, key=lambda n: (finish(n)[0], not self.workers[n].waiting))
+            end, start = finish(best)
+            avail[best] = end
+            steps.append((task, best, start))
+            prev_end, prev_worker = end, best
+        return prev_end, avail, steps
+
+    def _assign(self, task: Task, w: WorkerState, now: float) -> None:
+        self.ready.remove(task)
+        task.state, task.worker = State.RUNNING, w.reg.name
+        task.attempts += 1
+        task.leased_at = now
+        w.busy_with = task.id
+        self.jobs[task.job_id].state = State.RUNNING
+        w.waiter.set_result(task)
 
     # --- Entretien --------------------------------------------------------------
 

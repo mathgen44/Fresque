@@ -69,8 +69,12 @@ uv run fresque submit --coordinator http://<coordinateur>:8420 --count 8 "un pha
   nécessaires sont chargés).
 - `--shared` : poste partagé (jeu, travail). Le worker se met en pause et libère sa
   VRAM quand une autre application occupe le GPU, puis reprend.
-- Chaque tâche va au worker qui la terminera le plus tôt ; si un worker disparaît ou
-  échoue, ses tâches sont reprises par un autre.
+- Répartition : le coordinateur simule toute la file d'attente et confie chaque job
+  au worker qui le terminera le plus tôt — un worker lent reçoit donc des jobs
+  entiers dès que la file est assez longue pour que ce soit plus rapide. Un job
+  commencé reste sur sa machine. Les durées de chaque étape sont mesurées par les
+  workers et conservées d'un démarrage à l'autre (`cache/workers/`).
+- Si un worker disparaît ou échoue, ses tâches sont reprises par un autre.
 - API HTTP documentée sur `http://<coordinateur>:8420/docs` (création de job,
   attente du résultat, image PNG, état des workers) — utilisable depuis n8n.
 - Pas d'authentification pour l'instant : réseau local ou VPN uniquement.

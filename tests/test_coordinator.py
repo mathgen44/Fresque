@@ -123,6 +123,80 @@ def test_worker_lent_libre_prend_la_tache_si_le_rapide_est_tres_occupe():
     run(scenario())
 
 
+PC = {"encode": 0.1, "denoise": 2.6, "decode": 0.4}     # 5070 Ti, tout résident
+ALI = {"encode": 6.0, "denoise": 4.2, "decode": 0.7}    # 3070, encodeur sur CPU
+
+
+async def simulate(estimates: dict[str, dict[str, float]], n_jobs: int) -> tuple[float, dict]:
+    """Simulation à événements discrets : chaque worker demande du travail en continu
+    et chaque tâche dure exactement l'estimation déclarée. Renvoie la durée du lot
+    et le nombre de tâches faites par worker."""
+    c, clock = make(heartbeat_timeout_s=1e9)
+    for name, est in estimates.items():
+        c.register(reg(name, **est))
+    jobs = [c.submit(GenerateRequest(prompt=f"p{i}")) for i in range(n_jobs)]
+    start = clock.t
+    leases = {n: asyncio.create_task(c.lease(n, 1e6)) for n in estimates}
+    running, done_by = {}, dict.fromkeys(estimates, 0)
+    while True:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        for name, lease in list(leases.items()):
+            if lease.done():
+                task = leases.pop(name).result()
+                running[name] = (task, clock.t + estimates[name][task.kind.value])
+        if not running:
+            break
+        name, (task, end) = min(running.items(), key=lambda kv: kv[1][1])
+        clock.t = end
+        del running[name]
+        c.complete(name, task.id, b"x", None)
+        done_by[name] += 1
+        leases[name] = asyncio.create_task(c.lease(name, 1e6))
+    for lease in leases.values():
+        lease.cancel()
+    assert all(j.state == State.DONE for j in jobs)
+    return clock.t - start, done_by
+
+
+def test_anticipation_le_worker_lent_participe_et_le_lot_finit_plus_tot():
+    async def scenario():
+        # Régime établi : 32 jobs. Optimum théorique ≈ 1 / (1/3,1 + 1/10,9) = 2,41 s/image.
+        alone, _ = await simulate({"pc": PC}, 32)
+        both, done_by = await simulate({"pc": PC, "ali": ALI}, 32)
+        assert done_by["ali"] > 0
+        assert both < alone * 0.85, (alone, both, done_by)
+        assert both / 32 < 2.6, both / 32
+    run(scenario())
+
+
+def test_anticipation_ali_encode_un_job_ulterieur():
+    async def scenario():
+        c, _ = make()
+        c.register(reg("pc", **PC))
+        c.register(reg("ali", **ALI))
+        jobs = [c.submit(GenerateRequest(prompt=f"p{i}")) for i in range(8)]
+        assert (await lease_now(c, "pc")).job_id == jobs[0].id
+        # pc enchaîne ses jobs en ~3,1 s : dès le 3e, ali (6 s d'encodage) finirait
+        # l'encodage avant que pc n'y arrive → il le prend tout de suite.
+        task = await lease_now(c, "ali")
+        assert task is not None and task.kind == StepKind.ENCODE
+        assert task.job_id not in (jobs[0].id, jobs[1].id)
+    run(scenario())
+
+
+def test_pas_d_anticipation_si_la_file_est_courte():
+    async def scenario():
+        c, _ = make()
+        c.register(reg("pc", **PC))
+        c.register(reg("ali", **ALI))
+        for i in range(2):
+            c.submit(GenerateRequest(prompt=f"p{i}"))
+        await lease_now(c, "pc")
+        assert await lease_now(c, "ali") is None  # pc finit les deux avant ali
+    run(scenario())
+
+
 def test_repli_quand_un_worker_disparait():
     async def scenario():
         c, clock = make(heartbeat_timeout_s=20)
