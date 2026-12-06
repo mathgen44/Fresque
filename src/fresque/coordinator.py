@@ -595,14 +595,16 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
     from pathlib import Path
     from typing import Annotated
 
-    from fastapi import Body, HTTPException, Query, Request
+    from fastapi import Body, HTTPException, Query, Request, Response
     from fastapi.responses import FileResponse, JSONResponse
     from fastapi.staticfiles import StaticFiles
 
     from fresque import nodes
+    from fresque.gallery import Gallery
     from fresque.uploads import UploadError, UploadStore
     from fresque.workflow import CompileError, Runs, RunView, Workflow, WorkflowStore
 
+    gallery = Gallery(Path(coord.outputs_dir)) if coord.outputs_dir is not None else None
     uploads = UploadStore(Path(inputs_dir or "inputs"))
     app.state.uploads = uploads
     runs = Runs(coord, uploads)
@@ -691,17 +693,16 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
             raise HTTPException(404, f"image inconnue : {image_id}") from None
 
     @app.get(f"{API_PREFIX}/outputs", tags=["éditeur"], summary="Dernières images enregistrées")
-    def list_outputs(limit: int = 24):
-        if coord.outputs_dir is None or not Path(coord.outputs_dir).is_dir():
+    def list_outputs(response: Response, limit: int = Query(24, ge=1, le=200),
+                     offset: int = Query(0, ge=0), q: str = Query("", max_length=200)):
+        """Images les plus récentes d'abord, avec leurs paramètres de génération ;
+        `q` cherche dans le prompt et le nom. Total dans l'en-tête X-Total-Count."""
+        if gallery is None:
+            response.headers["X-Total-Count"] = "0"
             return []
-        root = Path(coord.outputs_dir)
-        files = sorted(root.glob("**/*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
-        return [
-            {"path": p.relative_to(root).as_posix(),
-             "url": "/outputs/" + p.relative_to(root).as_posix(),
-             "modified": p.stat().st_mtime}
-            for p in files[: max(1, min(limit, 200))]
-        ]
+        items, total = gallery.list(limit, offset, q)
+        response.headers["X-Total-Count"] = str(total)
+        return items
 
     @app.get("/", include_in_schema=False)
     def index():

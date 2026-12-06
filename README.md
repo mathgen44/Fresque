@@ -73,6 +73,17 @@ Chaque image est enregistrée dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 (préfixe réglé dans « Enregistrer l'image », paramètres dans les métadonnées PNG) ;
 le panneau de droite montre les **images récentes** et le chemin de chaque image produite.
 
+### Galerie, onglets, annulation
+
+- **Galerie** : toutes les images produites, avec recherche dans les prompts. Pour
+  chaque image : ses paramètres (prompt, modèle, graine, taille, références) et les
+  actions **Réutiliser les paramètres** (le graphe est rempli, graine fixe : relancer
+  refait la même image), **Retoucher** (l'image devient une référence), Ouvrir,
+  Copier le prompt. Un clic sur une image récente ouvre la galerie sur elle.
+- **Onglets** : plusieurs workflows ouverts à la fois ; ils sont conservés dans le
+  navigateur d'une session à l'autre.
+- **Annuler / rétablir** : Ctrl+Z, Ctrl+Y (ou ↶ ↷), propres à chaque onglet.
+
 Les workflows sont enregistrés en JSON dans `workflows/` (versionnables) ; un
 exemple, *Exemple simple*, est fourni. Le format d'exécution (`POST /v1/runs`) peut
 aussi être envoyé par un script.

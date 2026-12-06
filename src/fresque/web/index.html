@@ -13,6 +13,9 @@
     <span id="workflow-name" title="Workflow en cours">sans titre</span>
     <span id="dirty" class="muted" hidden>• modifié</span>
     <div class="spacer"></div>
+    <button id="btn-undo" class="icon" title="Annuler (Ctrl+Z)" aria-label="Annuler">↶</button>
+    <button id="btn-redo" class="icon" title="Rétablir (Ctrl+Y)" aria-label="Rétablir">↷</button>
+    <button id="btn-gallery" title="Toutes les images produites">Galerie</button>
     <button id="btn-new" title="Nouveau workflow">Nouveau</button>
     <select id="open-select" title="Ouvrir un workflow enregistré">
       <option value="">Ouvrir…</option>
@@ -21,6 +24,7 @@
     <button id="btn-save-as" title="Enregistrer sous un autre nom">Enregistrer sous…</button>
     <button id="btn-run" class="primary" title="Lancer (Ctrl+Entrée)">▶ Lancer</button>
   </header>
+  <nav id="tabs" aria-label="Workflows ouverts"></nav>
   <main id="stage">
     <div id="canvas-wrap"><canvas id="graph"></canvas></div>
     <aside id="panel">
@@ -43,6 +47,26 @@
       </section>
     </aside>
   </main>
+  <div id="gallery-modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="gallery-title">
+      <header class="modal-head">
+        <h2 id="gallery-title">Galerie</h2>
+        <input id="gallery-search" type="search" placeholder="Chercher dans les prompts…"
+               aria-label="Chercher dans les prompts">
+        <span id="gallery-count" class="muted"></span>
+        <button id="gallery-close" title="Fermer (Échap)">Fermer</button>
+      </header>
+      <div class="modal-body">
+        <div class="gallery-col">
+          <div id="gallery-grid" class="gallery-grid"></div>
+          <button id="gallery-more" hidden>Voir plus</button>
+        </div>
+        <aside id="gallery-detail" class="gallery-detail">
+          <p class="muted">Choisir une image pour voir ses paramètres.</p>
+        </aside>
+      </div>
+    </div>
+  </div>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/ui/vendor/litegraph/litegraph.core.js"></script>
   <script src="/ui/app.js"></script>

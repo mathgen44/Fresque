@@ -21,6 +21,7 @@
   let dirty = false;
   let currentRun = null;
   let pollTimer = null;
+  let runTabId = null;
   // Images envoyées : liste partagée par toutes les listes « image » (mise à jour en direct).
   const uploadedImages = [];
   const previewCache = new Map();
@@ -59,12 +60,15 @@
   function setDirty(value) {
     dirty = value;
     $("#dirty").hidden = !value;
+    if (value) scheduleSnapshot();
+    renderTabs();
   }
 
   function setName(name) {
     currentName = name;
     $("#workflow-name").textContent = name || "sans titre";
     document.title = name ? `${name} — Fresque` : "Fresque";
+    renderTabs();
   }
 
   // --- Nœuds à partir du schéma --------------------------------------------------------
@@ -481,14 +485,23 @@
     return { fresque: { version: 1 }, graph: graph.serialize() };
   }
 
-  function load(data, name) {
-    graph.clear();
-    graph.configure(data.graph || data);
+  function resyncWidgets() {
     for (const node of graph._nodes) {
       // Les valeurs restaurées par LiteGraph sont dans node.widgets : on resynchronise.
       if (node.fspec && node.widgets) {
         node.fspec.widgets.forEach((w, i) => { if (node.widgets[i]) node.fwidgets[w.name] = node.widgets[i]; });
       }
+    }
+  }
+
+  function load(data, name) {
+    restoring = true;
+    try {
+      graph.clear();
+      graph.configure(data.graph || data);
+      resyncWidgets();
+    } finally {
+      restoring = false;
     }
     setName(name);
     setDirty(false);
@@ -496,21 +509,196 @@
     fitView();
   }
 
-  function saveDraft() {
+  // --- Annuler / rétablir -------------------------------------------------------------------
+
+  function newHistory() {
+    return { undo: [], redo: [], last: null, timer: null };
+  }
+  let history = newHistory();
+  let restoring = false;
+
+  function graphJson() {
+    return JSON.stringify(graph.serialize());
+  }
+
+  /** Mémorise l'état du graphe s'il a changé depuis la dernière fois. */
+  function snapshot() {
+    if (restoring || !graph) return;
+    const current = graphJson();
+    if (current === history.last) return;
+    if (history.last !== null) {
+      history.undo.push(history.last);
+      if (history.undo.length > 100) history.undo.shift();
+      history.redo = [];
+    }
+    history.last = current;
+  }
+
+  function scheduleSnapshot() {
+    clearTimeout(history.timer);
+    history.timer = setTimeout(snapshot, 250);
+  }
+
+  function restoreGraph(json) {
+    restoring = true;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ name: currentName, data: serialize() }));
+      graph.clear();
+      graph.configure(JSON.parse(json));
+      resyncWidgets();
+    } finally {
+      restoring = false;
+    }
+    clearStatuses();
+    setDirty(true);
+    canvas.setDirty(true, true);
+  }
+
+  function undo() {
+    snapshot();
+    if (!history.undo.length) { toast("Rien à annuler"); return; }
+    history.redo.push(history.last);
+    history.last = history.undo.pop();
+    restoreGraph(history.last);
+  }
+
+  function redo() {
+    snapshot();
+    if (!history.redo.length) { toast("Rien à rétablir"); return; }
+    history.undo.push(history.last);
+    history.last = history.redo.pop();
+    restoreGraph(history.last);
+  }
+
+  // --- Onglets : plusieurs workflows ouverts ------------------------------------------------
+
+  const TABS_KEY = "fresque.onglets";
+  let tabs = [];
+  let activeTab = -1;
+  let tabSeq = 0;
+
+  function makeTab(name, data) {
+    return { id: ++tabSeq, name, data, dirty: false, history: newHistory() };
+  }
+
+  /** Range l'état du graphe affiché dans son onglet. */
+  function captureActive() {
+    const tab = tabs[activeTab];
+    if (!tab) return;
+    snapshot();
+    tab.data = serialize();
+    tab.name = currentName;
+    tab.dirty = dirty;
+    tab.history = history;
+  }
+
+  function showTab(index) {
+    activeTab = index;
+    const tab = tabs[index];
+    if (tab.data) {
+      load(tab.data, tab.name);
+    } else {
+      restoring = true;
+      try { defaultGraph(); } finally { restoring = false; }
+      setName(tab.name);
+      clearStatuses();
+      fitView();
+    }
+    history = tab.history;
+    if (history.last === null) history.last = graphJson();
+    setDirty(tab.dirty);
+  }
+
+  function switchTab(index) {
+    if (index === activeTab) return;
+    captureActive();
+    showTab(index);
+    persistTabs();
+  }
+
+  function newTab(name = null, data = null) {
+    captureActive();
+    tabs.push(makeTab(name, data));
+    showTab(tabs.length - 1);
+    persistTabs();
+  }
+
+  function closeTab(index) {
+    const isDirty = index === activeTab ? dirty : tabs[index].dirty;
+    const name = (index === activeTab ? currentName : tabs[index].name) || "sans titre";
+    if (isDirty && !confirm(`Fermer « ${name} » sans enregistrer les modifications ?`)) return;
+    if (index === activeTab) {
+      tabs.splice(index, 1);
+      if (!tabs.length) tabs.push(makeTab(null, null));
+      showTab(Math.min(index, tabs.length - 1));
+    } else {
+      captureActive();
+      tabs.splice(index, 1);
+      if (index < activeTab) activeTab -= 1;
+      renderTabs();
+    }
+    persistTabs();
+  }
+
+  function renderTabs() {
+    const bar = $("#tabs");
+    if (!bar || !tabs.length) return;
+    bar.innerHTML = "";
+    tabs.forEach((tab, i) => {
+      const active = i === activeTab;
+      const name = (active ? currentName : tab.name) || "sans titre";
+      const isDirty = active ? dirty : tab.dirty;
+      const el = document.createElement("div");
+      el.className = `tab${active ? " active" : ""}`;
+      el.title = name;
+      el.setAttribute("role", "tab");
+      el.setAttribute("aria-selected", String(active));
+      const label = document.createElement("span");
+      label.className = "label";
+      label.textContent = isDirty ? `${name} •` : name;
+      const close = document.createElement("button");
+      close.className = "close";
+      close.textContent = "×";
+      close.title = "Fermer";
+      close.setAttribute("aria-label", `Fermer ${name}`);
+      close.onclick = (e) => { e.stopPropagation(); closeTab(i); };
+      el.append(label, close);
+      el.onclick = () => switchTab(i);
+      bar.appendChild(el);
+    });
+    const add = document.createElement("button");
+    add.className = "add";
+    add.textContent = "+";
+    add.title = "Nouveau workflow";
+    add.onclick = () => newTab();
+    bar.appendChild(add);
+  }
+
+  function persistTabs() {
+    try {
+      captureActive();
+      localStorage.setItem(TABS_KEY, JSON.stringify({
+        active: activeTab,
+        tabs: tabs.map((t) => ({ name: t.name, data: t.data, dirty: t.dirty })),
+      }));
     } catch (_) { /* stockage indisponible : sans importance */ }
   }
 
-  function loadDraft() {
+  function restoreTabs() {
+    let saved = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return false;
-      const draft = JSON.parse(raw);
-      load(draft.data, draft.name);
-      return true;
-    } catch (_) {
-      return false;
+      saved = JSON.parse(localStorage.getItem(TABS_KEY) || "null");
+      if (!saved) {  // ancien brouillon unique
+        const draft = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+        if (draft) saved = { active: 0, tabs: [{ name: draft.name, data: draft.data, dirty: true }] };
+      }
+    } catch (_) { saved = null; }
+    tabs = (saved && saved.tabs.length ? saved.tabs : [{ name: null, data: null, dirty: false }])
+      .map((t) => Object.assign(makeTab(t.name, t.data), { dirty: !!t.dirty }));
+    try {
+      showTab(Math.min(Math.max(saved ? saved.active : 0, 0), tabs.length - 1));
+    } catch (_) {  // brouillon illisible (schéma changé…) : on repart d'un graphe neuf
+      tabs = [makeTab(null, null)];
+      showTab(0);
     }
   }
 
@@ -539,7 +727,7 @@
       await api(`/workflows/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify(serialize()) });
       setName(name);
       setDirty(false);
-      saveDraft();
+      persistTabs();
       await refreshList();
       toast(`« ${name} » enregistré`);
     } catch (e) {
@@ -549,9 +737,19 @@
 
   async function open(name) {
     if (!name) return;
-    if (dirty && !confirm("Abandonner les modifications non enregistrées ?")) return;
+    const existing = tabs.findIndex((t, i) => (i === activeTab ? currentName : t.name) === name);
+    if (existing >= 0) { switchTab(existing); return; }
     try {
-      load(await api(`/workflows/${encodeURIComponent(name)}`), name);
+      const data = await api(`/workflows/${encodeURIComponent(name)}`);
+      // L'onglet courant est vierge (sans titre, non modifié) : on l'utilise.
+      if (!currentName && !dirty) {
+        load(data, name);
+        history = tabs[activeTab].history = newHistory();
+        history.last = graphJson();
+        persistTabs();
+      } else {
+        newTab(name, data);
+      }
       toast(`« ${name} » ouvert`);
     } catch (e) {
       toast(`Ouverture impossible : ${e.message}`, true);
@@ -587,6 +785,7 @@
     try {
       const view = await api("/runs", { method: "POST", body: JSON.stringify(toWorkflow()) });
       currentRun = view.id;
+      runTabId = tabs[activeTab].id;
       applyRun(view);
       poll();
     } catch (e) {
@@ -629,7 +828,9 @@
   function applyRun(view) {
     let done = 0;
     let total = 0;
-    for (const [id, st] of Object.entries(view.nodes)) {
+    // L'état ne s'affiche que sur l'onglet du workflow lancé.
+    const nodes = tabs[activeTab] && tabs[activeTab].id === runTabId ? view.nodes : {};
+    for (const [id, st] of Object.entries(nodes)) {
       const node = graph.getNodeById(Number(id));
       if (!node) continue;
       node.fstatus = st;
@@ -681,6 +882,7 @@
         link.addEventListener("dragstart", (e) => {
           e.dataTransfer.setData("application/x-fresque-output", item.path);
         });
+        link.addEventListener("click", (e) => { e.preventDefault(); openGallery(item.path); });
         const img = document.createElement("img");
         img.loading = "lazy";
         img.alt = item.path;
@@ -689,6 +891,167 @@
         gallery.appendChild(link);
       }
     } catch (_) { /* galerie facultative */ }
+  }
+
+  // --- Galerie : toutes les images, paramètres, réutilisation -----------------------------
+
+  const gallery = { items: [], total: 0, query: "", selected: null, timer: null };
+
+  function findNode(type) {
+    return graph._nodes.find((n) => n.fspec && n.fspec.type === type);
+  }
+
+  function setWidget(node, name, value) {
+    if (node && node.fwidgets[name] && value !== undefined && value !== null) {
+      node.fwidgets[name].value = value;
+    }
+  }
+
+  async function loadGalleryPage(reset) {
+    if (reset) gallery.items = [];
+    const params = new URLSearchParams({ limit: 48, offset: gallery.items.length, q: gallery.query });
+    const res = await fetch(`${API}/outputs?${params}`);
+    const page = await res.json();
+    gallery.total = Number(res.headers.get("X-Total-Count") || page.length);
+    gallery.items.push(...page);
+    renderGallery();
+  }
+
+  function renderGallery() {
+    const grid = $("#gallery-grid");
+    grid.innerHTML = "";
+    for (const item of gallery.items) {
+      const btn = document.createElement("button");
+      btn.title = (item.params && item.params.prompt) || item.path;
+      btn.classList.toggle("selected", gallery.selected === item.path);
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.alt = btn.title;
+      img.src = item.url;
+      btn.appendChild(img);
+      btn.onclick = () => selectGalleryItem(item);
+      grid.appendChild(btn);
+    }
+    $("#gallery-count").textContent = `${gallery.total} image(s)`;
+    $("#gallery-more").hidden = gallery.items.length >= gallery.total;
+  }
+
+  function selectGalleryItem(item) {
+    gallery.selected = item.path;
+    renderGallery();
+    const p = item.params || {};
+    const detail = $("#gallery-detail");
+    detail.innerHTML = "";
+    const img = document.createElement("img");
+    img.src = item.url;
+    img.alt = p.prompt || item.path;
+    detail.appendChild(img);
+    const dl = document.createElement("dl");
+    const rows = [
+      ["Prompt", p.prompt], ["Modèle", p.model], ["Graine", p.seed],
+      ["Taille", p.width && `${p.width} × ${p.height}`], ["Étapes", p.steps],
+      ["Guidage", p.guidance], ["Références", p.images && p.images.length ? p.images.length : null],
+      ["Fichier", `outputs/${item.path}`],
+    ];
+    for (const [label, value] of rows) {
+      if (value === undefined || value === null || value === "") continue;
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      if (label === "Prompt") dd.className = "prompt";
+      dl.append(dt, dd);
+    }
+    detail.appendChild(dl);
+    if (!item.params) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = "Paramètres non enregistrés dans cette image.";
+      detail.appendChild(note);
+    }
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const action = (label, fn, primary) => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      if (primary) b.className = "primary";
+      b.onclick = fn;
+      actions.appendChild(b);
+    };
+    if (item.params) action("Réutiliser les paramètres", () => reuseParams(p), true);
+    action("Retoucher", () => retouch(item));
+    action("Ouvrir", () => window.open(item.url, "_blank", "noopener"));
+    if (p.prompt) {
+      action("Copier le prompt", async () => {
+        try {
+          await navigator.clipboard.writeText(p.prompt);
+          toast("Prompt copié");
+        } catch (_) {
+          toast("Copie impossible dans ce navigateur", true);
+        }
+      });
+    }
+    detail.appendChild(actions);
+  }
+
+  /** Remplit le graphe avec les paramètres d'une image produite. */
+  async function reuseParams(p) {
+    if (!findNode("Denoise") || !findNode("EncodePrompt")) defaultGraph();
+    setWidget(findNode("LoadModel"), "modele", p.model);
+    setWidget(findNode("EncodePrompt"), "prompt", p.prompt);
+    const denoise = findNode("Denoise");
+    setWidget(denoise, "largeur", p.width);
+    setWidget(denoise, "hauteur", p.height);
+    setWidget(denoise, "etapes", p.steps);
+    setWidget(denoise, "guidage", p.guidance);
+    setWidget(denoise, "graine", p.seed);
+    setWidget(denoise, "graine_aleatoire", false);  // pour refaire la même image
+    setWidget(denoise, "images", 1);
+    const refs = p.images || [];
+    if (refs.length) {
+      setWidget(denoise, "taille_reference", false);  // la taille enregistrée fait foi
+      refs.forEach((id, i) => {
+        const slot = `reference_${i + 1}`;
+        const input = denoise.inputs.find((x) => x.name === slot);
+        if (!input || input.link != null) return;
+        const node = addImageNode({ id }, [denoise.pos[0] - 320, denoise.pos[1] + i * 320]);
+        node.connect(0, denoise, slot);
+      });
+    }
+    setDirty(true);
+    closeGallery();
+    canvas.setDirty(true, true);
+    toast("Paramètres repris (graine fixe) : ▶ Lancer pour refaire l'image");
+  }
+
+  /** Ajoute l'image comme référence, reliée à la première entrée libre du Débruitage. */
+  async function retouch(item) {
+    try {
+      const info = await uploadFromOutput(item.path);
+      const denoise = findNode("Denoise");
+      const pos = denoise ? [denoise.pos[0] - 320, denoise.pos[1] + 240] : [0, 0];
+      const node = addImageNode(info, pos);
+      const free = denoise && denoise.inputs.find((x) => x.type === "REFERENCE" && x.link == null);
+      if (free) node.connect(0, denoise, free.name);
+      closeGallery();
+      toast(free ? "Image ajoutée comme référence : décrire la modification dans le prompt"
+        : "Image ajoutée : la relier à une entrée « référence »");
+    } catch (e) {
+      toast(`Impossible : ${e.message}`, true);
+    }
+  }
+
+  function openGallery(selectPath) {
+    $("#gallery-modal").hidden = false;
+    $("#gallery-search").focus();
+    loadGalleryPage(true).then(() => {
+      const item = selectPath && gallery.items.find((i) => i.path === selectPath);
+      if (item) selectGalleryItem(item);
+    });
+  }
+
+  function closeGallery() {
+    $("#gallery-modal").hidden = true;
   }
 
   // --- Workers ----------------------------------------------------------------------------
@@ -723,6 +1086,17 @@
   // --- Démarrage -------------------------------------------------------------------------
 
   function resize() {
+    $("#btn-gallery").onclick = () => openGallery();
+    $("#gallery-close").onclick = closeGallery;
+    $("#gallery-modal").addEventListener("click", (e) => { if (e.target.id === "gallery-modal") closeGallery(); });
+    $("#gallery-more").onclick = () => loadGalleryPage(false);
+    $("#gallery-search").addEventListener("input", (e) => {
+      clearTimeout(gallery.timer);
+      gallery.timer = setTimeout(() => { gallery.query = e.target.value; loadGalleryPage(true); }, 250);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !$("#gallery-modal").hidden) closeGallery();
+    });
     const wrap = $("#canvas-wrap");
     canvas.resize(wrap.clientWidth, wrap.clientHeight);
   }
@@ -748,26 +1122,18 @@
     graph.onNodeAdded = () => setDirty(true);
     graph.onNodeRemoved = () => setDirty(true);
     graph.onConnectionChange = () => setDirty(true);
+    canvas.onNodeMoved = () => setDirty(true);
     window.addEventListener("resize", resize);
     resize();
 
-    if (!loadDraft()) {
-      defaultGraph();
-      setName(null);
-      setDirty(false);
-      fitView();
-    }
+    restoreTabs();
     graph.start();
-    setInterval(() => { if (dirty) saveDraft(); }, 3000);
+    setInterval(persistTabs, 3000);
+    window.addEventListener("beforeunload", persistTabs);
 
-    $("#btn-new").onclick = () => {
-      if (dirty && !confirm("Abandonner les modifications non enregistrées ?")) return;
-      defaultGraph();
-      setName(null);
-      setDirty(false);
-      clearStatuses();
-      fitView();
-    };
+    $("#btn-new").onclick = () => newTab();
+    $("#btn-undo").onclick = undo;
+    $("#btn-redo").onclick = redo;
     $("#btn-save").onclick = () => save(false);
     $("#btn-save-as").onclick = () => save(true);
     $("#btn-run").onclick = run;
@@ -779,6 +1145,12 @@
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(false); }
+      const typing = e.target.closest && e.target.closest("input, textarea, select");
+      if (!typing && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+        if (key === "y" || (key === "z" && e.shiftKey)) { e.preventDefault(); redo(); }
+      }
     });
 
     await refreshList();
