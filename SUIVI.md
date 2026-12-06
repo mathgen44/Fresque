@@ -130,7 +130,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [x] Worker : enregistrement, battement de cœur, exécution d'étapes (`fresque worker`)
 - [x] Transfert des embeddings et des latents entre workers (safetensors via le coordinateur, copie locale réutilisée)
 - [x] Planificateur v2 : répartition des étapes entre machines (simulation de toute la file, jobs entiers anticipés, affinité des jobs commencés)
-- [~] Workers à usage partagé et repli automatique (repli et reprise après redémarrage validés ; pause GPU testée en unitaire, à valider en conditions de jeu)
+- [x] Workers à usage partagé et repli automatique (repli, reprise après redémarrage et pause pendant un jeu validés)
 - [x] API de génération documentée (OpenAPI sur `/docs`)
 
 ### Phase 3 — Éditeur graphique
@@ -159,12 +159,11 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Encodeurs de texte volumineux (ex. 24B pour FLUX.2 dev) : est-ce que l'exécution sur CPU est acceptable, ou faut-il du GGUF sur GPU ?
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
-- Éditeur : aperçu des latents pendant le débruitage, graine aléatoire à chaque lancement, édition du prompt directement dans le nœud (aujourd'hui via une fenêtre de saisie).
+- Éditeur : aperçu des latents pendant le débruitage — peu utile avec Klein 4B (4 étapes, ~2,4 s) ; à reprendre avec un modèle à 20 étapes ou plus.
 - Graphe généralisé : aujourd'hui chaque chemin vers « Enregistrer l'image » devient un job encode → denoise → decode ; les nœuds de la Phase 4 (multi-référence, visages) demanderont un DAG de tâches quelconque.
 - Un worker n'exécute qu'une tâche à la fois : encoder sur CPU *et* débruiter sur GPU en parallèle sur la même machine ?
 - Persistance de la file (SQLite) pour survivre à un redémarrage de l'application ?
 - Pare-feu Windows : autoriser le port 8420 en entrée sur le PC pour qu'ALI rejoigne l'application.
-- Postes partagés sous Windows : le bureau seul occupe ~15 % du GPU ; seuils de pause (40 % / 20 %) à valider avec un vrai jeu.
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
 - Travail à la chaîne : encoder le prompt suivant sur CPU pendant que le GPU débruite rendrait l'encodeur CPU rentable pour des séries de prompts différents (ALI : ~6,3 s/image au lieu de 8,4 s).
 - NVFP4 sur Blackwell : à réévaluer quand torchao le proposera sans dépendance supplémentaire sous Windows.
@@ -232,6 +231,7 @@ Simulation (32 jobs, durées mesurées) : PC seul 3,10 s/image ; PC + ALI 2,42�
 | 2026-12-05 | Anticipation : le coordinateur simule toute la file (étapes futures comprises) ; un job à démarrer est confié en entier au worker qui le finira le plus tôt (ou réparti étape par étape si aucun worker n'a tous les rôles), un job commencé reste sur sa machine (affinité). La répartition étape par étape seule laissait le PC inactif en attendant un décodage qui lui était réservé. Simulateur à événements discrets dans les tests. Mesures réelles : 2,42 s/image (offload) et 2,62 s/image (encodeur CPU), contre 3,28 s pour le PC seul. |
 | 2026-12-05 | Décision : pas de n8n ni de coordinateur séparé — tout reste dans la même application. `fresque serve` (lancé par un double-clic sur `fresque.bat`) réunit coordinateur, API et worker local dans un seul processus ; les autres machines la rejoignent avec `fresque worker`. L'éditeur graphique (Phase 3) sera servi par cette même application. |
 | 2026-12-06 | Phase 3 : éditeur graphique LiteGraph servi par l'application. Nœuds déclarés en Python (`@node` : entrées/sorties typées, widgets) et schéma exporté ; Modèle → Encodage → Débruitage → Décodage VAE → Enregistrer l'image. Deux formats comme ComfyUI : graphe de l'éditeur enregistré dans `workflows/` (versionnable) et format d'exécution validé côté Python (types, liaisons, boucles, paramètres) puis compilé en jobs. Suivi en direct par nœud (état, worker, progression du débruitage étape par étape), image affichée dans le nœud, erreur signalée sur le nœud fautif. Testé dans le navigateur avec le worker GPU. |
+| 2026-12-06 | Éditeur : prompt saisi directement dans le nœud (zone de texte qui suit le canevas), case « graine aléatoire » (nouvelle graine à chaque lancement, valeur affichée donc reproductible), barre d'outils compacte sur écran étroit. Postes partagés : la pause observée pendant l'essai était justifiée (un jeu tournait) — détection validée en conditions réelles. Elle repose désormais sur l'utilisation **par processus** (NVML, disponible sous Windows) hors worker, plus précise et capable de détecter un jeu pendant une série de générations ; la VRAM est libérée après la tâche en cours. |
 
 ---
 

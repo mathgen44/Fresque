@@ -81,9 +81,10 @@
         this.size = this.computeSize();
         // Largeur selon le contenu : libellé + valeur des widgets texte et listes.
         const textWidth = Math.max(0, ...spec.widgets
-          .filter((w) => w.kind === "text" || w.kind === "combo")
+          .filter((w) => (w.kind === "text" && !w.multiline) || w.kind === "combo")
           .map((w) => (w.label.length + String(w.default).length) * 7 + 70));
-        this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, spec.terminal ? 300 : 240));
+        const minWidth = spec.terminal ? 300 : spec.widgets.some((w) => w.multiline) ? 360 : 240;
+        this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, minWidth));
         if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
       }
       FresqueNode.title = spec.title;
@@ -91,6 +92,9 @@
       FresqueNode.prototype.onDrawForeground = drawStatus;
       FresqueNode.prototype.onDrawBackground = drawImages;
       FresqueNode.prototype.onDblClick = openImage;
+      FresqueNode.prototype.onRemoved = function () {
+        for (const w of Object.values(this.fwidgets)) if (w.el) w.el.remove();
+      };
       LiteGraph.registerNodeType(`${spec.category}/${spec.type}`, FresqueNode);
     }
   }
@@ -118,17 +122,81 @@
         return widget;
       }
       case "toggle": {
-        const widget = node.addWidget("toggle", w.name, w.default, changed);
+        const widget = node.addWidget("toggle", w.name, w.default, changed,
+          { on: "oui", off: "non" });
         widget.label = w.label;
         return widget;
       }
       default: {
-        const widget = node.addWidget("text", w.name, w.default, changed,
-          { multiline: w.multiline });
+        if (w.multiline) return addTextarea(node, w);
+        const widget = node.addWidget("text", w.name, w.default, changed);
         widget.label = w.label;
         return widget;
       }
     }
+  }
+
+  // --- Zone de texte dans le nœud (prompts) ---------------------------------------------------
+
+  const TEXTAREA_H = 110;
+  let frame = 0;
+  const textareas = new Set();
+
+  function addTextarea(node, w) {
+    const el = document.createElement("textarea");
+    el.className = "node-textarea";
+    el.spellcheck = false;
+    el.placeholder = w.label;
+    el.value = w.default;
+    el.hidden = true;
+    $("#canvas-wrap").appendChild(el);
+    const widget = {
+      type: "fresque-textarea", name: w.name, label: w.label, value: w.default, options: {}, el,
+      node, frame: -1,
+      computeSize: (width) => [width, TEXTAREA_H],
+      draw(ctx, n, width, y) {
+        widget.frame = frame;
+        // Valeur changée par ailleurs (ouverture d'un workflow) : on resynchronise.
+        if (document.activeElement !== el && el.value !== (widget.value ?? "")) {
+          el.value = widget.value ?? "";
+        }
+        const scale = canvas.ds.scale;
+        if (scale < 0.5) {  // trop petit pour écrire : texte dessiné sur le nœud
+          ctx.fillStyle = "#c8ccd4";
+          ctx.font = "12px system-ui, sans-serif";
+          wrapText(ctx, el.value.slice(0, 160), 12, y + 16, width - 24, 15);
+          widget.hiddenBySize = true;
+          return;
+        }
+        widget.hiddenBySize = false;
+        const [sx, sy] = canvas.ds.convertOffsetToCanvas([n.pos[0] + 10, n.pos[1] + y + 2]);
+        el.style.left = `${sx}px`;
+        el.style.top = `${sy}px`;
+        el.style.width = `${width - 20}px`;
+        el.style.height = `${TEXTAREA_H - 8}px`;
+        el.style.transform = `scale(${scale})`;
+      },
+    };
+    el.addEventListener("input", () => { widget.value = el.value; setDirty(true); });
+    // Taper du texte ne doit pas déclencher les raccourcis du canevas (Suppr, Ctrl+C…),
+    // sauf ceux de l'application (lancer, enregistrer).
+    el.addEventListener("keydown", (e) => {
+      if (!((e.ctrlKey || e.metaKey) && (e.key === "Enter" || e.key.toLowerCase() === "s"))) {
+        e.stopPropagation();
+      }
+    });
+    node.addCustomWidget(widget);
+    textareas.add(widget);
+    return widget;
+  }
+
+  /** Après chaque image du canevas : n'afficher que les zones des nœuds dessinés. */
+  function syncTextareas() {
+    for (const w of textareas) {
+      if (!w.el.isConnected) { textareas.delete(w); continue; }
+      w.el.hidden = w.frame !== frame || w.hiddenBySize || w.node.flags.collapsed;
+    }
+    frame += 1;
   }
 
   // --- Affichage de l'état d'exécution sur les nœuds ----------------------------------------
@@ -244,7 +312,7 @@
     const model = add("LoadModel", 0, 0);
     const encode = add("EncodePrompt", 0, 120);
     const denoise = add("Denoise", 500, 0);
-    const decode = add("DecodeVAE", 500, 230);
+    const decode = add("DecodeVAE", 500, 290);
     const save = add("SaveImage", 800, 0);
     model.connect(0, encode, 0);
     encode.connect(0, denoise, 0);
@@ -379,10 +447,26 @@
     for (const node of graph._nodes) { node.fstatus = null; node.fimages = []; }
   }
 
+  /** Tire une nouvelle valeur pour les widgets dont la case « aléatoire » est cochée. */
+  function randomizeSeeds() {
+    for (const node of graph._nodes) {
+      if (!node.fspec) continue;
+      for (const w of node.fspec.widgets) {
+        if (!w.randomizes || !node.fwidgets[w.name].value) continue;
+        const target = node.fspec.widgets.find((t) => t.name === w.randomizes);
+        const min = target.min ?? 0;
+        const max = target.max ?? 2 ** 31 - 1;
+        node.fwidgets[target.name].value = min + Math.floor(Math.random() * (max - min + 1));
+        setDirty(true);
+      }
+    }
+  }
+
   async function run() {
     const btn = $("#btn-run");
     btn.disabled = true;
     clearStatuses();
+    randomizeSeeds();
     try {
       const view = await api("/runs", { method: "POST", body: JSON.stringify(toWorkflow()) });
       currentRun = view.id;
@@ -484,10 +568,8 @@
   // --- Démarrage -------------------------------------------------------------------------
 
   function resize() {
-    const stage = $("#stage");
-    const panel = $("#panel");
-    const width = stage.clientWidth - (panel.offsetParent ? panel.offsetWidth : 0);
-    canvas.resize(width, stage.clientHeight);
+    const wrap = $("#canvas-wrap");
+    canvas.resize(wrap.clientWidth, wrap.clientHeight);
   }
 
   async function start() {
@@ -507,6 +589,7 @@
     canvas.allow_searchbox = true;
     canvas.show_info = false;
     canvas.render_canvas_border = false;
+    canvas.onDrawForeground = syncTextareas;
     graph.onNodeAdded = () => setDirty(true);
     graph.onNodeRemoved = () => setDirty(true);
     graph.onConnectionChange = () => setDirty(true);

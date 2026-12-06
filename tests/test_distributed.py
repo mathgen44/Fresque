@@ -101,6 +101,22 @@ def test_pause_du_poste_partage():
         assert not w.paused
 
 
+def test_pause_pendant_une_tache_libere_la_vram_apres():
+    mon = GpuMonitor(busy_samples=3, read=lambda: 95)  # un jeu démarre
+    with TestClient(create_app(Coordinator())) as client:
+        w = make_worker(client, "pc", shared=True)
+        w.monitor = mon
+        with w._exec_lock:  # une tâche est en cours
+            w.executing = True
+            for _ in range(3):
+                w.heartbeat()
+            assert w.paused  # mesure par processus : fiable même pendant le calcul
+            assert w.engine.released == 0  # pas de libération au milieu de la tâche
+            w.executing = False
+        w._release_if_pending()
+        assert w.engine.released == 1
+
+
 def test_estimations_conservees_d_un_demarrage_a_l_autre(tmp_path):
     path = tmp_path / "w.json"
     with TestClient(create_app(Coordinator())) as client:

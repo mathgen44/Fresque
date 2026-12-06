@@ -17,8 +17,10 @@ jeux). Tout est dans la même application ; d'autres machines peuvent la rejoind
 
 Les workflows s'assemblent en nœuds : **Modèle → Encodage du prompt → Débruitage →
 Décodage VAE → Enregistrer l'image**. Clic droit sur le fond pour ajouter un nœud ;
-on relie une sortie à une entrée de même couleur. **▶ Lancer** (Ctrl+Entrée) envoie le
-workflow : chaque nœud affiche son état, le worker qui l'exécute et la progression,
+on relie une sortie à une entrée de même couleur. Le prompt se tape directement dans
+le nœud ; avec « graine aléatoire » cochée, chaque lancement tire une nouvelle graine
+(affichée dans le nœud, pour pouvoir refaire une image). **▶ Lancer** (Ctrl+Entrée)
+envoie le workflow : chaque nœud affiche son état, le worker qui l'exécute et la progression,
 et l'image apparaît dans « Enregistrer l'image » (double-clic pour l'ouvrir en grand).
 Une erreur (prompt vide, entrée non reliée…) est signalée sur le nœud concerné.
 
@@ -95,7 +97,8 @@ La machine principale doit accepter les connexions entrantes sur le port 8420
 - `--roles encode,denoise,decode` restreint les étapes acceptées (seuls les modèles
   nécessaires sont chargés).
 - `--shared` : poste partagé (jeu, travail). Le worker se met en pause et libère sa
-  VRAM quand une autre application occupe le GPU, puis reprend.
+  VRAM quand une autre application (un jeu…) utilise fortement le GPU — mesure par
+  processus, qui ignore le worker lui-même —, puis reprend une fois le GPU libre.
 - Répartition : le coordinateur simule toute la file d'attente et confie chaque job
   au worker qui le terminera le plus tôt — un worker lent reçoit donc des jobs
   entiers dès que la file est assez longue pour que ce soit plus rapide. Un job

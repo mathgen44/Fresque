@@ -46,6 +46,9 @@ class Widget:
     options: tuple[str, ...] = ()
     multiline: bool = False
     dynamic_options: str | None = None  # ex. "models" : liste fournie à l'exécution
+    # Case à cocher : quand elle est cochée, l'éditeur tire une nouvelle valeur pour
+    # ce widget à chaque lancement (la valeur tirée reste affichée, donc reproductible).
+    randomizes: str | None = None
 
     def coerce(self, value: Any) -> Any:
         """Valide et convertit une valeur venue de l'éditeur."""
@@ -80,6 +83,10 @@ def Int(name, label, default, min=None, max=None, step=1):  # noqa: N802, A002
 
 def Float(name, label, default, min=None, max=None, step=0.1):  # noqa: N802, A002
     return Widget(name, "float", label, default, min, max, step)
+
+
+def Toggle(name, label, default=False, randomizes=None):  # noqa: N802
+    return Widget(name, "toggle", label, default, randomizes=randomizes)
 
 
 def Combo(name, label, default, options=(), dynamic_options=None):  # noqa: N802
@@ -119,7 +126,7 @@ class NodeSpec:
             return {
                 "name": w.name, "kind": w.kind, "label": w.label, "default": w.default,
                 "min": w.min, "max": w.max, "step": w.step, "options": options,
-                "multiline": w.multiline,
+                "multiline": w.multiline, "randomizes": w.randomizes,
             }
 
         return {
@@ -244,11 +251,12 @@ def encode_prompt(_id, modele: Model, prompt: str):
           Int("etapes", "étapes", 4, 1, 100),
           Float("guidage", "guidage", 1.0, 0.0, 20.0, 0.1),
           Int("graine", "graine", 0, 0, 2**31 - 1),
+          Toggle("graine_aleatoire", "graine aléatoire", True, randomizes="graine"),
           Int("images", "images", 1, 1, 64),
       ],
       step=StepKind.DENOISE)
 def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidage, graine,
-            images):
+            graine_aleatoire, images):  # graine_aleatoire : géré par l'éditeur
     if largeur % 16 or hauteur % 16:
         raise ValueError("largeur et hauteur doivent être des multiples de 16")
     return {"latent": Latent(conditionnement, largeur, hauteur, etapes, guidage, graine,

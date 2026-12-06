@@ -63,33 +63,52 @@ def bytes_to_tensor(data: bytes):
 
 
 class GpuMonitor:
-    """Détecte qu'une autre application occupe le GPU pendant que le worker est inactif.
+    """Détecte qu'une autre application (un jeu…) occupe le GPU.
+
+    Mesure : l'utilisation du processus le plus gourmand *autre que le worker*
+    (NVML par processus) ; la mesure globale, à défaut, si le pilote ne la fournit
+    pas — elle n'est alors fiable que lorsque le worker est inactif. Le bureau Windows
+    et un navigateur restent chacun à quelques pour cent ; un jeu dépasse 80 %.
 
     Pause après `busy_samples` mesures consécutives au-dessus de `busy_pct` ; reprise
     après `idle_s` secondes sous `idle_pct`.
     """
 
-    def __init__(self, busy_pct=40, idle_pct=20, busy_samples=3, idle_s=15.0, read=None):
+    def __init__(self, busy_pct=50, idle_pct=20, busy_samples=3, idle_s=15.0, read=None):
         self.busy_pct, self.idle_pct = busy_pct, idle_pct
         self.busy_samples, self.idle_s = busy_samples, idle_s
-        self._read = read or self._nvml_utilization
+        self._read = read or self._nvml_read
         self._streak = 0
         self._idle_since: float | None = None
+        self._last_ts = 0
+        self.per_process = read is not None  # mesure injectée (tests) : supposée fiable
         self.paused = False
 
-    @staticmethod
-    def _nvml_utilization() -> int | None:
+    def _nvml_read(self) -> int | None:
         try:
+            import os
+
             import pynvml
 
             pynvml.nvmlInit()
             handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            try:
+                samples = pynvml.nvmlDeviceGetProcessUtilization(handle, self._last_ts)
+            except pynvml.NVMLError:
+                samples = None
+            if samples is not None:
+                self.per_process = True
+                if samples:
+                    self._last_ts = max(s.timeStamp for s in samples)
+                me = os.getpid()
+                return max((s.smUtil for s in samples if s.pid != me), default=0)
+            self.per_process = False
             return pynvml.nvmlDeviceGetUtilizationRates(handle).gpu
         except Exception:
             return None
 
     def sample(self, now: float) -> bool:
-        """À appeler quand le worker n'exécute rien. Renvoie l'état de pause."""
+        """Une mesure (à chaque battement de cœur). Renvoie l'état de pause."""
         util = self._read()
         if util is None:
             return self.paused
@@ -146,6 +165,8 @@ class Worker:
         self.executing = False
         self.paused = False
         self._last_exec_end = 0.0
+        self._release_pending = False
+        self._exec_lock = threading.Lock()  # exécution d'une tâche ↔ libération de la VRAM
         self._stop = threading.Event()
 
     # Communication
@@ -159,17 +180,32 @@ class Worker:
         r.raise_for_status()
         log.info("enregistré auprès de %s (rôles : %s)", self.base, ", ".join(self.reg.roles))
 
+    def _release_if_pending(self) -> None:
+        """Libère la VRAM d'une pause demandée, si aucune tâche n'est en cours."""
+        if self._release_pending and self._exec_lock.acquire(blocking=False):
+            try:
+                if self._release_pending and self.paused:
+                    self.engine.release_vram()
+                    log.info("VRAM libérée pour l'autre application")
+                self._release_pending = False
+            finally:
+                self._exec_lock.release()
+
     def heartbeat(self) -> None:
-        # Juste après une tâche, l'utilisation mesurée est encore la nôtre.
-        settled = time.monotonic() - self._last_exec_end > 5.0
-        if self.monitor and not self.executing and settled:
-            was = self.paused
-            self.paused = self.monitor.sample(time.monotonic())
-            if self.paused and not was:
-                log.info("GPU occupé par une autre application : pause, VRAM libérée")
-                self.engine.release_vram()
-            elif was and not self.paused:
-                log.info("GPU de nouveau libre : reprise")
+        if self.monitor:
+            # Mesure globale (pilote sans détail par processus) : elle inclut notre propre
+            # calcul, donc seulement au repos, et pas juste après une tâche.
+            settled = time.monotonic() - self._last_exec_end > 5.0
+            if self.monitor.per_process or (not self.executing and settled):
+                was = self.paused
+                self.paused = self.monitor.sample(time.monotonic())
+                if self.paused and not was:
+                    log.info("GPU occupé par une autre application : pause")
+                    self._release_pending = True
+                elif was and not self.paused:
+                    log.info("GPU de nouveau libre : reprise")
+                    self._release_pending = False
+            self._release_if_pending()
         hb = Heartbeat(
             paused=self.paused,
             pause_reason="GPU occupé par une autre application" if self.paused else None,
@@ -267,24 +303,27 @@ class Worker:
     def run_once(self) -> bool:
         """Une demande de travail ; renvoie True si une tâche a été exécutée."""
         if self.paused:
+            self._release_if_pending()
             time.sleep(min(2.0, self.heartbeat_s))
             return False
         task = self.lease()
         if task is None:
             return False
-        self.executing = True
         t0 = time.perf_counter()
-        try:
-            data = self.execute(task)
-        except Exception as exc:
-            log.exception("échec de %s", task.task_id)
-            self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
-                           params={"worker": self.reg.name},
-                           json=TaskFailure(error=f"{type(exc).__name__}: {exc}").model_dump())
-            return True
-        finally:
-            self.executing = False
-            self._last_exec_end = time.monotonic()
+        with self._exec_lock:
+            self.executing = True
+            try:
+                data = self.execute(task)
+            except Exception as exc:
+                log.exception("échec de %s", task.task_id)
+                self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
+                               params={"worker": self.reg.name},
+                               json=TaskFailure(error=f"{type(exc).__name__}: {exc}").model_dump())
+                return True
+            finally:
+                self.executing = False
+                self._last_exec_end = time.monotonic()
+        self._release_if_pending()  # pause survenue pendant la tâche
         duration = time.perf_counter() - t0
         self._learn(task.kind, duration)
         self._remember(output_blob_id(task.task_id), data)
