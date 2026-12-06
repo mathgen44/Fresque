@@ -75,6 +75,7 @@ class Job:
     state: State = State.QUEUED
     finished_at: float | None = None
     error: str | None = None
+    file: str | None = None  # image enregistrée (chemin relatif au dossier des images)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -111,12 +112,15 @@ class Coordinator:
         max_attempts: int = 3,
         job_ttl_s: float = 3600.0,
         clock=time.monotonic,
+        outputs_dir=None,
     ):
+        """`outputs_dir` : dossier où chaque image terminée est enregistrée (aucun si None)."""
         self.heartbeat_timeout_s = heartbeat_timeout_s
         self.lease_timeout_s = lease_timeout_s
         self.max_attempts = max_attempts
         self.job_ttl_s = job_ttl_s
         self.clock = clock
+        self.outputs_dir = outputs_dir
         self.jobs: dict[str, Job] = {}
         self.tasks: dict[str, Task] = {}
         self.workers: dict[str, WorkerState] = {}
@@ -155,6 +159,7 @@ class Coordinator:
             finished_at=job.finished_at,
             error=job.error,
             image_url=f"{API_PREFIX}/jobs/{job.id}/image" if job.state == State.DONE else None,
+            file=job.file,
         )
 
     def image(self, job_id: str) -> bytes:
@@ -264,10 +269,30 @@ class Coordinator:
             self.ready.append(nxt)
         else:
             job.state, job.finished_at = State.DONE, self.clock()
+            self._save_image(job, data)
             for t in job.tasks[:-1]:  # les intermédiaires ne servent plus
                 self.blobs.pop(t.output_blob, None)
             job.finished.set()
         self._dispatch()
+
+    def _save_image(self, job: Job, data: bytes) -> None:
+        """Écrit l'image dans `<dossier>/<date>/<préfixe>_<heure>_g<graine>_<job>.png`."""
+        if self.outputs_dir is None:
+            return
+        from datetime import datetime
+        from pathlib import Path
+
+        now = datetime.now()
+        rel = Path(now.strftime("%Y-%m-%d")) / (
+            f"{job.request.prefix}_{now:%H%M%S}_g{job.request.seed}_{job.id[:6]}.png"
+        )
+        try:
+            path = Path(self.outputs_dir) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            job.file = rel.as_posix()
+        except OSError as exc:  # disque plein, droits… : l'image reste servie par l'API
+            job.error = f"image non enregistrée : {exc}"
 
     def fail(self, name: str, task_id: str, failure: TaskFailure) -> None:
         w, task = self._running_task(name, task_id)
@@ -430,9 +455,10 @@ class Coordinator:
 # --- API HTTP ---------------------------------------------------------------------
 
 
-def create_app(coordinator: Coordinator | None = None, workflows_dir=None):
+def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outputs_dir=None):
     """Application HTTP : API du coordinateur, de l'éditeur, et page web de l'éditeur.
-    `workflows_dir` : dossier des workflows enregistrés (défaut : ./workflows)."""
+    `workflows_dir` : dossier des workflows enregistrés (défaut : ./workflows).
+    `outputs_dir` : dossier où les images sont enregistrées (défaut : aucun)."""
     from fastapi import FastAPI, HTTPException, Query, Request, Response
     from fastapi.responses import JSONResponse
 
@@ -440,6 +466,8 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None):
     from fresque.protocol import META_HEADER
 
     coord = coordinator or Coordinator()
+    if outputs_dir is not None:
+        coord.outputs_dir = outputs_dir
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -603,8 +631,25 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir):
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
 
+    @app.get(f"{API_PREFIX}/outputs", tags=["éditeur"], summary="Dernières images enregistrées")
+    def list_outputs(limit: int = 24):
+        if coord.outputs_dir is None or not Path(coord.outputs_dir).is_dir():
+            return []
+        root = Path(coord.outputs_dir)
+        files = sorted(root.glob("**/*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+        return [
+            {"path": p.relative_to(root).as_posix(),
+             "url": "/outputs/" + p.relative_to(root).as_posix(),
+             "modified": p.stat().st_mtime}
+            for p in files[: max(1, min(limit, 200))]
+        ]
+
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(web / "index.html")
+
+    if coord.outputs_dir is not None:
+        app.mount("/outputs", StaticFiles(directory=coord.outputs_dir, check_dir=False),
+                  name="outputs")
 
     app.mount("/ui", StaticFiles(directory=web), name="ui")

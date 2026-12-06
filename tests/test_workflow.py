@@ -107,6 +107,38 @@ def test_execution_suivie_par_noeud_via_l_api(tmp_path):
         assert client.get(view["nodes"]["5"]["images"][0]).headers["content-type"] == "image/png"
 
 
+def test_images_enregistrees_sur_disque_et_listees(tmp_path):
+    out = tmp_path / "outputs"
+    app = create_app(Coordinator(), workflows_dir=tmp_path / "wf", outputs_dir=out)
+    with TestClient(app) as client:
+        reg = WorkerRegistration(name="pc", roles=list(StepKind), model=nodes.DEFAULT_MODEL)
+        worker = Worker("", reg, FakeEngine(), lease_wait_s=0.2, client=client)
+        worker.base = ""
+        worker.register()
+        wf = basic(seed=7)
+        wf["nodes"]["5"]["widgets"]["prefixe"] = "phare"
+        run = client.post("/v1/runs", json=wf).json()
+        for _ in range(3):
+            worker.run_once()
+        view = client.get(f"/v1/runs/{run['id']}").json()
+        files = view["nodes"]["5"]["files"]
+        assert len(files) == 1 and files[0].split("/")[-1].startswith("phare_")
+        assert "_g7_" in files[0]
+        saved = out / files[0]
+        assert saved.is_file() and saved.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        listed = client.get("/v1/outputs").json()
+        assert listed[0]["path"] == files[0]
+        assert client.get(listed[0]["url"]).content == saved.read_bytes()
+
+
+def test_prefixe_invalide_refuse(tmp_path):
+    with TestClient(create_app(Coordinator(), workflows_dir=tmp_path)) as client:
+        wf = basic()
+        wf["nodes"]["5"]["widgets"]["prefixe"] = "../evil"
+        r = client.post("/v1/runs", json=wf)
+        assert r.status_code == 422 and r.json()["node"] == "5"
+
+
 def test_erreur_de_compilation_renvoyee_avec_le_noeud(tmp_path):
     with TestClient(create_app(Coordinator(), workflows_dir=tmp_path)) as client:
         wf = basic(prompt="")

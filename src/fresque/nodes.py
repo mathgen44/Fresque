@@ -281,7 +281,7 @@ def save_image(_id, image: Image, prefixe):
     requests = [
         GenerateRequest(prompt=cond.prompt, model=cond.model.name, width=lat.width,
                         height=lat.height, steps=lat.steps, guidance=lat.guidance,
-                        seed=lat.seed + i)
+                        seed=lat.seed + i, prefix=prefixe.strip() or "fresque")
         for i in range(lat.count)
     ]
     return Output(

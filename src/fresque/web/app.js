@@ -496,6 +496,7 @@
         applyRun(view);
         if (view.state === "done" || view.state === "failed") {
           $("#btn-run").disabled = false;
+          refreshGallery();
           toast(view.state === "done" ? "Génération terminée" : "La génération a échoué", view.state === "failed");
           return;
         }
@@ -530,10 +531,43 @@
       }
     }
     const pct = total ? Math.round((done / total) * 100) : 0;
-    $("#run-status").innerHTML =
+    const files = Object.values(view.nodes).flatMap((st) => st.files || []);
+    const status = $("#run-status");
+    status.innerHTML =
       `<div>${STATE_LABELS[view.state]} — ${done}/${total} image(s)</div>` +
       `<div class="bar"><div style="width:${pct}%"></div></div>`;
+    if (files.length) {
+      const list = document.createElement("div");
+      list.className = "files";
+      list.textContent = `Enregistrée(s) dans outputs/ : ${files.join(", ")}`;
+      status.appendChild(list);
+    }
     canvas.setDirty(true, true);
+  }
+
+  // --- Images récentes ---------------------------------------------------------------------
+
+  async function refreshGallery() {
+    try {
+      const items = await api("/outputs?limit=12");
+      const gallery = $("#gallery");
+      if (!items.length) return;
+      gallery.className = "";
+      gallery.innerHTML = "";
+      for (const item of items) {
+        const link = document.createElement("a");
+        link.href = item.url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.title = `outputs/${item.path}`;
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.alt = item.path;
+        img.src = item.url;
+        link.appendChild(img);
+        gallery.appendChild(link);
+      }
+    } catch (_) { /* galerie facultative */ }
   }
 
   // --- Workers ----------------------------------------------------------------------------
@@ -623,6 +657,7 @@
     });
 
     await refreshList();
+    refreshGallery();
     refreshWorkers();
     setInterval(refreshWorkers, 3000);
   }

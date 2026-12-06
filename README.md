@@ -24,6 +24,10 @@ envoie le workflow : chaque nœud affiche son état, le worker qui l'exécute et
 et l'image apparaît dans « Enregistrer l'image » (double-clic pour l'ouvrir en grand).
 Une erreur (prompt vide, entrée non reliée…) est signalée sur le nœud concerné.
 
+Chaque image est enregistrée dans `outputs/<date>/<préfixe>_<heure>_g<graine>_<id>.png`
+(préfixe réglé dans « Enregistrer l'image », paramètres dans les métadonnées PNG) ;
+le panneau de droite montre les **images récentes** et le chemin de chaque image produite.
+
 Les workflows sont enregistrés en JSON dans `workflows/` (versionnables) ; un
 exemple, *Exemple simple*, est fourni. Le format d'exécution (`POST /v1/runs`) peut
 aussi être envoyé par un script.

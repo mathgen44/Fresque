@@ -44,6 +44,8 @@ class GenerateRequest(BaseModel):
     steps: int = Field(4, ge=1, le=100)
     guidance: float = Field(1.0, ge=0.0, le=20.0)
     seed: int = Field(0, ge=0)
+    # Début du nom du fichier enregistré dans le dossier des images.
+    prefix: str = Field("fresque", min_length=1, max_length=60, pattern=r"^[\w .\-]+$")
 
 
 class TaskView(BaseModel):
@@ -64,6 +66,7 @@ class JobView(BaseModel):
     finished_at: float | None = None
     error: str | None = None
     image_url: str | None = None
+    file: str | None = None  # chemin de l'image enregistrée, relatif au dossier des images
 
 
 class WorkerRegistration(BaseModel):

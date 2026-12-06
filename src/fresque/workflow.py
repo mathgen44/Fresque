@@ -122,6 +122,7 @@ class NodeStatus(BaseModel):
     done: int = 0
     total: int = 0
     images: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list)  # images enregistrées sur disque
     error: str | None = None
 
 
@@ -187,6 +188,8 @@ class Runs:
                 _accumulate(st, job.state, None, 1.0 if job.state == State.DONE else None)
                 if job.state == State.DONE:
                     st.images.append(f"{API_PREFIX}/jobs/{job.id}/image")
+                    if job.file:
+                        st.files.append(job.file)
                 elif job.state == State.FAILED:
                     st.error = job.error
         for st in statuses.values():
