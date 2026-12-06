@@ -96,12 +96,8 @@
         const colors = CATEGORY_COLORS[spec.category];
         if (colors) { this.color = colors[0]; this.bgcolor = colors[1]; }
         this.size = this.computeSize();
-        // Largeur selon le contenu : libellé + valeur des widgets texte et listes.
-        const textWidth = Math.max(0, ...spec.widgets
-          .filter((w) => (w.kind === "text" && !w.multiline) || w.kind === "combo")
-          .map((w) => (w.label.length + String(w.default).length) * 7 + 70));
         const minWidth = spec.terminal ? 300 : spec.widgets.some((w) => w.multiline) ? 360 : 240;
-        this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, minWidth));
+        this.size[0] = Math.max(this.size[0], contentWidth(this), minWidth);
         if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
         if (isUploadNode(spec)) this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 300)];
         if (isBatchNode(spec)) this.size = [Math.max(this.size[0], 300), Math.max(this.size[1], 320)];
@@ -118,6 +114,19 @@
       };
       LiteGraph.registerNodeType(`${spec.category}/${spec.type}`, FresqueNode);
     }
+  }
+
+  /** Largeur pour que libellé et valeur des listes et champs texte ne se chevauchent pas. */
+  function contentWidth(node) {
+    let width = 0;
+    for (const widget of node.widgets || []) {
+      if (widget.type !== "combo" && widget.type !== "text") continue;
+      const values = widget.type === "combo" && Array.isArray(widget.options.values)
+        ? [widget.value, ...widget.options.values] : [widget.value];
+      const longest = Math.max(...values.map((v) => String(v ?? "").length));
+      width = Math.max(width, (String(widget.label || widget.name).length + longest) * 7 + 70);
+    }
+    return Math.min(480, width);
   }
 
   function addWidget(node, w) {
@@ -643,11 +652,15 @@
       graph.add(n);
       return n;
     };
+    // Positions calculées d'après la taille des nœuds : rien ne se chevauche, même
+    // quand un nœud gagne des paramètres.
+    const gap = 60, titleH = LiteGraph.NODE_TITLE_HEIGHT;
     const model = add("LoadModel", 0, 0);
-    const encode = add("EncodePrompt", 0, 120);
-    const denoise = add("Denoise", 500, 0);
-    const decode = add("DecodeVAE", 500, 290);
-    const save = add("SaveImage", 800, 0);
+    const encode = add("EncodePrompt", 0, model.size[1] + titleH + gap);
+    const left = Math.max(model.size[0], encode.size[0]) + gap * 2;
+    const denoise = add("Denoise", left, 0);
+    const decode = add("DecodeVAE", left, denoise.size[1] + titleH + gap);
+    const save = add("SaveImage", left + Math.max(denoise.size[0], decode.size[0]) + gap * 2, 0);
     model.connect(0, encode, 0);
     encode.connect(0, denoise, 0);
     denoise.connect(0, decode, 0);
@@ -704,7 +717,30 @@
       if (node.fspec && node.widgets) {
         node.fspec.widgets.forEach((w, i) => { if (node.widgets[i]) node.fwidgets[w.name] = node.widgets[i]; });
       }
+      // Un workflow enregistré avant l'ajout d'un paramètre garde l'ancienne taille du
+      // nœud : on l'agrandit pour que tous les paramètres tiennent dedans.
+      if (node.fspec && node.computeSize) {
+        const min = node.computeSize();
+        node.size[0] = Math.max(node.size[0], min[0], contentWidth(node));
+        node.size[1] = Math.max(node.size[1] || 0, min[1]);
+      }
     }
+  }
+
+  /** Un nœud recouvert par celui du dessus (devenu plus haut) descend juste en dessous ;
+   *  ceux qui le suivent dans la colonne descendent à leur tour si besoin. */
+  function unstack() {
+    const titleH = LiteGraph.NODE_TITLE_HEIGHT, gap = 30;
+    const nodes = [...graph._nodes].sort((a, b) => a.pos[1] - b.pos[1]);
+    nodes.forEach((upper, i) => {
+      const bottom = upper.pos[1] + upper.size[1];
+      for (const lower of nodes.slice(i + 1)) {
+        const side = lower.pos[0] >= upper.pos[0] + upper.size[0]
+          || lower.pos[0] + lower.size[0] <= upper.pos[0];
+        if (side || lower.pos[1] === upper.pos[1]) continue;
+        if (lower.pos[1] - titleH < bottom) lower.pos[1] = bottom + titleH + gap;
+      }
+    });
   }
 
   function load(data, name) {
@@ -713,6 +749,7 @@
       graph.clear();
       graph.configure(data.graph || data);
       resyncWidgets();
+      unstack();  // seulement au chargement : annuler/rétablir garde la disposition
     } finally {
       restoring = false;
     }

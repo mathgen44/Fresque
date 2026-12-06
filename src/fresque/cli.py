@@ -20,8 +20,12 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from fresque import hardware_profile, scheduler
-from fresque.config import load_config
+from fresque import quiet
+
+quiet.install()  # avant tout import de torch : certains messages sont émis à l'import
+
+from fresque import hardware_profile, scheduler  # noqa: E402
+from fresque.config import load_config  # noqa: E402
 
 
 def _cmd_models(args: argparse.Namespace) -> int:

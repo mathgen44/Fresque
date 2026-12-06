@@ -265,6 +265,11 @@ Useful options:
 
 Copy `config.example.yaml` to `config.local.yaml`, which is not tracked by git, and edit it. Every key can be overridden by an environment variable `FRESQUE_<SECTION>_<KEY>`, for example `FRESQUE_COORDINATOR_PORT=9000`.
 
+## Troubleshooting
+
+- **Startup log**: some library messages are known to be harmless and are hidden: missing Triton, which does not exist on Windows, the torchao and diffusers compatibility notices, and an ignored VAE option. Anything else that appears is worth reporting.
+- **Older workflows**: when a node has gained parameters since a workflow was saved, the node is enlarged on load, and the nodes below it move down so nothing overlaps.
+
 ## Development
 
 ```bash

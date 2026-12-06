@@ -262,6 +262,11 @@ Options utiles :
 
 Copier `config.example.yaml` en `config.local.yaml`, qui n'est pas suivi par git, puis l'adapter. Toute clé peut être remplacée par une variable d'environnement `FRESQUE_<SECTION>_<CLÉ>`, par exemple `FRESQUE_COORDINATOR_PORT=9000`.
 
+## Dépannage
+
+- **Journal de démarrage** : certains messages des bibliothèques sont connus pour être sans conséquence et sont masqués : Triton absent, car il n'existe pas sous Windows, les avis de compatibilité de torchao et diffusers, et une option du VAE ignorée. Tout autre message mérite d'être signalé.
+- **Anciens workflows** : quand un nœud a gagné des paramètres depuis l'enregistrement d'un workflow, il est agrandi au chargement, et les nœuds placés dessous descendent pour que rien ne se chevauche.
+
 ## Développement
 
 ```bash
