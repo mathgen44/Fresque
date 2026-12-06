@@ -100,7 +100,7 @@
         this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, minWidth));
         if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
         if (isUploadNode(spec)) this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 300)];
-        if (spec.step === "analyze") this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 110)];
+        if (spec.step === "analyze") this.size = [Math.max(this.size[0], 300), Math.max(this.size[1], 120)];
       }
       FresqueNode.title = spec.title;
       FresqueNode.desc = spec.description;
@@ -319,7 +319,9 @@
   function drawAnalyses(node, ctx) {
     const list = (node.fstatus && node.fstatus.analyses) || [];
     ctx.font = "12px system-ui, sans-serif";
-    let y = 20;
+    // Sous les entrées et sorties du nœud.
+    const slots = Math.max((node.inputs || []).length, (node.outputs || []).length);
+    let y = slots * LiteGraph.NODE_SLOT_HEIGHT + 18;
     if (!list.length) {
       ctx.fillStyle = "#8a909c";
       const msg = node.fstatus && node.fstatus.error ? node.fstatus.error
@@ -1022,6 +1024,8 @@
       ["Prompt", p.prompt], ["Modèle", p.model], ["Graine", p.seed],
       ["Taille", p.width && `${p.width} × ${p.height}`], ["Étapes", p.steps],
       ["Guidage", p.guidance], ["Références", p.images && p.images.length ? p.images.length : null],
+      ["LoRA", p.loras && p.loras.length
+        ? p.loras.map((l) => `${l.name} ×${l.strength}`).join(", ") : null],
       ["Fichier", `outputs/${item.path}`],
     ];
     for (const [label, value] of rows) {
@@ -1078,6 +1082,7 @@
     setWidget(denoise, "graine", p.seed);
     setWidget(denoise, "graine_aleatoire", false);  // pour refaire la même image
     setWidget(denoise, "images", 1);
+    setLoras(p.loras || []);
     const refs = p.images || [];
     if (refs.length) {
       setWidget(denoise, "taille_reference", false);  // la taille enregistrée fait foi
@@ -1093,6 +1098,30 @@
     closeGallery();
     canvas.setDirty(true, true);
     toast("Paramètres repris (graine fixe) : ▶ Lancer pour refaire l'image");
+  }
+
+  /** Remplace la chaîne de LoRA entre « Modèle » et « Encodage du prompt ». */
+  function setLoras(loras) {
+    const model = findNode("LoadModel");
+    const encode = findNode("EncodePrompt");
+    if (!model || !encode) return;
+    for (const n of graph._nodes.filter((x) => x.fspec && x.fspec.type === "LoRA")) graph.remove(n);
+    const spec = schema.nodes.find((n) => n.type === "LoRA");
+    let previous = model;
+    loras.forEach((l, i) => {
+      const node = LiteGraph.createNode(`${spec.category}/${spec.type}`);
+      node.pos = [model.pos[0], model.pos[1] - 110 * (loras.length - i)];
+      graph.add(node);
+      const w = node.fwidgets.lora;
+      if (w.options && w.options.values && !w.options.values.includes(l.name)) {
+        w.options.values.push(l.name);  // LoRA absent ici : affiché quand même
+      }
+      setWidget(node, "lora", l.name);
+      setWidget(node, "force", l.strength);
+      previous.connect(0, node, "modele");
+      previous = node;
+    });
+    previous.connect(0, encode, "modele");
   }
 
   /** Ajoute l'image comme référence, reliée à la première entrée libre du Débruitage. */

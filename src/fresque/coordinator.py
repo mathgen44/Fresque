@@ -216,6 +216,8 @@ class Coordinator:
             w.reg.model = hb.model
         if hb.models is not None:
             w.reg.models = hb.models
+        if hb.loras is not None:
+            w.reg.loras = hb.loras
         if hb.switch_s is not None:
             w.reg.switch_s = hb.switch_s
         if hb.estimates:
@@ -446,6 +448,7 @@ class Coordinator:
         avail = dict(available_at)
         models = dict(model_at)  # modèle chargé sur chaque worker au fil du plan
         wanted = job.request.model
+        loras = {spec.name for spec in job.request.loras}
         steps = []
         for task in tasks:
             uses_model = task.kind in MODEL_STEPS
@@ -453,6 +456,8 @@ class Coordinator:
                 n for n in avail
                 if task.kind in self.workers[n].reg.roles
                 and (not uses_model or wanted in self.workers[n].models)
+                # Les LoRA ne servent qu'au débruitage : il faut en avoir les fichiers.
+                and (task.kind != StepKind.DENOISE or loras <= set(self.workers[n].reg.loras))
             ]
             # Une tâche ratée va de préférence à un autre worker capable.
             capable = [n for n in capable if n not in task.failed_on] or capable
@@ -673,7 +678,9 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
     @app.get(f"{API_PREFIX}/nodes", tags=["éditeur"], summary="Schéma des nœuds disponibles")
     def node_schema():
         served = sorted({m for w in coord.workers.values() if coord.alive(w) for m in w.models})
-        return nodes.schema({"models": served or [nodes.DEFAULT_MODEL],
+        served_loras = sorted({x for w in coord.workers.values() if coord.alive(w)
+                               for x in w.reg.loras})
+        return nodes.schema({"models": served or [nodes.DEFAULT_MODEL], "loras": served_loras,
                              "inputs": [u["id"] for u in uploads.list()]})
 
     @app.post(f"{API_PREFIX}/runs", response_model=RunView, status_code=201, tags=["éditeur"],

@@ -1,198 +1,250 @@
 # Fresque
 
-Moteur de génération d'images local, distribué sur plusieurs machines et adaptatif au matériel.
-Alternative légère à ComfyUI, avec FLUX.2 Klein comme premier modèle cible.
+**Local image generation with a node editor, tuned to your hardware.**
 
-> Statut : en conception — voir [SUIVI.md](SUIVI.md).
+*[Version française](README.fr.md)*
 
-## Démarrage rapide (Windows)
+Fresque runs FLUX.2 Klein on your own PC. It is a lightweight alternative to ComfyUI:
 
-**Double-cliquer sur `fresque.bat`** lance l'application, puis ouvrir
-**http://localhost:8420** : l'éditeur graphique, l'API (documentation sur `/docs`)
-et le calcul sur cette machine, en poste partagé (pause automatique pendant les
-jeux). Tout est dans la même application ; d'autres machines peuvent la rejoindre
-(voir *Génération distribuée*).
+- one app to start: no Python setup, no custom nodes to hunt down;
+- a planner that picks the right format and memory layout for your graphics card.
 
-## Ajouter un modèle
+You build workflows in a node editor in your browser. Fresque also does image editing, multi-subject composition, virtual try-on, LoRAs and face checks. Other machines on your network can join in and share the work.
 
-Comme dans ComfyUI : **déposer le fichier dans le bon dossier**, il apparaît dans le
-nœud « Modèle » (les workers relisent les dossiers toutes les 30 s).
+![Node editor with a live preview of the image being generated](docs/images/editor-preview.png)
+
+> The user interface is in French for now. The node names are translated in the
+> [Nodes](#nodes) table below.
+
+## Features
+
+- **Node editor** in the browser (LiteGraph). Each node shows its status, the machine running it and its progress. Fresque also has tabs, undo/redo, workflows saved as JSON in `workflows/`, and drag-and-drop or paste of images.
+- **Live preview** of the image while it is being denoised.
+- **Image editing and references**: edit an image from an instruction (“the same scene in winter”), or combine up to 4 images in one prompt.
+- **Multi-subject composition** and **virtual try-on**: ready-made nodes that number your images in the prompt for you.
+- **LoRA** support:
+  - drop `.safetensors` files into `models/loras/`;
+  - chain several with a strength from −4 to 4;
+  - formats: ComfyUI / ai-toolkit, kohya and diffusers.
+- **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
+- **Gallery**:
+  - every image with its prompt, seed, model, references and LoRAs;
+  - search;
+  - “reuse parameters” rebuilds the graph and gives the same image again;
+  - “retouch” makes the image a reference.
+- **Automatic hardware planning**:
+  - picks BF16, INT8, native FP8 or NF4 for each component;
+  - chooses GPU, offload or CPU text encoding;
+  - sizes the reference images to the free VRAM;
+  - quantized weights are cached on disk, so later starts are fast.
+- **Parallel encoding**: while the GPU denoises, the CPU encodes the next prompt.
+- **Shared-PC mode**: when a game or another app needs the GPU, Fresque pauses and frees its VRAM, then resumes.
+- **Multiple machines**: other PCs on the network can join as workers. The scheduler plans the whole queue and gives each job to the machine that will finish it first.
+- **HTTP API** with OpenAPI docs at `/docs`.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Virtual try-on](docs/images/editor-try-on.png) **Virtual try-on**: a person and a garment; the face check confirms it is the same person (0.95). | ![Multi-subject composition](docs/images/editor-composition.png) **Composition**: a woman and a dog, placed together in a new scene. |
+| ![Gallery](docs/images/gallery.png) **Gallery**: every image with its parameters, ready to reuse or retouch. | |
+
+## Requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| OS | Windows 10/11 or Linux | |
+| GPU | NVIDIA, 8 GB VRAM, Ampere (RTX 30) or newer, driver ≥ 570 | 16 GB VRAM, Ada / Blackwell (RTX 40 / 50) for native FP8 |
+| RAM | 16 GB (Klein 4B) | 32 GB (Klein 9B with the encoder on the CPU) |
+| Disk | ~20 GB for Klein 4B | +~20 GB for Klein 9B, plus the quantized cache |
+
+Without an NVIDIA GPU, Fresque runs on the CPU, but that is very slow.
+
+## Installation
+
+### Windows
+
+1. Download or clone the repository:
+   ```powershell
+   git clone https://github.com/mathgen44/Fresque.git
+   ```
+2. **Double-click `fresque.bat`.**
+3. Open **http://localhost:8420**.
+
+On the first launch, `fresque.bat`:
+
+- offers to install [uv](https://docs.astral.sh/uv/) if it is missing (uv manages Python and the dependencies);
+- installs its own Python and dependencies in `.venv/` and never touches your system Python;
+- picks the CUDA build of PyTorch if `nvidia-smi` is found, otherwise the CPU build (force one with `FRESQUE_TORCH=cu128` or `cpu`).
+
+The default model, FLUX.2 Klein 4B, is downloaded from Hugging Face on the first generation (about 16 GB).
+
+### Linux
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/mathgen44/Fresque.git && cd Fresque
+uv sync --extra cu128 --extra inference --extra quant --extra server   # NVIDIA GPU
+# uv sync --extra cpu --extra inference --extra server                 # no NVIDIA GPU
+uv run fresque serve
+```
+
+`uv run fresque hw` shows the hardware Fresque detected and warns if PyTorch does not match your GPU.
+
+## Models and LoRAs
+
+The folders work like ComfyUI: drop a file in the right folder and it appears in the editor within 30 seconds.
 
 ```
 models/
-  diffusion_models/   modèle de débruitage, ex. flux-2-klein-9b-fp8.safetensors
-  text_encoders/      encodeur de texte, ex. qwen_3_8b_fp8mixed.safetensors
-  vae/                VAE (facultatif : celui de FLUX.2 est utilisé par défaut)
+  diffusion_models/   e.g. flux-2-klein-9b-fp8.safetensors
+  text_encoders/      e.g. qwen_3_8b_fp8mixed.safetensors
+  vae/                optional (the FLUX.2 VAE is used by default)
+  loras/              LoRA files, subfolders allowed
 ```
 
-Fresque reconnaît chaque fichier à son contenu (architecture, dimensions, format
-d'origine BFL ou diffusers, FP8 et NVFP4 de ComfyUI) et associe automatiquement au
-modèle un encodeur compatible. Pour réutiliser les modèles d'une installation ComfyUI
-existante sans les copier, l'indiquer dans `config.local.yaml` :
+Fresque recognizes each file by its content:
+
+- architecture and size (4B or 9B);
+- BFL or diffusers layout;
+- ComfyUI FP8 / NVFP4 checkpoints, which are decompressed and quantized again to suit your GPU.
+
+It also pairs the model with a compatible text encoder.
+
+To use the models of an existing ComfyUI install without copying them, add their folder to `config.local.yaml`:
 
 ```yaml
 models:
   extra_paths:
-    - /data/comfyui/ComfyUI/models
+    - D:/ComfyUI/models
 ```
 
-`fresque models` liste les modèles disponibles et, pour chaque fichier ignoré, la
-raison. Les fichiers quantifiés de ComfyUI sont décompressés au premier chargement
-puis requantifiés selon la carte graphique ; le résultat est mis en cache.
+`fresque.bat models` lists the models and LoRAs it found. For each file it skips, it gives the reason (for example, a LoRA made for another base model).
 
-Pris en charge : FLUX.2 Klein (4B, 9B) avec un encodeur Qwen3. À venir : FLUX.2 dev
-(encodeur Mistral) et les VAE au format d'origine.
+**Supported:**
 
-## Éditeur graphique
+- FLUX.2 Klein 4B and 9B, with their Qwen3 text encoders;
+- LoRAs for those models (LoKr is not supported).
 
-Les workflows s'assemblent en nœuds : **Modèle → Encodage du prompt → Débruitage →
-Décodage VAE → Enregistrer l'image**. Clic droit sur le fond pour ajouter un nœud ;
-on relie une sortie à une entrée de même couleur. Le prompt se tape directement dans
-le nœud ; avec « graine aléatoire » cochée, chaque lancement tire une nouvelle graine
-(affichée dans le nœud, pour pouvoir refaire une image). **▶ Lancer** (Ctrl+Entrée)
-envoie le workflow : chaque nœud affiche son état, le worker qui l'exécute et la progression,
-et l'image apparaît dans « Enregistrer l'image » (double-clic pour l'ouvrir en grand).
-Une erreur (prompt vide, entrée non reliée…) est signalée sur le nœud concerné.
+**Model licenses:** FLUX.2 Klein 4B is released under Apache 2.0. Klein 9B is under a non-commercial license. Check each model card on Hugging Face before using its images.
 
-### Modifier une image, combiner des références
+## Using the editor
 
-Le nœud **Charger une image** fournit une image de référence au Débruitage (entrées
-« référence 1 » à « référence 4 ») :
+Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. **▶ Lancer** (Ctrl+Enter) runs the workflow. Double-click an image to open it full size.
 
-- **modifier une image** : une référence + une consigne (« la même scène en hiver ») ;
-- **combiner** jusqu'à 4 images (« le renard de la première image devant le phare de
-  la seconde »).
+The basic chain is:
 
-Pour ajouter une image : bouton « Envoyer une image… », **glisser un fichier** sur le
-canevas (ou sur un nœud image pour la remplacer), **coller** (Ctrl+V), ou glisser une
-vignette des images récentes pour retoucher un résultat. Les images envoyées sont
-rangées dans `inputs/`. Avec « taille de la référence » coché, l'image produite garde
-le cadrage de la première référence (1 Mpx au plus).
+**Modèle → (LoRA) → Encodage du prompt → Débruitage → Décodage VAE → Enregistrer l'image**
 
-Chaque image est enregistrée dans `outputs/<date>/<préfixe>_<heure>_g<graine>_<id>.png`
-(préfixe réglé dans « Enregistrer l'image », paramètres dans les métadonnées PNG) ;
-le panneau de droite montre les **images récentes** et le chemin de chaque image produite.
+Examples in `workflows/` (open them with **Ouvrir…**):
 
-### Galerie, onglets, annulation
+- *Exemple simple*: text to image.
+- *Essayage virtuel* (virtual try-on): a person, one or two garments, a face check.
+- *Composition multi-sujets*: up to four subjects in a new scene.
 
-- **Galerie** : toutes les images produites, avec recherche dans les prompts. Pour
-  chaque image : ses paramètres (prompt, modèle, graine, taille, références) et les
-  actions **Réutiliser les paramètres** (le graphe est rempli, graine fixe : relancer
-  refait la même image), **Retoucher** (l'image devient une référence), Ouvrir,
-  Copier le prompt. Un clic sur une image récente ouvre la galerie sur elle.
-- **Onglets** : plusieurs workflows ouverts à la fois ; ils sont conservés dans le
-  navigateur d'une session à l'autre.
-- **Annuler / rétablir** : Ctrl+Z, Ctrl+Y (ou ↶ ↷), propres à chaque onglet.
+To add an image: click **Envoyer une image…** on a *Charger une image* node, drop a file on the canvas, paste with Ctrl+V, or drag a thumbnail from the recent images.
 
-Les workflows sont enregistrés en JSON dans `workflows/` (versionnables) ; un
-exemple, *Exemple simple*, est fourni. Le format d'exécution (`POST /v1/runs`) peut
-aussi être envoyé par un script.
+Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all their parameters in the PNG metadata.
 
-Les nœuds sont déclarés en Python dans [`src/fresque/nodes.py`](src/fresque/nodes.py)
-avec le décorateur `@node` (entrées et sorties typées, widgets) ; l'éditeur les
-construit à partir du schéma exporté (`GET /v1/nodes`).
+### Nodes
 
-Autres commandes :
+| Node (UI) | English | Purpose |
+|---|---|---|
+| Modèle | Load model | Picks the model (4B / 9B, file or Hugging Face) |
+| LoRA | LoRA | Adds a LoRA with a strength (−4 … 4); chain several |
+| Charger une image | Load image | An image to use as a reference |
+| Encodage du prompt | Encode prompt | Text prompt |
+| Composition multi-sujets | Multi-subject composition | 1–4 subjects + scene description |
+| Essayage virtuel | Virtual try-on | Person + 1–2 garments + instructions |
+| Débruitage | Denoise | Size, steps, guidance, seed, up to 4 references |
+| Décodage VAE | Decode | Latents → image |
+| Analyse des visages | Face analysis | Face count and similarity to a reference |
+| Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
 
-```bat
-fresque.bat hw
-fresque.bat generate "une fresque murale représentant un phare sous l'orage" --runs 3
-fresque.bat submit --count 4 "un phare sous l'orage"
-```
+### LoRAs
 
-Le lanceur installe uv si besoin (après confirmation), choisit la variante PyTorch
-(`cu128` si un GPU NVIDIA est présent, sinon `cpu` ; forçable via `FRESQUE_TORCH`)
-et prépare l'environnement au premier lancement. Le modèle est téléchargé dans
-`models/` à la première génération (~16 Go pour FLUX.2 Klein 4B). Les images vont
-dans `outputs/`, avec leurs paramètres enregistrés dans les métadonnées PNG.
+1. Put the file in `models/loras/`.
+2. Add a **LoRA** node between **Modèle** and the encoding node.
+3. Pick the file and set the strength.
 
-Options utiles de `generate` : `--width/--height`, `--steps`, `--seed`, `--runs`,
-`--memory auto|gpu|offload|sequential|cpu`, `--quant`.
+A strength of 0 turns the LoRA off without removing the node.
 
-### Quantification automatique
+The LoRA is applied on the fly, without changing the model weights:
 
-Au lancement, Fresque choisit le format de chaque composant selon le GPU et la VRAM
-libre, puis l'affiche (`Plan : …`). Formats disponibles :
+- it works with every quantized format;
+- changing the LoRA or its strength costs no reload;
+- a later image without the LoRA is the same as the original model's, pixel for pixel.
 
-| Format | Gain VRAM | Vitesse | GPU requis |
-|---|---|---|---|
-| `bf16` | — | référence | tous |
-| `int8wo` | ×2 | légèrement plus lent | Turing et + |
-| `fp8dyn` | ×2 | **plus rapide** (calcul FP8 natif) | Ada / Blackwell |
-| `nf4` | ×4 | équivalent | Turing et + |
+A LoRA made for the other base model (4B vs 9B) is rejected with a clear error.
 
-Pour imposer un choix : `--quant int8wo` (tous les composants) ou
-`--quant transformer=fp8dyn,text_encoder=bf16`.
+## Performance
 
-`--quant text_encoder=cpu` exécute l'encodeur de texte sur le processeur (FP32,
-~16 Go de RAM) : la VRAM est réservée au débruitage, mais chaque prompt nouveau coûte
-quelques secondes d'encodage (~6 s sur un Ryzen 5800X). Les prompts déjà vus sont
-servis par le cache d'embeddings.
+Measured on an RTX 5070 Ti (16 GB) with a Ryzen 7 9800X3D, at 1024×1024 with 4 steps:
 
-Les poids quantifiés sont enregistrés dans `cache/quantized/` au premier lancement
-(~8 Go pour la configuration 16 Go) : les lancements suivants les relisent directement,
-sans charger ni quantifier les poids BF16. Ce dossier peut être supprimé sans risque ;
-il est régénéré au besoin. `--no-cache` désactive les caches disque.
+| Model | Setup chosen by the planner | Time per image |
+|---|---|---|
+| Klein 4B | FP8 transformer + INT8 encoder | 2.7 s |
+| Klein 9B | FP8 transformer, encoder on the CPU in BF16 | 5.4 s (new prompts in a batch: 6.3 s) |
+| Klein 9B + LoRA (rank 32) | same | +0.5 s |
+| Klein 9B, virtual try-on (2 references, 832×1216) | same, references sized to the free VRAM | ~13 s |
 
-## Génération distribuée
+On an RTX 3070 (8 GB), Klein 4B takes 5.0 s per image and Klein 9B 9.2 s (NF4).
 
-L'application (`fresque serve`, lancée par `fresque.bat`) contient le coordinateur :
-il reçoit les demandes et les découpe en trois étapes — encodage du prompt,
-débruitage, décodage — que les **workers** viennent chercher selon leurs rôles : le
-worker local de l'application, et ceux des autres machines qui la rejoignent. Ces
-derniers n'ouvrent aucun port : ils se connectent à l'application.
+With two PCs (5070 Ti + 3070), the same batch goes from 3.3 to 2.4 s per image.
+
+## Several machines
+
+The main PC runs the full app. Other machines join it as workers. They open no port: they connect to the main PC, which must accept incoming connections on port 8420 (Windows firewall).
 
 ```bash
-# Machine principale : l'application complète
-fresque.bat                                   # = fresque serve --shared
-
-# Autres machines : rejoindre l'application
-uv run fresque worker --coordinator http://<machine-principale>:8420 --name ali
+uv run fresque worker --coordinator http://<main-pc>:8420 --name laptop
 ```
 
-La machine principale doit accepter les connexions entrantes sur le port 8420
-(pare-feu Windows) pour que d'autres machines la rejoignent. `fresque serve
---no-worker` coordonne sans calculer localement.
+Each request is split into steps: encode, denoise, decode and optionally analyze.
 
-- `--roles encode,denoise,decode` restreint les étapes acceptées (seuls les modèles
-  nécessaires sont chargés).
-- `--shared` : poste partagé (jeu, travail). Le worker se met en pause et libère sa
-  VRAM quand une autre application (un jeu…) utilise fortement le GPU — mesure par
-  processus, qui ignore le worker lui-même —, puis reprend une fois le GPU libre.
-- Répartition : le coordinateur simule toute la file d'attente et confie chaque job
-  au worker qui le terminera le plus tôt — un worker lent reçoit donc des jobs
-  entiers dès que la file est assez longue pour que ce soit plus rapide. Un job
-  commencé reste sur sa machine. Les durées de chaque étape sont mesurées par les
-  workers et conservées d'un démarrage à l'autre (`cache/workers/`).
-- Si un worker disparaît ou échoue, ses tâches sont reprises par un autre.
-- API HTTP documentée sur `http://<coordinateur>:8420/docs` (création de job,
-  attente du résultat, image PNG, état des workers).
-- Pas d'authentification pour l'instant : réseau local ou VPN uniquement.
+- The scheduler simulates the whole queue and plans each job for the earliest finish. A slow machine gets whole jobs once the queue is long enough for that to help.
+- If a worker disappears, another one takes over its tasks.
+- `--roles encode,denoise,decode,analyze` limits what a worker accepts; only the models it needs are loaded.
 
-## Installation (développement)
+**There is no authentication yet:** use it only on a local network or a VPN.
 
-Seul prérequis : [uv](https://docs.astral.sh/uv/). uv télécharge lui-même le Python
-fixé par `.python-version` et crée un environnement isolé dans `.venv/` — le Python
-du système n'est jamais utilisé.
+## Command line
 
-Choisir la variante PyTorch selon la machine :
-
-```bash
-uv sync --extra cu128 --extra inference --extra quant --extra server   # GPU NVIDIA Ampere → Blackwell, pilote ≥ 570
-uv sync --extra cpu --extra inference                   # machine sans GPU NVIDIA
+```powershell
+fresque.bat                    # the app, in shared-PC mode
+fresque.bat hw                 # hardware profile and planned formats
+fresque.bat models             # models and LoRAs found
+fresque.bat generate "a lighthouse in a storm, mural painting" --runs 3
+fresque.bat submit --count 4 "a lighthouse in a storm"
 ```
 
-Puis :
+Useful options:
 
-```bash
-uv run fresque hw          # affiche le profil matériel détecté
-uv run pytest
-```
-
-Les versions exactes sont verrouillées dans `uv.lock` : chaque worker obtient le même
-environnement. `fresque hw` signale un PyTorch incompatible avec le GPU.
+- `generate`: `--width/--height`, `--steps`, `--seed`, `--memory auto|gpu|offload|sequential|cpu`.
+- `--quant` forces a format, for example `--quant transformer=fp8dyn,text_encoder=cpu`.
+- `serve`: `--no-encode-lane` turns off parallel encoding.
 
 ## Configuration
 
-Copier `config.example.yaml` en `config.local.yaml` (non versionné) et l'adapter.
-Toute clé peut être surchargée par une variable d'environnement `FRESQUE_<SECTION>_<CLÉ>`.
+Copy `config.example.yaml` to `config.local.yaml`, which is not tracked by git, and edit it. Every key can be overridden by an environment variable `FRESQUE_<SECTION>_<KEY>`, for example `FRESQUE_COORDINATOR_PORT=9000`.
+
+## Development
+
+```bash
+uv sync --extra cu128 --extra inference --extra quant --extra server
+uv run pytest
+uv run ruff check
+```
+
+Nodes are declared in Python in [`src/fresque/nodes.py`](src/fresque/nodes.py) with the `@node` decorator. The editor builds them from the schema served at `GET /v1/nodes`.
+
+Design notes and measurements are in [SUIVI.md](SUIVI.md) (in French).
+
+## License
+
+Fresque is released under the [MIT license](LICENSE). It includes LiteGraph.js (MIT).
+
+The models it downloads have their own licenses:
+
+- FLUX.2 Klein: see each model card;
+- OpenCV YuNet and SFace: Apache 2.0.

@@ -332,6 +332,7 @@ class Flux2Klein:
         else:
             pipe.fresque_device = torch.device("cpu")
         self.device = pipe._execution_device
+        self._loras = None  # LoraManager, créé au premier LoRA demandé
         self.load_s = time.perf_counter() - t0
 
     def _ensure(self, name: str) -> None:
@@ -413,11 +414,12 @@ class Flux2Klein:
         return embeds
 
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings,
-                progress=None, images=None):
+                progress=None, images=None, loras=None):
         """`progress(fraction, aperçu)` est appelé après chaque étape de débruitage,
         avec un aperçu JPEG de l'image en cours (voir `latent_preview`).
         `images` : images de référence (PIL), encodées par le VAE et ajoutées à la
-        séquence du transformer (édition d'image, multi-référence)."""
+        séquence du transformer (édition d'image, multi-référence).
+        `loras` : [(chemin, force)] appliqués au transformer (aucun : modèle d'origine)."""
         import torch
 
         t0 = time.perf_counter()
@@ -426,6 +428,12 @@ class Flux2Klein:
             # libère la place de l'encodeur, inutile pendant le débruitage.
             self.residency.evict("text_encoder")
         self._ensure("transformer")
+        if loras or self._loras is not None:
+            if self._loras is None:
+                from fresque.lora import LoraManager
+
+                self._loras = LoraManager(self.pipe.transformer)
+            self._loras.apply(list(loras or []))
         if images:
             self._ensure("vae")  # encodage des références
             images = self._fit_references(images, width, height)

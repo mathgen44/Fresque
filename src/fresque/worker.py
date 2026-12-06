@@ -199,6 +199,7 @@ class Worker:
         gate: EngineGate | None = None,
         leader: Worker | None = None,
         analyzer_factory=None,
+        loras_provider=None,
     ):
         """`estimates_file` : durées mesurées, conservées d'un démarrage à l'autre pour
         que le coordinateur répartisse correctement dès la première tâche.
@@ -211,7 +212,8 @@ class Worker:
         partage le moteur et suit la pause du worker principal.
 
         `analyzer_factory()` : crée l'analyseur de visages (étape « analyze »), au
-        premier besoin."""
+        premier besoin. `loras_provider()` : {nom: chemin} des LoRA présents, relu
+        avec les modèles."""
         import httpx
 
         self.base = coordinator_url.rstrip("/")
@@ -222,6 +224,8 @@ class Worker:
         self._analyzer = None
         self.engine_factory = engine_factory
         self.models_provider = models_provider
+        self.loras_provider = loras_provider or (leader.loras_provider if leader else None)
+        self._lora_paths: dict = {}
         self._models_checked = 0.0
         self.heartbeat_s = heartbeat_s
         self.lease_wait_s = lease_wait_s
@@ -286,18 +290,27 @@ class Worker:
         return f"{self.base}{API_PREFIX}{path}"
 
     def _refresh_models(self, force: bool = False) -> bool:
-        """Relit la liste des modèles présents ; renvoie True si elle a changé."""
+        """Relit les modèles et LoRA présents ; renvoie True si la liste a changé."""
         now = time.monotonic()
-        if self.models_provider is None or (not force and now - self._models_checked < 30):
+        if not force and now - self._models_checked < 30:
             return False
         self._models_checked = now
-        try:
-            models = sorted(set(self.models_provider()))
-        except Exception as exc:
-            log.warning("modèles illisibles : %s", exc)
-            return False
-        changed = models != sorted(self.reg.models)
-        self.reg.models = models
+        changed = False
+        if self.models_provider is not None:
+            try:
+                models = sorted(set(self.models_provider()))
+                changed = models != sorted(self.reg.models)
+                self.reg.models = models
+            except Exception as exc:
+                log.warning("modèles illisibles : %s", exc)
+        if self.loras_provider is not None:
+            try:
+                self._lora_paths = dict(self.loras_provider())
+                loras = sorted(self._lora_paths)
+                changed = changed or loras != sorted(self.reg.loras)
+                self.reg.loras = loras
+            except Exception as exc:
+                log.warning("LoRA illisibles : %s", exc)
         return changed
 
     def register(self) -> None:
@@ -343,6 +356,7 @@ class Worker:
             estimates=self.estimates,
             model=self.reg.model,
             models=self.reg.models if models_changed else None,
+            loras=self.reg.loras if models_changed else None,
             switch_s=self.reg.switch_s,
         )
         r = self.http.post(self._url(f"/workers/{self.reg.name}/heartbeat"),
@@ -452,6 +466,8 @@ class Worker:
         if task.kind == StepKind.DENOISE:
             embeds = bytes_to_tensor(self._input(task))
             kwargs = {"images": [self._reference(i) for i in req.images]} if req.images else {}
+            if req.loras:
+                kwargs["loras"] = [(self._lora_path(s.name), s.strength) for s in req.loras]
             latents = self.engine.denoise(
                 embeds, width=req.width, height=req.height, steps=req.steps,
                 guidance=req.guidance, seed=req.seed, timings=timings,
@@ -463,6 +479,15 @@ class Worker:
         latents = bytes_to_tensor(self._input(task))
         image = self.engine.decode(latents, timings)
         return self._png(image, task)
+
+    def _lora_path(self, name: str):
+        from fresque.lora import LoraError
+
+        if name not in self._lora_paths:
+            self._refresh_models(force=True)
+        if name not in self._lora_paths:
+            raise LoraError(f"LoRA introuvable sur {self.reg.name} : {name}")
+        return self._lora_paths[name]
 
     def _upload(self, image_id: str) -> bytes:
         """Image envoyée à l'application (gardée en cache local)."""
@@ -551,9 +576,13 @@ class Worker:
             data = self._run_task(task)
         except Exception as exc:
             log.exception("échec de %s", task.task_id)
+            from fresque.lora import LoraError
+
+            # Un LoRA incompatible le sera aussi ailleurs : inutile de réessayer.
+            failure = TaskFailure(error=f"{type(exc).__name__}: {exc}",
+                                  retryable=not isinstance(exc, LoraError))
             self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
-                           params={"worker": self.reg.name},
-                           json=TaskFailure(error=f"{type(exc).__name__}: {exc}").model_dump())
+                           params={"worker": self.reg.name}, json=failure.model_dump())
             return True
         self._release_if_pending()  # pause survenue pendant la tâche
         duration = time.perf_counter() - t0

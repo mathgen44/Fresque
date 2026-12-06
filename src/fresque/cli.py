@@ -25,22 +25,30 @@ from fresque.config import load_config
 
 
 def _cmd_models(args: argparse.Namespace) -> int:
-    from fresque import catalog
+    from fresque import catalog, lora
 
     cfg = load_config(args.config)
     roots = model_roots(cfg)
     found = catalog.scan(roots)
     print("Dossiers : " + ", ".join(str(Path(r).resolve()) for r in roots))
-    print("  (déposer les fichiers dans diffusion_models/, text_encoders/ et vae/)\n")
+    print("  (déposer les fichiers dans diffusion_models/, text_encoders/, vae/ et loras/)\n")
     if found.entries:
         print("Modèles disponibles :")
         for entry in found.entries.values():
             print(f"  • {entry.describe()}")
     else:
         print("Aucun modèle disponible.")
-    if found.ignored:
+    loras = lora.scan(roots)
+    usable = [f for f in loras.values() if f.problem is None]
+    if usable:
+        print("\nLoRA :")
+        for f in usable:
+            rank = f", rang {f.rank}" if f.rank else ""
+            print(f"  • {f.name} — {f.base or 'modèle de base inconnu'}{rank}")
+    ignored = list(found.ignored) + [(f.path, f.problem) for f in loras.values() if f.problem]
+    if ignored:
         print("\nFichiers ignorés :")
-        for path, reason in found.ignored:
+        for path, reason in ignored:
             print(f"  • {path.name} : {reason}")
     return 0
 
@@ -226,7 +234,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         shared=args.shared,
         host=platform.node(),
     )
-    from fresque import catalog
+    from fresque import catalog, lora
 
     def available_models() -> list[str]:
         return [*catalog.scan(model_roots(cfg)).names(), args.model]
@@ -239,6 +247,8 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         engine_factory=lambda model: build_engine(args, components, model=model)[3],
         models_provider=available_models,
         analyzer_factory=lambda: _face_analyzer(cfg),
+        loras_provider=lambda: {n: f.path for n, f in lora.scan(model_roots(cfg)).items()
+                                if f.problem is None},
     )
     print(f"Worker {reg.name} → {worker.base} (rôles : {args.roles}"
           f"{', poste partagé' if args.shared else ''})")
@@ -271,6 +281,8 @@ def _run_workers(workers) -> None:
 
 def _setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    # Une ligne par requête HTTP des workers (attente, battement de cœur…) : trop bavard.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def _cmd_worker(args: argparse.Namespace) -> int:

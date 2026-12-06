@@ -1,0 +1,247 @@
+# Fresque
+
+**Génération d'images en local, avec un éditeur de nœuds, adaptée à votre matériel.**
+
+*[English version](README.md)*
+
+Fresque fait tourner FLUX.2 Klein sur votre propre PC. C'est une alternative légère à ComfyUI :
+
+- une seule application à lancer : pas d'installation de Python à gérer, pas de nœuds personnalisés à chercher ;
+- un planificateur qui choisit le format et la répartition mémoire adaptés à votre carte graphique.
+
+Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresque fait aussi l'édition d'images, la composition de plusieurs sujets, l'essayage virtuel, les LoRA et la vérification des visages. D'autres machines du réseau peuvent se joindre au calcul.
+
+![Éditeur de nœuds avec l'aperçu en direct de l'image en cours](docs/images/editor-preview.png)
+
+## Fonctionnalités
+
+- **Éditeur de nœuds** dans le navigateur (LiteGraph). Chaque nœud affiche son état, la machine qui l'exécute et sa progression. L'éditeur a aussi des onglets, annuler / rétablir, des workflows enregistrés en JSON dans `workflows/`, et le glisser-déposer ou le collage d'images.
+- **Aperçu en direct** de l'image pendant le débruitage.
+- **Édition d'images et références** : modifier une image selon une consigne (« la même scène en hiver »), ou combiner jusqu'à 4 images dans un prompt.
+- **Composition multi-sujets** et **essayage virtuel** : des nœuds prêts à l'emploi qui numérotent vos images dans le prompt à votre place.
+- **LoRA** :
+  - déposer les fichiers `.safetensors` dans `models/loras/` ;
+  - en enchaîner plusieurs, chacun avec une force de −4 à 4 ;
+  - formats : ComfyUI / ai-toolkit, kohya et diffusers.
+- **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
+- **Galerie** :
+  - toutes les images, avec leur prompt, graine, modèle, références et LoRA ;
+  - recherche ;
+  - « Réutiliser les paramètres » remplit le graphe et redonne la même image ;
+  - « Retoucher » fait de l'image une référence.
+- **Adaptation automatique au matériel** :
+  - choisit BF16, INT8, FP8 natif ou NF4 pour chaque composant ;
+  - choisit entre GPU, offload et encodage du texte sur le CPU ;
+  - dimensionne les images de référence selon la VRAM libre ;
+  - les poids quantifiés sont mis en cache sur disque, pour des démarrages rapides.
+- **Encodage en parallèle** : pendant que le GPU débruite, le CPU encode le prompt suivant.
+- **Poste partagé** : quand un jeu ou une autre application a besoin du GPU, Fresque se met en pause et libère la VRAM, puis reprend.
+- **Plusieurs machines** : d'autres PC du réseau peuvent rejoindre l'application comme workers. Le planificateur prévoit toute la file d'attente et confie chaque job à la machine qui le finira le plus tôt.
+- **API HTTP**, documentée sur `/docs` (OpenAPI).
+
+## Captures d'écran
+
+| | |
+|---|---|
+| ![Essayage virtuel](docs/images/editor-try-on.png) **Essayage virtuel** : une personne et un vêtement ; l'analyse confirme qu'il s'agit de la même personne (0,95). | ![Composition multi-sujets](docs/images/editor-composition.png) **Composition** : une femme et un chien, réunis dans une nouvelle scène. |
+| ![Galerie](docs/images/gallery.png) **Galerie** : chaque image avec ses paramètres, prête à être réutilisée ou retouchée. | |
+
+## Configuration requise
+
+| | Minimum | Recommandé |
+|---|---|---|
+| Système | Windows 10/11 ou Linux | |
+| GPU | NVIDIA, 8 Go de VRAM, Ampere (RTX 30) ou plus récent, pilote ≥ 570 | 16 Go de VRAM, Ada / Blackwell (RTX 40 / 50) pour le FP8 natif |
+| RAM | 16 Go (Klein 4B) | 32 Go (Klein 9B avec l'encodeur sur le CPU) |
+| Disque | ~20 Go pour Klein 4B | ~20 Go de plus pour Klein 9B, plus le cache quantifié |
+
+Sans GPU NVIDIA, Fresque fonctionne sur le CPU, mais très lentement.
+
+## Installation
+
+### Windows
+
+1. Télécharger ou cloner le dépôt :
+   ```powershell
+   git clone https://github.com/mathgen44/Fresque.git
+   ```
+2. **Double-cliquer sur `fresque.bat`.**
+3. Ouvrir **http://localhost:8420**.
+
+Au premier lancement, `fresque.bat` :
+
+- propose d'installer [uv](https://docs.astral.sh/uv/) s'il est absent (uv gère Python et les dépendances) ;
+- installe son propre Python et les dépendances dans `.venv/`, sans jamais toucher au Python du système ;
+- choisit PyTorch pour CUDA si `nvidia-smi` est présent, sinon la version CPU (pour imposer un choix : `FRESQUE_TORCH=cu128` ou `cpu`).
+
+Le modèle par défaut, FLUX.2 Klein 4B, est téléchargé depuis Hugging Face à la première génération (environ 16 Go).
+
+### Linux
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/mathgen44/Fresque.git && cd Fresque
+uv sync --extra cu128 --extra inference --extra quant --extra server   # GPU NVIDIA
+# uv sync --extra cpu --extra inference --extra server                 # sans GPU NVIDIA
+uv run fresque serve
+```
+
+`uv run fresque hw` affiche le matériel détecté et signale un PyTorch incompatible avec le GPU.
+
+## Modèles et LoRA
+
+Les dossiers fonctionnent comme dans ComfyUI : déposer un fichier dans le bon dossier suffit, il apparaît dans l'éditeur en moins de 30 secondes.
+
+```
+models/
+  diffusion_models/   ex. flux-2-klein-9b-fp8.safetensors
+  text_encoders/      ex. qwen_3_8b_fp8mixed.safetensors
+  vae/                facultatif (le VAE de FLUX.2 est utilisé par défaut)
+  loras/              fichiers LoRA, sous-dossiers permis
+```
+
+Fresque reconnaît chaque fichier à son contenu :
+
+- architecture et taille (4B ou 9B) ;
+- disposition BFL ou diffusers ;
+- fichiers FP8 / NVFP4 de ComfyUI, décompressés puis quantifiés à nouveau selon votre GPU.
+
+Il associe aussi au modèle un encodeur de texte compatible.
+
+Pour réutiliser les modèles d'une installation ComfyUI sans les copier, ajouter son dossier dans `config.local.yaml` :
+
+```yaml
+models:
+  extra_paths:
+    - D:/ComfyUI/models
+```
+
+`fresque.bat models` liste les modèles et LoRA trouvés. Pour chaque fichier ignoré, il donne la raison (par exemple, un LoRA prévu pour un autre modèle de base).
+
+**Pris en charge :**
+
+- FLUX.2 Klein 4B et 9B, avec leurs encodeurs Qwen3 ;
+- les LoRA de ces modèles (les LoKr ne sont pas pris en charge).
+
+**Licences des modèles :** FLUX.2 Klein 4B est publié sous Apache 2.0. Klein 9B est sous une licence non commerciale. Consultez la fiche de chaque modèle sur Hugging Face avant d'utiliser ses images.
+
+## Utiliser l'éditeur
+
+Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Double-cliquer sur une image l'ouvre en grand.
+
+La chaîne de base est :
+
+**Modèle → (LoRA) → Encodage du prompt → Débruitage → Décodage VAE → Enregistrer l'image**
+
+Exemples dans `workflows/` (menu **Ouvrir…**) :
+
+- *Exemple simple* : du texte à l'image.
+- *Essayage virtuel* : une personne, un ou deux vêtements, une vérification du visage.
+- *Composition multi-sujets* : jusqu'à quatre sujets dans une nouvelle scène.
+
+Pour ajouter une image : bouton **Envoyer une image…** d'un nœud *Charger une image*, déposer un fichier sur le canevas, coller (Ctrl+V), ou glisser une vignette des images récentes.
+
+Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_<id>.png`, avec tous leurs paramètres dans les métadonnées PNG.
+
+### Nœuds
+
+| Nœud | Rôle |
+|---|---|
+| Modèle | Choisit le modèle (4B / 9B, fichier ou Hugging Face) |
+| LoRA | Ajoute un LoRA avec une force (−4 … 4) ; plusieurs peuvent s'enchaîner |
+| Charger une image | Une image à utiliser comme référence |
+| Encodage du prompt | Prompt texte |
+| Composition multi-sujets | 1 à 4 sujets + description de la scène |
+| Essayage virtuel | Personne + 1 ou 2 vêtements + consignes |
+| Débruitage | Taille, étapes, guidage, graine, jusqu'à 4 références |
+| Décodage VAE | Latents → image |
+| Analyse des visages | Nombre de visages, ressemblance avec une référence |
+| Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
+
+### LoRA
+
+1. Déposer le fichier dans `models/loras/`.
+2. Ajouter un nœud **LoRA** entre **Modèle** et le nœud d'encodage.
+3. Choisir le fichier et régler la force.
+
+Une force de 0 désactive le LoRA sans retirer le nœud.
+
+Le LoRA est appliqué à la volée, sans modifier les poids du modèle :
+
+- cela fonctionne avec tous les formats quantifiés ;
+- changer de LoRA ou de force ne demande aucun rechargement ;
+- une image produite ensuite sans LoRA est identique, au pixel près, à celle du modèle d'origine.
+
+Un LoRA prévu pour l'autre modèle de base (4B ou 9B) est refusé avec un message clair.
+
+## Performances
+
+Mesures sur une RTX 5070 Ti (16 Go) avec un Ryzen 7 9800X3D, en 1024×1024 et 4 étapes :
+
+| Modèle | Configuration choisie par le planificateur | Temps par image |
+|---|---|---|
+| Klein 4B | Transformer FP8 + encodeur INT8 | 2,7 s |
+| Klein 9B | Transformer FP8, encodeur sur le CPU en BF16 | 5,4 s (prompts nouveaux en série : 6,3 s) |
+| Klein 9B + LoRA (rang 32) | idem | +0,5 s |
+| Klein 9B, essayage virtuel (2 références, 832×1216) | idem, références dimensionnées selon la VRAM libre | ~13 s |
+
+Sur une RTX 3070 (8 Go), Klein 4B prend 5,0 s par image et Klein 9B 9,2 s (NF4).
+
+Avec deux PC (5070 Ti + 3070), la même série passe de 3,3 à 2,4 s par image.
+
+## Plusieurs machines
+
+Le PC principal lance l'application complète. Les autres machines le rejoignent comme workers. Elles n'ouvrent aucun port : elles se connectent au PC principal, qui doit accepter les connexions entrantes sur le port 8420 (pare-feu Windows).
+
+```bash
+uv run fresque worker --coordinator http://<pc-principal>:8420 --name portable
+```
+
+Chaque demande est découpée en étapes : encodage, débruitage, décodage et, si besoin, analyse.
+
+- Le planificateur simule toute la file et prévoit chaque job pour qu'il finisse le plus tôt possible. Une machine lente reçoit des jobs entiers dès que la file est assez longue pour que cela aide.
+- Si un worker disparaît, un autre reprend ses tâches.
+- `--roles encode,denoise,decode,analyze` limite ce qu'un worker accepte ; seuls les modèles nécessaires sont chargés.
+
+**Il n'y a pas encore d'authentification :** à utiliser uniquement sur un réseau local ou un VPN.
+
+## Ligne de commande
+
+```powershell
+fresque.bat                    # l'application, en poste partagé
+fresque.bat hw                 # profil matériel et formats prévus
+fresque.bat models             # modèles et LoRA trouvés
+fresque.bat generate "un phare sous l'orage, fresque murale" --runs 3
+fresque.bat submit --count 4 "un phare sous l'orage"
+```
+
+Options utiles :
+
+- `generate` : `--width/--height`, `--steps`, `--seed`, `--memory auto|gpu|offload|sequential|cpu`.
+- `--quant` impose un format, par exemple `--quant transformer=fp8dyn,text_encoder=cpu`.
+- `serve` : `--no-encode-lane` désactive l'encodage en parallèle.
+
+## Configuration
+
+Copier `config.example.yaml` en `config.local.yaml`, qui n'est pas suivi par git, puis l'adapter. Toute clé peut être remplacée par une variable d'environnement `FRESQUE_<SECTION>_<CLÉ>`, par exemple `FRESQUE_COORDINATOR_PORT=9000`.
+
+## Développement
+
+```bash
+uv sync --extra cu128 --extra inference --extra quant --extra server
+uv run pytest
+uv run ruff check
+```
+
+Les nœuds sont déclarés en Python dans [`src/fresque/nodes.py`](src/fresque/nodes.py) avec le décorateur `@node`. L'éditeur les construit à partir du schéma servi sur `GET /v1/nodes`.
+
+Les notes de conception et les mesures sont dans [SUIVI.md](SUIVI.md).
+
+## Licence
+
+Fresque est publié sous [licence MIT](LICENSE). Il inclut LiteGraph.js (MIT).
+
+Les modèles qu'il télécharge ont leur propre licence :
+
+- FLUX.2 Klein : voir la fiche de chaque modèle ;
+- OpenCV YuNet et SFace : Apache 2.0.

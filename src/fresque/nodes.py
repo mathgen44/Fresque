@@ -188,6 +188,7 @@ def schema(dynamic: dict[str, list[str]] | None = None) -> dict:
 @dataclass(frozen=True)
 class Model:
     name: str
+    loras: tuple[tuple[str, float], ...] = ()  # (fichier, force), dans l'ordre
 
 
 @dataclass(frozen=True)
@@ -257,6 +258,25 @@ MAX_REFERENCES = 4
       widgets=[Combo("modele", "modèle", DEFAULT_MODEL, dynamic_options="models")])
 def load_model(_id, modele):
     return {"modele": Model(modele)}
+
+
+MAX_LORAS = 8
+
+
+@node("LoRA", title="LoRA", category="Modèles",
+      description="Applique un LoRA (dossier models/loras/) au modèle ; à enchaîner pour "
+                  "en combiner plusieurs. Force négative : effet inverse.",
+      inputs={"modele": (MODEL, "modèle")}, outputs={"modele": (MODEL, "modèle")},
+      widgets=[Combo("lora", "LoRA", "", dynamic_options="loras"),
+               Float("force", "force", 1.0, -4.0, 4.0, 0.05)])
+def apply_lora(_id, modele: Model, lora, force):
+    if not lora:
+        raise ValueError("aucun LoRA choisi (déposer les fichiers dans models/loras/)")
+    if force == 0:
+        return {"modele": modele}  # désactivé sans débrancher
+    if len(modele.loras) >= MAX_LORAS:
+        raise ValueError(f"au plus {MAX_LORAS} LoRA")
+    return {"modele": Model(modele.name, (*modele.loras, (lora, force)))}
 
 
 @node("LoadImage", title="Charger une image", category="Entrées",
@@ -439,6 +459,7 @@ def save_image(_id, image: Image, prefixe):
                         height=lat.height, steps=lat.steps, guidance=lat.guidance,
                         seed=lat.seed + i, prefix=prefixe.strip() or "fresque",
                         images=[ref.image_id for ref in lat.references],
+                        loras=[{"name": n, "strength": f} for n, f in cond.model.loras],
                         analyze_faces=image.faces is not None,
                         face_reference=image.faces.reference.image_id
                         if image.faces and image.faces.reference else None)

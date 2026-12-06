@@ -1,8 +1,9 @@
 [project]
 name = "fresque"
 version = "0.0.1"
-description = "Moteur de génération d'images distribué et adaptatif au matériel"
+description = "Local, hardware-aware image generation with a node editor (FLUX.2 Klein)"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "psutil>=5.9",
@@ -21,7 +22,7 @@ inference = [
     "transformers",
     "accelerate",
     "safetensors",
-    "opencv-python-headless[cu128,inference,quant,server]>=5.1.0.95",
+    "opencv-python-headless>=5.1.0.95",
 ]
 quant = [
     "torchao>=0.18",

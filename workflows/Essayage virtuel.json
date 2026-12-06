@@ -106,7 +106,7 @@
     "id": 4,
     "type": "Génération/TryOn",
     "pos": [
-     320,
+     400,
      0
     ],
     "size": {
@@ -165,7 +165,7 @@
     "id": 5,
     "type": "Génération/Denoise",
     "pos": [
-     760,
+     840,
      0
     ],
     "size": {
@@ -235,7 +235,7 @@
     "id": 6,
     "type": "Génération/DecodeVAE",
     "pos": [
-     1050,
+     1130,
      0
     ],
     "size": {
@@ -271,8 +271,8 @@
     "id": 7,
     "type": "Analyse/FaceAnalyze",
     "pos": [
-     1050,
-     110
+     1130,
+     140
     ],
     "size": [
      280,
@@ -313,7 +313,7 @@
     "id": 8,
     "type": "Sorties/SaveImage",
     "pos": [
-     1360,
+     1440,
      0
     ],
     "size": {

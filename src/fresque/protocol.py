@@ -44,6 +44,11 @@ def output_blob_id(task_id: str) -> str:
     return f"{task_id}.out"
 
 
+class LoraSpec(BaseModel):
+    name: str = Field(min_length=1, max_length=200)  # chemin relatif au dossier loras/
+    strength: float = Field(1.0, ge=-4.0, le=4.0)
+
+
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1)
     model: str = "black-forest-labs/FLUX.2-klein-4B"
@@ -60,6 +65,8 @@ class GenerateRequest(BaseModel):
     # ressemblance avec le visage de cette référence.
     analyze_faces: bool = False
     face_reference: str | None = None
+    # LoRA appliqués au transformer pendant le débruitage, dans l'ordre.
+    loras: list[LoraSpec] = Field(default_factory=list, max_length=8)
 
 
 class TaskView(BaseModel):
@@ -91,6 +98,7 @@ class WorkerRegistration(BaseModel):
     model: str  # modèle actuellement chargé
     # Modèles présents sur la machine (catalogue) : chargés à la demande.
     models: list[str] = Field(default_factory=list)
+    loras: list[str] = Field(default_factory=list)  # LoRA présents sur la machine
     switch_s: float = 30.0  # durée estimée d'un changement de modèle
     plan: str = ""  # description lisible du plan matériel
     hardware: dict = Field(default_factory=dict)
@@ -107,6 +115,7 @@ class Heartbeat(BaseModel):
     estimates: dict[StepKind, float] = Field(default_factory=dict)
     model: str | None = None  # modèle chargé (après un changement)
     models: list[str] | None = None  # modèles présents (si la liste a changé)
+    loras: list[str] | None = None  # LoRA présents (si la liste a changé)
     switch_s: float | None = None
 
 
