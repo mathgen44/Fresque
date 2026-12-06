@@ -72,7 +72,10 @@ class JobView(BaseModel):
 class WorkerRegistration(BaseModel):
     name: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     roles: list[StepKind]
-    model: str
+    model: str  # modèle actuellement chargé
+    # Modèles présents sur la machine (catalogue) : chargés à la demande.
+    models: list[str] = Field(default_factory=list)
+    switch_s: float = 30.0  # durée estimée d'un changement de modèle
     plan: str = ""  # description lisible du plan matériel
     hardware: dict = Field(default_factory=dict)
     shared: bool = False  # poste partagé (jeu, travail) : peut se mettre en pause
@@ -84,6 +87,9 @@ class Heartbeat(BaseModel):
     paused: bool = False
     pause_reason: str | None = None
     estimates: dict[StepKind, float] = Field(default_factory=dict)
+    model: str | None = None  # modèle chargé (après un changement)
+    models: list[str] | None = None  # modèles présents (si la liste a changé)
+    switch_s: float | None = None
 
 
 class WorkerView(WorkerRegistration):

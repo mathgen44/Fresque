@@ -1,0 +1,284 @@
+"""Catalogue des modèles : dossiers à la manière de ComfyUI.
+
+Il suffit de déposer un fichier `.safetensors` dans l'un des dossiers suivants,
+sous `models/` ou sous un dossier supplémentaire (`models.extra_paths`, par exemple
+le dossier `models` d'une installation ComfyUI existante) :
+
+  diffusion_models/ (ou unet/)   modèle de débruitage (FLUX.2 Klein…)
+  text_encoders/ (ou clip/)      encodeur de texte (Qwen3…)
+  vae/                           VAE
+
+Chaque fichier est reconnu en lisant seulement son en-tête (noms et formes des
+tenseurs) : architecture, dimensions, format (original BFL, diffusers, FP8 de
+ComfyUI). Un modèle de débruitage devient un modèle utilisable dès qu'un encodeur
+compatible est présent (dimension d'entrée du texte = 3 × taille de l'encodeur) ;
+sans VAE compatible, celui de FLUX.2 (commun à toute la famille) est utilisé.
+
+Les dépôts au format diffusers (téléchargés depuis Hugging Face dans
+`models/huggingface/`, ou copiés dans `models/diffusers/<nom>/`) sont aussi listés.
+
+Ce module ne dépend pas de PyTorch (lecture des en-têtes uniquement).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SUBDIRS = {
+    "transformer": ("diffusion_models", "unet"),
+    "text_encoder": ("text_encoders", "clip"),
+    "vae": ("vae",),
+}
+EXTENSIONS = (".safetensors", ".sft")
+# Suffixes des métadonnées de quantification de ComfyUI : ignorés au chargement.
+QUANT_SUFFIXES = (".weight_scale", ".weight_scale_2", ".input_scale", ".comfy_quant",
+                  ".scale_weight", ".scale_input")
+BYTES_PER_PARAM = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "F8_E5M2": 1, "U8": 1,
+                   "I8": 1, "I64": 8, "I32": 4}
+
+
+def read_header(path: Path) -> dict:
+    with open(path, "rb") as f:
+        (length,) = struct.unpack("<Q", f.read(8))
+        header = json.loads(f.read(length))
+    header.pop("__metadata__", None)
+    return header
+
+
+def _numel(shape) -> int:
+    n = 1
+    for d in shape:
+        n *= d
+    return n
+
+
+def _is_quant_meta(key: str) -> bool:
+    return key.endswith(QUANT_SUFFIXES) or key == "scaled_fp8"
+
+
+@dataclass
+class ModelFile:
+    path: Path
+    kind: str  # transformer | text_encoder | vae
+    family: str  # flux2 | qwen3 | flux2_vae
+    layout: str  # bfl | diffusers | hf | ldm
+    config: dict  # dimensions déduites des tenseurs
+    bf16_mib: int  # taille une fois décompressé en BF16
+    fp8: bool  # poids en FP8 (ComfyUI) à décompresser au chargement
+
+    @property
+    def name(self) -> str:
+        return self.path.stem
+
+    @property
+    def revision(self) -> str:
+        """Change si le fichier change : sert aux clés des caches."""
+        st = self.path.stat()
+        return f"{st.st_size}-{int(st.st_mtime)}"
+
+
+@dataclass
+class ModelEntry:
+    """Modèle utilisable : soit un dépôt diffusers, soit des fichiers séparés."""
+
+    name: str
+    source: str  # diffusers | files
+    directory: Path | None = None  # dépôt diffusers
+    transformer: ModelFile | None = None
+    text_encoder: ModelFile | None = None
+    vae: ModelFile | None = None  # None : VAE de FLUX.2 par défaut
+    distilled: bool = True
+
+    def describe(self) -> str:
+        if self.source == "diffusers":
+            return f"{self.name} (dépôt diffusers)"
+        vae = self.vae.name if self.vae else "VAE FLUX.2 par défaut"
+        return f"{self.name} — encodeur {self.text_encoder.name}, {vae}"
+
+
+@dataclass
+class Catalog:
+    entries: dict[str, ModelEntry] = field(default_factory=dict)
+    files: list[ModelFile] = field(default_factory=list)
+    ignored: list[tuple[Path, str]] = field(default_factory=list)  # fichier, raison
+
+    def names(self) -> list[str]:
+        return list(self.entries)
+
+    def find(self, name: str) -> ModelEntry | None:
+        return self.entries.get(name)
+
+
+# --- Reconnaissance des fichiers ------------------------------------------------------
+
+
+def _layers(header: dict, prefix: str) -> int:
+    pattern = re.compile(rf"^{re.escape(prefix)}\.(\d+)\.")
+    return len({m.group(1) for k in header if (m := pattern.match(k))})
+
+
+def _detect_transformer(h: dict) -> tuple[str, dict] | None:
+    if "img_in.weight" in h and "txt_in.weight" in h:  # format original BFL / ComfyUI
+        hidden, in_ch = h["img_in.weight"]["shape"]
+        mlp_in = h.get("double_blocks.0.img_mlp.0.weight", {}).get("shape", [0])[0]
+        return "bfl", {
+            "num_layers": _layers(h, "double_blocks"),
+            "num_single_layers": _layers(h, "single_blocks"),
+            "hidden": hidden, "in_channels": in_ch,
+            "joint_attention_dim": h["txt_in.weight"]["shape"][1],
+            "mlp_ratio": (mlp_in / 2) / hidden if mlp_in else 3.0,
+            "guidance_embeds": any(k.startswith("guidance_in.") for k in h),
+        }
+    if "x_embedder.weight" in h and "context_embedder.weight" in h:  # format diffusers
+        hidden, in_ch = h["x_embedder.weight"]["shape"]
+        mlp_in = h.get("transformer_blocks.0.ff.linear_in.weight", {}).get("shape", [0])[0]
+        return "diffusers", {
+            "num_layers": _layers(h, "transformer_blocks"),
+            "num_single_layers": _layers(h, "single_transformer_blocks"),
+            "hidden": hidden, "in_channels": in_ch,
+            "joint_attention_dim": h["context_embedder.weight"]["shape"][1],
+            "mlp_ratio": (mlp_in / 2) / hidden if mlp_in else 3.0,
+            "guidance_embeds": any("guidance_embedder" in k for k in h),
+        }
+    return None
+
+
+def _detect_qwen3(h: dict) -> dict | None:
+    prefix = "model." if any(k.startswith("model.layers.") for k in h) else ""
+    q = h.get(f"{prefix}layers.0.self_attn.q_proj.weight")
+    k = h.get(f"{prefix}layers.0.self_attn.k_proj.weight")
+    emb = h.get(f"{prefix}embed_tokens.weight")
+    # Qwen3 se distingue de Qwen2 par la normalisation de q et k.
+    if not (q and k and emb and f"{prefix}layers.0.self_attn.q_norm.weight" in h):
+        return None
+    head_dim = h[f"{prefix}layers.0.self_attn.q_norm.weight"]["shape"][0]
+    vocab, hidden = emb["shape"]
+    return {
+        "prefix": prefix,
+        "hidden_size": hidden, "vocab_size": vocab, "head_dim": head_dim,
+        "num_hidden_layers": _layers(h, f"{prefix}layers"),
+        "num_attention_heads": q["shape"][0] // head_dim,
+        "num_key_value_heads": k["shape"][0] // head_dim,
+        "intermediate_size": h[f"{prefix}layers.0.mlp.gate_proj.weight"]["shape"][0],
+    }
+
+
+def _detect_vae(h: dict) -> tuple[str, dict] | None:
+    if "bn.running_mean" not in h:  # le VAE de FLUX.2 normalise ses latents (bn)
+        return None
+    latent = h["bn.running_mean"]["shape"][0]
+    if any(k.startswith("decoder.up_blocks.") for k in h):
+        return "diffusers", {"bn_channels": latent}
+    return "ldm", {"bn_channels": latent}
+
+
+def inspect_file(path: Path, kind: str) -> ModelFile | str:
+    """Reconnaît un fichier ; renvoie la raison s'il n'est pas pris en charge."""
+    try:
+        h = read_header(path)
+    except (OSError, ValueError, struct.error) as exc:
+        return f"illisible ({exc})"
+    tensors = {k: v for k, v in h.items() if not _is_quant_meta(k)}
+    # Poids NVFP4 (ComfyUI) : deux valeurs de 4 bits par octet.
+    nvfp4 = {k for k in tensors if f"{k.removesuffix('.weight')}.weight_scale_2" in h}
+    for k in nvfp4:
+        out, packed = tensors[k]["shape"]
+        tensors[k] = {**tensors[k], "dtype": "NVFP4", "shape": [out, packed * 2]}
+    bf16 = sum(_numel(v["shape"]) * 2 for v in tensors.values()
+               if v["dtype"] in ("BF16", "F16", "F32", "F8_E4M3", "F8_E5M2", "NVFP4"))
+    fp8 = bool(nvfp4) or any(v["dtype"].startswith("F8") for v in h.values())
+    if kind == "transformer":
+        found = _detect_transformer(tensors)
+        if found is None:
+            return "architecture non reconnue (FLUX.2 attendu)"
+        layout, cfg = found
+        return ModelFile(path, kind, "flux2", layout, cfg, bf16 // 2**20, fp8)
+    if kind == "text_encoder":
+        cfg = _detect_qwen3(tensors)
+        if cfg is None:
+            return "encodeur non pris en charge (Qwen3 attendu ; Mistral de FLUX.2 dev : à venir)"
+        return ModelFile(path, kind, "qwen3", "hf", cfg, bf16 // 2**20, fp8)
+    found = _detect_vae(tensors)
+    if found is None:
+        return "VAE non reconnu (VAE de FLUX.2 attendu)"
+    layout, cfg = found
+    if layout != "diffusers":
+        return "VAE au format d'origine : conversion à venir (VAE FLUX.2 par défaut utilisé)"
+    return ModelFile(path, kind, "flux2_vae", layout, cfg, bf16 // 2**20, fp8)
+
+
+# --- Parcours des dossiers --------------------------------------------------------------
+
+
+def _diffusers_repos(root: Path) -> dict[str, Path]:
+    """Dépôts diffusers FLUX.2 Klein : cache Hugging Face et `diffusers/<nom>/`."""
+    repos = {}
+    hub = root / "huggingface"
+    for snapshot in sorted(hub.glob("models--*/snapshots/*")):
+        index = snapshot / "model_index.json"
+        if index.is_file() and _is_klein_repo(index):
+            repo = snapshot.parent.parent.name.removeprefix("models--").replace("--", "/", 1)
+            repos.setdefault(repo, snapshot)
+    for directory in sorted((root / "diffusers").glob("*")):
+        index = directory / "model_index.json"
+        if index.is_file() and _is_klein_repo(index):
+            repos.setdefault(directory.name, directory)
+    return repos
+
+
+def _is_klein_repo(index: Path) -> bool:
+    try:
+        return json.loads(index.read_text(encoding="utf-8")).get("_class_name") == \
+            "Flux2KleinPipeline"
+    except (OSError, ValueError):
+        return False
+
+
+def scan(roots: list[Path]) -> Catalog:
+    catalog = Catalog()
+    by_kind: dict[str, list[ModelFile]] = {k: [] for k in SUBDIRS}
+    seen: set[tuple[str, str]] = set()
+    for root in roots:
+        root = Path(root)
+        for repo, directory in _diffusers_repos(root).items():
+            catalog.entries.setdefault(repo, ModelEntry(repo, "diffusers", directory=directory))
+        for kind, subdirs in SUBDIRS.items():
+            for sub in subdirs:
+                for path in sorted((root / sub).rglob("*")):
+                    if path.suffix.lower() not in EXTENSIONS or not path.is_file():
+                        continue
+                    if (kind, path.stem) in seen:  # même nom dans deux dossiers : le premier
+                        continue
+                    seen.add((kind, path.stem))
+                    result = inspect_file(path, kind)
+                    if isinstance(result, str):
+                        catalog.ignored.append((path, result))
+                    else:
+                        by_kind[kind].append(result)
+                        catalog.files.append(result)
+
+    for tr in by_kind["transformer"]:
+        needed = tr.config["joint_attention_dim"]
+        encoders = [te for te in by_kind["text_encoder"]
+                    if 3 * te.config["hidden_size"] == needed]
+        if not encoders:
+            catalog.ignored.append((tr.path, f"aucun encodeur compatible (Qwen3 de taille "
+                                             f"{needed // 3} attendu dans text_encoders/)"))
+            continue
+        # Préférence : encodeur non quantifié (plus fidèle), puis le premier par nom.
+        te = sorted(encoders, key=lambda f: (f.fp8, f.name))[0]
+        vae = next((v for v in by_kind["vae"]
+                    if v.config["bn_channels"] == tr.config["in_channels"]), None)
+        name = tr.name
+        if name in catalog.entries:
+            name = f"{name} ({tr.path.parent.name})"
+        catalog.entries[name] = ModelEntry(
+            name, "files", transformer=tr, text_encoder=te, vae=vae,
+            # Les variantes « base » de Klein ne sont pas distillées (≈ 50 étapes).
+            distilled="base" not in tr.name.lower(),
+        )
+    return catalog

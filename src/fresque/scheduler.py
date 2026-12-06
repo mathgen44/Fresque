@@ -47,7 +47,9 @@ COMPONENT_WEIGHT = {"transformer": 1.0, "text_encoder": 0.5}
 # Gains de vitesse mesurés (le débruitage s'exécute à chaque étape, l'encodage une
 # fois par prompt nouveau).
 SPEED_BONUS = {("transformer", "fp8dyn"): 1.0}
-PLACEMENT_COST = {"gpu": 0.0, "offload": 1.0, "sequential": 5.0, "cpu": 0.0}
+# Le chargement par blocs fait transiter tout le modèle par le bus PCIe à chaque
+# étape : à réserver au cas où rien d'autre ne tient.
+PLACEMENT_COST = {"gpu": 0.0, "offload": 1.0, "sequential": 8.0, "cpu": 0.0}
 
 # Ratio taille quantifiée / taille BF16 par défaut ; les couches non linéaires
 # (embeddings, normes) restent en BF16, d'où des ratios propres à chaque modèle.
@@ -147,11 +149,14 @@ def plan_pipeline(
     size_factors: dict[str, dict[str, float]] | None = None,
     allowed: list[str] | None = None,
     forced: dict[str, str] | None = None,
+    ram_free_mib: int | None = None,
 ) -> Plan:
     """Choisit formats et stratégie mémoire.
 
     `allowed` : formats autorisés (défaut : `available_formats(cc)`).
     `forced`  : formats imposés pour certains composants.
+    `ram_free_mib` : RAM disponible ; l'encodeur sur CPU (FP32, deux fois sa taille
+    BF16) n'est proposé que s'il y tient largement.
     """
     size_factors = size_factors or {}
     forced = forced or {}
@@ -168,7 +173,8 @@ def plan_pipeline(
     def options(comp: str) -> list[str]:
         if comp in forced:
             return [forced[comp]]
-        return allowed + (["cpu"] if comp in CPU_ONLY_COMPONENTS else [])
+        fits_ram = ram_free_mib is None or 2 * bf16_mib[comp] <= 0.7 * ram_free_mib
+        return allowed + (["cpu"] if comp in CPU_ONLY_COMPONENTS and fits_ram else [])
 
     choices = [options(c) for c in quantizable]
     candidates = []

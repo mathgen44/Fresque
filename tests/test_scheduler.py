@@ -76,6 +76,14 @@ def test_encodeur_cpu_impose_libere_la_vram():
     assert p.strategy == "gpu"
 
 
+def test_encodeur_cpu_ecarte_si_la_ram_manque():
+    # Qwen3-8B tronqué : ~11 Go en BF16, donc ~22 Go en FP32 sur le CPU.
+    big = {"text_encoder": 11095, "transformer": 17316, "vae": 160}
+    kw = dict(vram_free_mib=7700, cc=(8, 6), size_factors=KLEIN_FACTORS, allowed=NO_FP8)
+    assert plan_pipeline(big, ram_free_mib=50000, **kw).formats["text_encoder"] == "cpu"
+    assert plan_pipeline(big, ram_free_mib=20000, **kw).formats["text_encoder"] != "cpu"
+
+
 def test_encodeur_cpu_pas_choisi_quand_le_gpu_suffit():
     assert plan(7500, (8, 6), allowed=NO_FP8).formats["text_encoder"] != "cpu"
     assert plan(14500, (12, 0)).formats["text_encoder"] != "cpu"

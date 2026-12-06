@@ -89,6 +89,11 @@ class WorkerState:
     completed: int = 0
     waiter: asyncio.Future | None = None
 
+    @property
+    def models(self) -> set[str]:
+        """Modèles que ce worker peut servir : présents sur sa machine, ou chargé."""
+        return {*self.reg.models, self.reg.model}
+
     def estimate(self, kind: StepKind) -> float:
         return self.reg.estimates.get(kind, DEFAULT_ESTIMATES[kind])
 
@@ -189,6 +194,12 @@ class Coordinator:
     def heartbeat(self, name: str, hb: Heartbeat) -> None:
         w = self._worker(name)
         w.paused, w.pause_reason = hb.paused, hb.pause_reason
+        if hb.model:
+            w.reg.model = hb.model
+        if hb.models is not None:
+            w.reg.models = hb.models
+        if hb.switch_s is not None:
+            w.reg.switch_s = hb.switch_s
         if hb.estimates:
             w.reg.estimates.update(hb.estimates)
         self._dispatch()
@@ -343,6 +354,7 @@ class Coordinator:
                 available_at[name] = max(end, now + 0.2)  # en retard : bientôt libre ?
             else:
                 available_at[name] = now + 0.5  # entre deux appels (envoi d'un résultat)
+        model_at = {n: self.workers[n].reg.model for n in available_at}
 
         ready_ids = {t.id for t in self.ready}
         pending = sorted(
@@ -368,39 +380,44 @@ class Coordinator:
                 # Job commencé : il reste sur sa machine (affinité). Le renvoyer vers
                 # le worker le plus rapide pour l'étape suivante le fait attendre une
                 # machine occupée, qui reste ensuite inactive en attendant ce job.
-                options = [self._plan_chain(job, remaining, available_at, prev_end,
-                                            prev_worker, prefer=prev_worker)]
+                options = [self._plan_chain(job, remaining, available_at, model_at,
+                                            prev_end, prev_worker, prefer=prev_worker)]
             else:
                 # Job à démarrer : tout sur un même worker, ou étape par étape (utile
                 # quand aucun worker n'a tous les rôles). Le plus tôt terminé l'emporte.
-                options = [self._plan_chain(job, remaining, available_at, prev_end, None,
-                                            prefer=name) for name in available_at]
-                options.append(self._plan_chain(job, remaining, available_at, prev_end, None))
+                options = [self._plan_chain(job, remaining, available_at, model_at, prev_end,
+                                            None, prefer=name) for name in available_at]
+                options.append(self._plan_chain(job, remaining, available_at, model_at,
+                                                prev_end, None))
             # Le plus d'étapes planifiables (un worker manque peut-être pour la fin),
             # puis la fin prévue la plus tôt, puis un premier worker déjà en attente.
             options = [o for o in options if o[2]]
             if not options:
                 continue  # personne pour l'étape suivante : le job attend
-            end, avail, steps = min(options, key=lambda o: (
+            end, avail, steps, models = min(options, key=lambda o: (
                 -len(o[2]), round(o[0], 6), not self.workers[o[2][0][1]].waiting,
             ))
             available_at.update(avail)
+            model_at.update(models)
             task, name, start = steps[0]
             w = self.workers[name]
             if task.id in ready_ids and w.waiting and start <= now:
                 self._assign(task, w, now)
 
-    def _plan_chain(self, job, tasks, available_at, prev_end, prev_worker, prefer=None):
+    def _plan_chain(self, job, tasks, available_at, model_at, prev_end, prev_worker,
+                    prefer=None):
         """Simule les étapes restantes d'un job, sur `prefer` quand il a le rôle, sinon
         sur le worker qui finit le plus tôt. S'arrête à la première étape sans worker.
         Renvoie (fin prévue, disponibilités mises à jour, [(tâche, worker, début)])."""
         avail = dict(available_at)
+        models = dict(model_at)  # modèle chargé sur chaque worker au fil du plan
+        wanted = job.request.model
         steps = []
         for task in tasks:
             capable = [
                 n for n in avail
                 if task.kind in self.workers[n].reg.roles
-                and self.workers[n].reg.model == job.request.model
+                and wanted in self.workers[n].models
             ]
             # Une tâche ratée va de préférence à un autre worker capable.
             capable = [n for n in capable if n not in task.failed_on] or capable
@@ -412,15 +429,18 @@ class Coordinator:
             def finish(n, task=task, prev_end=prev_end, prev_worker=prev_worker):
                 move = TRANSFER_S if prev_worker and prev_worker != n else 0.0
                 start = max(avail[n], prev_end)
-                return start + move + self.workers[n].estimate(task.kind), start
+                # Changer de modèle coûte un rechargement : on l'évite tant que possible.
+                switch = self.workers[n].reg.switch_s if models[n] != wanted else 0.0
+                return start + move + switch + self.workers[n].estimate(task.kind), start
 
             # Fin prévue la plus tôt ; à égalité, un worker déjà en attente.
             best = min(capable, key=lambda n: (finish(n)[0], not self.workers[n].waiting))
             end, start = finish(best)
             avail[best] = end
+            models[best] = wanted
             steps.append((task, best, start))
             prev_end, prev_worker = end, best
-        return prev_end, avail, steps
+        return prev_end, avail, steps, models
 
     def _assign(self, task: Task, w: WorkerState, now: float) -> None:
         self.ready.remove(task)
@@ -587,7 +607,7 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir):
 
     @app.get(f"{API_PREFIX}/nodes", tags=["éditeur"], summary="Schéma des nœuds disponibles")
     def node_schema():
-        served = sorted({w.reg.model for w in coord.workers.values() if coord.alive(w)})
+        served = sorted({m for w in coord.workers.values() if coord.alive(w) for m in w.models})
         return nodes.schema({"models": served or [nodes.DEFAULT_MODEL]})
 
     @app.post(f"{API_PREFIX}/runs", response_model=RunView, status_code=201, tags=["éditeur"],

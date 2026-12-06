@@ -265,6 +265,32 @@ def test_resultat_d_un_autre_worker_refuse():
     run(scenario())
 
 
+def test_job_confie_a_un_worker_qui_possede_le_modele():
+    async def scenario():
+        c, _ = make()
+        c.register(Reg(name="pc", roles=ALL, model=MODEL, models=[MODEL]))
+        c.register(Reg(name="ali", roles=ALL, model=MODEL, models=[MODEL, "klein-9b"]))
+        c.submit(GenerateRequest(prompt="p", model="klein-9b"))
+        assert await lease_now(c, "pc") is None  # pc n'a pas le fichier
+        assert (await lease_now(c, "ali")) is not None  # ali le chargera
+    run(scenario())
+
+
+def test_changement_de_modele_evite_quand_c_est_possible():
+    async def scenario():
+        c, _ = make()
+        est = {StepKind(k): v for k, v in {"encode": 1, "denoise": 3, "decode": 1}.items()}
+        c.register(Reg(name="a", roles=ALL, model="m1", models=["m1", "m2"], switch_s=60,
+                       estimates=est))
+        c.register(Reg(name="b", roles=ALL, model="m2", models=["m1", "m2"], switch_s=60,
+                       estimates={k: v * 2 for k, v in est.items()}))
+        c.submit(GenerateRequest(prompt="p", model="m2"))
+        # a est deux fois plus rapide, mais devrait charger m2 (60 s) : b, qui l'a déjà.
+        assert await lease_now(c, "a") is None
+        assert (await lease_now(c, "b")) is not None
+    run(scenario())
+
+
 def test_modele_different_ignore():
     async def scenario():
         c, _ = make()

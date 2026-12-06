@@ -31,6 +31,8 @@ class WorkerEntry:
 class Config:
     coordinator: CoordinatorConfig = field(default_factory=CoordinatorConfig)
     models_path: Path = Path("./models")
+    # Dossiers supplémentaires, par ex. le dossier `models` d'une installation ComfyUI.
+    models_extra_paths: list[Path] = field(default_factory=list)
     outputs_path: Path = Path("./outputs")
     cache_path: Path = Path("./cache")
     workflows_path: Path = Path("./workflows")
@@ -70,7 +72,7 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
     # Les défauts sont injectés avant les surcharges pour que FRESQUE_* s'applique
     # même aux clés absentes du fichier.
     raw["coordinator"] = {**asdict(CoordinatorConfig()), **(raw.get("coordinator") or {})}
-    raw["models"] = {"path": "./models", **(raw.get("models") or {})}
+    raw["models"] = {"path": "./models", "extra_paths": [], **(raw.get("models") or {})}
     raw["outputs"] = {"path": "./outputs", **(raw.get("outputs") or {})}
     raw["cache"] = {"path": "./cache", **(raw.get("cache") or {})}
     raw["workflows"] = {"path": "./workflows", **(raw.get("workflows") or {})}
@@ -79,6 +81,7 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
     return Config(
         coordinator=CoordinatorConfig(**raw["coordinator"]),
         models_path=Path(raw["models"].get("path", "./models")),
+        models_extra_paths=[Path(p) for p in raw["models"].get("extra_paths") or []],
         outputs_path=Path(raw["outputs"]["path"]),
         cache_path=Path(raw["cache"]["path"]),
         workflows_path=Path(raw["workflows"]["path"]),

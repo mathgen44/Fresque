@@ -23,6 +23,27 @@ from fresque import hardware_profile, scheduler
 from fresque.config import load_config
 
 
+def _cmd_models(args: argparse.Namespace) -> int:
+    from fresque import catalog
+
+    cfg = load_config(args.config)
+    roots = model_roots(cfg)
+    found = catalog.scan(roots)
+    print("Dossiers : " + ", ".join(str(Path(r).resolve()) for r in roots))
+    print("  (déposer les fichiers dans diffusion_models/, text_encoders/ et vae/)\n")
+    if found.entries:
+        print("Modèles disponibles :")
+        for entry in found.entries.values():
+            print(f"  • {entry.describe()}")
+    else:
+        print("Aucun modèle disponible.")
+    if found.ignored:
+        print("\nFichiers ignorés :")
+        for path, reason in found.ignored:
+            print(f"  • {path.name} : {reason}")
+    return 0
+
+
 def _cmd_hw(args: argparse.Namespace) -> int:
     profile = hardware_profile.detect(include_torch=not args.no_torch)
     print(json.dumps(profile.to_dict(), indent=2, ensure_ascii=False))
@@ -48,19 +69,25 @@ def _parse_quant(value: str, components: tuple[str, ...]) -> dict[str, str]:
     return pairs
 
 
-def build_engine(args: argparse.Namespace, components: tuple[str, ...]):
+def model_roots(cfg) -> list[Path]:
+    """Dossiers de modèles : `models.path` puis `models.extra_paths`."""
+    return [cfg.models_path, *cfg.models_extra_paths]
+
+
+def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: str | None = None):
     """Profil matériel → plan → moteur chargé, pour les composants demandés."""
     from fresque.pipelines import flux2_klein
+    from fresque.pipelines.sources import resolve
 
     cfg = load_config(args.config)
     profile = hardware_profile.detect()
     for w in profile.warnings:
         print(f"[!] {w}", file=sys.stderr)
 
-    print(f"Modèle : {args.model} (dossier {cfg.models_path})")
-    model_dir = flux2_klein.ensure_downloaded(args.model, cfg.models_path)
-    sizes = {c: s for c, s in flux2_klein.component_sizes_mib(model_dir).items()
-             if c in components}
+    model = model or args.model
+    source = resolve(model, model_roots(cfg), cfg.models_path)
+    print(f"Modèle : {model}")
+    sizes = {c: s for c, s in source.sizes_mib().items() if c in components}
     quantizable = tuple(c for c in flux2_klein.QUANTIZABLE if c in components)
 
     gpu = profile.gpus[0] if profile.gpus and profile.gpus[0].torch_native else None
@@ -73,13 +100,14 @@ def build_engine(args: argparse.Namespace, components: tuple[str, ...]):
         quantizable=quantizable,
         size_factors=flux2_klein.SIZE_FACTORS,
         forced=_parse_quant(args.quant, quantizable),
+        ram_free_mib=profile.ram_available_mib,
     )
     if args.memory != "auto":
         plan.strategy = args.memory
     print(f"Plan : {plan.describe()}")
 
     engine = flux2_klein.Flux2Klein(
-        model_dir, plan.strategy,
+        source, plan.strategy,
         formats=plan.formats,
         budget_mib=plan.budget_mib,
         cache_dir=None if args.no_cache else cfg.cache_path / "embeddings",
@@ -165,8 +193,6 @@ def _coordinator_url(args: argparse.Namespace) -> str:
 
 def _make_worker(args: argparse.Namespace, coordinator_url: str):
     """Charge le moteur selon les rôles et prépare le worker (sans le lancer)."""
-    import hashlib
-
     from fresque.protocol import StepKind, WorkerRegistration
     from fresque.worker import ROLE_COMPONENTS, GpuMonitor, Worker
 
@@ -187,11 +213,19 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         },
         shared=args.shared,
     )
-    # Les durées dépendent du plan (formats, placement) : un fichier par plan.
-    plan_tag = hashlib.sha256(plan.describe().split(" | ")[0].encode()).hexdigest()[:10]
-    estimates_file = cfg.cache_path / "workers" / f"{reg.name}-{plan_tag}.json"
-    worker = Worker(coordinator_url, reg, engine, monitor=GpuMonitor(),
-                    estimates_file=estimates_file)
+    from fresque import catalog
+
+    def available_models() -> list[str]:
+        return [*catalog.scan(model_roots(cfg)).names(), args.model]
+
+    worker = Worker(
+        coordinator_url, reg, engine, monitor=GpuMonitor(),
+        # Durées mesurées par modèle, conservées d'un démarrage à l'autre.
+        estimates_file=cfg.cache_path / "workers" / f"{reg.name}.json",
+        # Un autre modèle demandé : chargé à la demande, avec son propre plan.
+        engine_factory=lambda model: build_engine(args, components, model=model)[3],
+        models_provider=available_models,
+    )
     print(f"Worker {reg.name} → {worker.base} (rôles : {args.roles}"
           f"{', poste partagé' if args.shared else ''})")
     return worker
@@ -324,6 +358,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fresque", description="Moteur de génération Fresque")
     parser.add_argument("--config", help="fichier de configuration (défaut : config.local.yaml)")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    md = sub.add_parser("models", help="liste les modèles trouvés dans les dossiers")
+    md.set_defaults(func=_cmd_models)
 
     hw = sub.add_parser("hw", help="affiche le profil matériel")
     hw.add_argument("--no-torch", action="store_true", help="ne pas importer PyTorch")

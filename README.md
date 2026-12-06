@@ -13,6 +13,36 @@ et le calcul sur cette machine, en poste partagé (pause automatique pendant les
 jeux). Tout est dans la même application ; d'autres machines peuvent la rejoindre
 (voir *Génération distribuée*).
 
+## Ajouter un modèle
+
+Comme dans ComfyUI : **déposer le fichier dans le bon dossier**, il apparaît dans le
+nœud « Modèle » (les workers relisent les dossiers toutes les 30 s).
+
+```
+models/
+  diffusion_models/   modèle de débruitage, ex. flux-2-klein-9b-fp8.safetensors
+  text_encoders/      encodeur de texte, ex. qwen_3_8b_fp8mixed.safetensors
+  vae/                VAE (facultatif : celui de FLUX.2 est utilisé par défaut)
+```
+
+Fresque reconnaît chaque fichier à son contenu (architecture, dimensions, format
+d'origine BFL ou diffusers, FP8 et NVFP4 de ComfyUI) et associe automatiquement au
+modèle un encodeur compatible. Pour réutiliser les modèles d'une installation ComfyUI
+existante sans les copier, l'indiquer dans `config.local.yaml` :
+
+```yaml
+models:
+  extra_paths:
+    - /data/comfyui/ComfyUI/models
+```
+
+`fresque models` liste les modèles disponibles et, pour chaque fichier ignoré, la
+raison. Les fichiers quantifiés de ComfyUI sont décompressés au premier chargement
+puis requantifiés selon la carte graphique ; le résultat est mis en cache.
+
+Pris en charge : FLUX.2 Klein (4B, 9B) avec un encodeur Qwen3. À venir : FLUX.2 dev
+(encodeur Mistral) et les VAE au format d'origine.
+
 ## Éditeur graphique
 
 Les workflows s'assemblent en nœuds : **Modèle → Encodage du prompt → Débruitage →

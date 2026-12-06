@@ -117,6 +117,34 @@ def test_pause_pendant_une_tache_libere_la_vram_apres():
         assert w.engine.released == 1
 
 
+def test_worker_charge_un_autre_modele_a_la_demande(tmp_path):
+    loaded = []
+
+    def factory(model):
+        loaded.append(model)
+        return FakeEngine()
+
+    with TestClient(create_app(Coordinator())) as client:
+        reg = WorkerRegistration(name="ali", roles=ALL, model=MODEL)
+        w = Worker("", reg, FakeEngine(), lease_wait_s=0.2, client=client,
+                   engine_factory=factory, models_provider=lambda: [MODEL, "klein-9b"],
+                   estimates_file=tmp_path / "ali.json")
+        w.base = ""
+        w.register()
+        assert set(client.get("/v1/workers").json()[0]["models"]) == {MODEL, "klein-9b"}
+        assert "klein-9b" in client.get("/v1/nodes").json()["nodes"][0]["widgets"][0]["options"]
+        job = client.post("/v1/jobs", json={"prompt": "x", "model": "klein-9b"}).json()
+        for _ in range(3):
+            assert w.run_once()
+        assert loaded == ["klein-9b"] and w.reg.model == "klein-9b"
+        assert client.get(f"/v1/jobs/{job['id']}").json()["state"] == "done"
+        # Durées propres à chaque modèle.
+        w._learn(StepKind.DENOISE, 9.0)
+        saved = __import__("json").loads((tmp_path / "ali.json").read_text())
+        assert saved["klein-9b"]["denoise"] == w.estimates[StepKind.DENOISE] > 2
+        assert MODEL not in saved  # aucune mesure n'a été faite avec l'autre modèle
+
+
 def test_estimations_conservees_d_un_demarrage_a_l_autre(tmp_path):
     path = tmp_path / "w.json"
     with TestClient(create_app(Coordinator())) as client:

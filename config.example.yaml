@@ -8,8 +8,13 @@ coordinator:
   port: 8420
 
 models:
-  # Dossier local ou point de montage du partage (NFS/SMB) contenant les modèles.
+  # Dossier des modèles, organisé comme ComfyUI : déposer les fichiers .safetensors
+  # dans diffusion_models/, text_encoders/ et vae/ (voir `fresque models`).
   path: ./models
+  # Dossiers supplémentaires, par exemple celui d'une installation ComfyUI existante :
+  # extra_paths:
+  #   - /data/comfyui/ComfyUI/models
+  extra_paths: []
 
 outputs:
   path: ./outputs

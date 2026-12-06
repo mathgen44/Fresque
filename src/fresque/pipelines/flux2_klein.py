@@ -9,6 +9,7 @@ La variante 4B est distillée : 4 étapes, guidance 1.0.
 
 from __future__ import annotations
 
+import gc
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,7 +67,8 @@ def ensure_downloaded(model_id: str, models_dir: Path) -> Path:
 TEXT_ENCODER_KEEP_LAYERS = max(TEXT_ENCODER_LAYERS) + 1
 
 
-def _kept(component: str, tensor_name: str) -> bool:
+def kept_tensor(component: str, tensor_name: str) -> bool:
+    """Le tenseur est-il chargé ? (couches de l'encodeur au-delà de la 28e : non)"""
     if component != "text_encoder":
         return True
     if tensor_name.startswith("model.layers."):
@@ -75,23 +77,10 @@ def _kept(component: str, tensor_name: str) -> bool:
 
 
 def component_sizes_mib(model_dir: Path) -> dict[str, int]:
-    """Taille BF16 des poids réellement chargés, lue dans les en-têtes safetensors."""
-    import json
-    import struct
+    """Taille BF16 des poids réellement chargés d'un dépôt diffusers."""
+    from fresque.pipelines.sources import DiffusersSource
 
-    sizes = {}
-    for name in COMPONENTS:
-        total = 0
-        for f in (model_dir / name).glob("*.safetensors"):
-            with open(f, "rb") as fh:
-                (length,) = struct.unpack("<Q", fh.read(8))
-                header = json.loads(fh.read(length))
-            for tensor, info in header.items():
-                if tensor != "__metadata__" and _kept(name, tensor):
-                    start, end = info["data_offsets"]
-                    total += end - start
-        sizes[name] = total // metrics.MIB
-    return sizes
+    return DiffusersSource(model_dir).sizes_mib()
 
 
 def truncate_text_encoder(text_encoder) -> None:
@@ -123,24 +112,6 @@ class GenerationResult:
     ram_peak_mib: int = 0
 
 
-def _empty_component(name: str, model_dir: Path):
-    """Composant construit sans poids (paramètres sur `meta`), mais avec ses buffers
-    non persistants calculés (ex. fréquences rotatives de l'encodeur)."""
-    from accelerate import init_empty_weights
-
-    with init_empty_weights(include_buffers=False):
-        if name == "transformer":
-            from diffusers import Flux2Transformer2DModel
-
-            cfg = Flux2Transformer2DModel.load_config(model_dir / "transformer")
-            return Flux2Transformer2DModel.from_config(cfg)
-        if name == "text_encoder":
-            from transformers import AutoConfig, Qwen3ForCausalLM
-
-            model = Qwen3ForCausalLM(AutoConfig.from_pretrained(model_dir / "text_encoder"))
-            truncate_text_encoder(model)
-            return model
-    raise ValueError(f"composant non pris en charge par le cache : {name}")
 
 
 def _pipeline_class():
@@ -162,7 +133,7 @@ def _pipeline_class():
 class Flux2Klein:
     def __init__(
         self,
-        model_dir: Path,
+        source,
         strategy: str,
         *,
         formats: dict[str, str] | None = None,
@@ -172,14 +143,22 @@ class Flux2Klein:
         vae_tile: int = 1024,
         components: tuple[str, ...] = COMPONENTS,
     ):
-        """`components` : composants à charger (un worker dédié à l'encodage n'a pas
+        """`source` : DiffusersSource ou FilesSource (voir `sources.py`), ou un dossier
+        de dépôt diffusers.
+
+        `components` : composants à charger (un worker dédié à l'encodage n'a pas
         besoin du transformer). Le VAE est toujours chargé — le débruitage utilise ses
         statistiques de normalisation — mais ne va sur le GPU que s'il décode."""
         import torch
 
         from fresque import quant_cache
+        from fresque.pipelines.sources import DiffusersSource
         from fresque.quantize import quantize_module
 
+        if isinstance(source, (str, Path)):
+            source = DiffusersSource(Path(source))
+        self.source = source
+        self.model_name = source.name
         self.strategy = strategy
         self.components = tuple(components)
         loaded_quantizable = [c for c in QUANTIZABLE if c in self.components]
@@ -189,9 +168,10 @@ class Flux2Klein:
         self.cache = EmbeddingCache(cache_dir)
         # La révision (dossier snapshot) et le format de l'encodeur font partie de la
         # clé : un modèle mis à jour ou quantifié autrement n'a pas les mêmes embeddings.
+        te_model, te_revision = source.ids("text_encoder")
         self._model_tag = {
-            "model": model_dir.parent.parent.name,
-            "revision": model_dir.name,
+            "model": te_model,
+            "revision": te_revision,
             "text_encoder_format": self.formats.get("text_encoder", "none"),
         }
 
@@ -206,21 +186,48 @@ class Flux2Klein:
         # Composants quantifiés déjà en cache : reconstruits vides puis remplis, ce qui
         # évite de lire leurs poids BF16 et de les quantifier à nouveau.
         cache_files = {
-            name: quant_cache.cache_path(
-                quant_cache_dir, self._model_tag["model"], self._model_tag["revision"], name, fmt
-            )
+            name: quant_cache.cache_path(quant_cache_dir, *source.ids(name), name, fmt)
             for name, fmt in quantized.items()
         } if quant_cache_dir else {}
         self.from_cache = [n for n, p in cache_files.items() if p.is_file()]
-        preloaded = {}
-        for name in self.from_cache:
-            module = _empty_component(name, model_dir)
-            quant_cache.load_into(module, cache_files[name], quantized[name])
-            preloaded[name] = module
-
-        skipped = {c: None for c in QUANTIZABLE if c not in self.components}
-        pipe = _pipeline_class().from_pretrained(
-            model_dir, dtype=torch.bfloat16, **preloaded, **skipped
+        sizes = source.sizes_mib()
+        self.quantize_s = 0.0
+        loaded = {}
+        # Un composant à la fois, quantifié et envoyé sur le GPU avant de charger le
+        # suivant : le transformer d'abord (le plus gros à convertir), l'encodeur en
+        # dernier. Sinon la RAM cumule l'encodeur et le transformer en cours de
+        # conversion (pic mesuré : 52 Go pour Klein 9B).
+        order = ("transformer", "vae", "text_encoder")
+        for name in sorted({*self.components, "vae"}, key=order.index):
+            tq = time.perf_counter()
+            if name in self.from_cache:
+                module = source.empty(name)
+                quant_cache.load_into(module, cache_files[name], quantized[name])
+            else:
+                module = source.load(name)
+            if name in quantized:
+                torch.cuda.empty_cache()
+                before = torch.cuda.memory_allocated()
+                if name in self.from_cache:
+                    module.to("cuda")
+                else:
+                    quantize_module(module, quantized[name], "cuda")
+                    if name in cache_files:
+                        quant_cache.save(module, cache_files[name])
+                    self.quantize_s += time.perf_counter() - tq
+                sizes[name] = (torch.cuda.memory_allocated() - before) // metrics.MIB
+                if strategy == "offload":
+                    module.to("cpu")
+                    torch.cuda.empty_cache()
+            elif name == "text_encoder" and self.text_encoder_on_cpu:
+                module.to(torch.float32)  # paramètre par paramètre : pas de double copie
+            loaded[name] = module
+            gc.collect()  # libère tout de suite les poids temporaires de la conversion
+        scheduler, tokenizer = source.parts()
+        pipe = _pipeline_class()(
+            scheduler=scheduler, vae=loaded["vae"], tokenizer=tokenizer,
+            text_encoder=loaded.get("text_encoder"), transformer=loaded.get("transformer"),
+            is_distilled=source.distilled,
         )
         pipe.set_progress_bar_config(disable=True)
         # Décodage par tuiles : ne se déclenche qu'au-delà de `vae_tile` pixels et
@@ -230,34 +237,12 @@ class Flux2Klein:
         pipe.vae.tile_latent_min_size = vae_tile // pipe.vae_scale_factor
         self.vae_tile = vae_tile
         self.pipe = pipe
-        # Ceux du cache sont construits déjà tronqués.
-        if "text_encoder" in self.components and "text_encoder" not in preloaded:
-            truncate_text_encoder(pipe.text_encoder)
-        if self.text_encoder_on_cpu:
-            pipe.text_encoder.to(torch.float32)
         gpu_components = [
             n for n in self.components
             if not (n == "text_encoder" and self.text_encoder_on_cpu)
         ]
         modules = {n: getattr(pipe, n) for n in gpu_components}
-        sizes = {n: s for n, s in component_sizes_mib(model_dir).items() if n in gpu_components}
-
-        self.quantize_s = 0.0
-        for name, fmt in quantized.items():
-            tq = time.perf_counter()
-            torch.cuda.empty_cache()
-            before = torch.cuda.memory_allocated()
-            if name in preloaded:
-                modules[name].to("cuda")
-            else:
-                quantize_module(modules[name], fmt, "cuda")
-                if name in cache_files:
-                    quant_cache.save(modules[name], cache_files[name])
-                self.quantize_s += time.perf_counter() - tq
-            sizes[name] = (torch.cuda.memory_allocated() - before) // metrics.MIB
-            if strategy == "offload":
-                modules[name].to("cpu")
-                torch.cuda.empty_cache()
+        sizes = {n: s for n, s in sizes.items() if n in gpu_components}
         self.sizes_mib = sizes
 
         self.residency: Residency | None = None

@@ -141,26 +141,42 @@ class Worker:
         monitor: GpuMonitor | None = None,
         client=None,
         estimates_file=None,
+        engine_factory=None,
+        models_provider=None,
     ):
         """`estimates_file` : durées mesurées, conservées d'un démarrage à l'autre pour
-        que le coordinateur répartisse correctement dès la première tâche."""
+        que le coordinateur répartisse correctement dès la première tâche.
+
+        `engine_factory(modèle)` : charge un autre modèle à la demande (sinon le worker ne
+        sert que le modèle de `engine`). `models_provider()` : modèles présents sur la
+        machine, relu régulièrement (un fichier déposé apparaît sans redémarrage)."""
         import httpx
 
         self.base = coordinator_url.rstrip("/")
         self.reg = registration
         self.engine = engine
+        self.engine_factory = engine_factory
+        self.models_provider = models_provider
+        self._models_checked = 0.0
         self.heartbeat_s = heartbeat_s
         self.lease_wait_s = lease_wait_s
         self.monitor = monitor if registration.shared else None
         self.http = client or httpx.Client(timeout=httpx.Timeout(30.0, read=lease_wait_s + 30))
         self.estimates_file = estimates_file
-        self.estimates: dict[StepKind, float] = dict(registration.estimates)
+        # Durées mesurées, par modèle (un 9B est bien plus lent qu'un 4B).
+        self._by_model: dict[str, dict[StepKind, float]] = {}
         if estimates_file is not None and estimates_file.is_file():
             try:
                 saved = json.loads(estimates_file.read_text(encoding="utf-8"))
-                self.estimates.update({StepKind(k): float(v) for k, v in saved.items()})
+                if saved and not isinstance(next(iter(saved.values())), dict):
+                    saved = {registration.model: saved}  # ancien format : un seul modèle
+                self._by_model = {m: {StepKind(k): float(v) for k, v in est.items()}
+                                  for m, est in saved.items()}
             except (ValueError, OSError) as exc:
                 log.warning("estimations illisibles (%s) : ignorées", exc)
+        self.estimates: dict[StepKind, float] = (
+            dict(registration.estimates) | self._by_model.get(registration.model, {})
+        )
         self.local_blobs: OrderedDict[str, bytes] = OrderedDict()  # derniers résultats
         self.executing = False
         self.paused = False
@@ -174,7 +190,23 @@ class Worker:
     def _url(self, path: str) -> str:
         return f"{self.base}{API_PREFIX}{path}"
 
+    def _refresh_models(self, force: bool = False) -> bool:
+        """Relit la liste des modèles présents ; renvoie True si elle a changé."""
+        now = time.monotonic()
+        if self.models_provider is None or (not force and now - self._models_checked < 30):
+            return False
+        self._models_checked = now
+        try:
+            models = sorted(set(self.models_provider()))
+        except Exception as exc:
+            log.warning("modèles illisibles : %s", exc)
+            return False
+        changed = models != sorted(self.reg.models)
+        self.reg.models = models
+        return changed
+
     def register(self) -> None:
+        self._refresh_models(force=True)
         self.reg.estimates = self.estimates
         r = self.http.post(self._url("/workers"), json=self.reg.model_dump(mode="json"))
         r.raise_for_status()
@@ -206,10 +238,14 @@ class Worker:
                     log.info("GPU de nouveau libre : reprise")
                     self._release_pending = False
             self._release_if_pending()
+        models_changed = self._refresh_models()
         hb = Heartbeat(
             paused=self.paused,
             pause_reason="GPU occupé par une autre application" if self.paused else None,
             estimates=self.estimates,
+            model=self.reg.model,
+            models=self.reg.models if models_changed else None,
+            switch_s=self.reg.switch_s,
         )
         r = self.http.post(self._url(f"/workers/{self.reg.name}/heartbeat"),
                            json=hb.model_dump(mode="json"))
@@ -245,10 +281,38 @@ class Worker:
 
     # Exécution
 
+    def _switch_model(self, model: str) -> None:
+        """Décharge le modèle courant et charge `model`."""
+        import gc
+
+        if self.engine_factory is None:
+            raise RuntimeError(f"ce worker ne sert que {self.reg.model}")
+        log.info("changement de modèle : %s → %s", self.reg.model, model)
+        t0 = time.perf_counter()
+        self.engine = None
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
+        self.engine = self.engine_factory(model)
+        if self.estimates:
+            self._by_model[self.reg.model] = self.estimates
+        self.estimates = dict(self._by_model.get(model, {}))
+        self.reg.model = model
+        elapsed = time.perf_counter() - t0
+        self.reg.switch_s = round(0.5 * self.reg.switch_s + 0.5 * elapsed, 1)
+        log.info("%s chargé en %.1f s", model, elapsed)
+
     def execute(self, task: TaskAssignment) -> bytes:
         from fresque.pipelines.flux2_klein import StageTimings
 
         req = task.request
+        if req.model != self.reg.model:
+            self._switch_model(req.model)
         timings = StageTimings()
         if task.kind == StepKind.ENCODE:
             return tensor_to_bytes(self.engine.encode(req.prompt, timings))
@@ -291,12 +355,13 @@ class Worker:
     def _learn(self, kind: StepKind, seconds: float) -> None:
         old = self.estimates.get(kind)
         self.estimates[kind] = round(seconds if old is None else 0.7 * old + 0.3 * seconds, 3)
+        self._by_model[self.reg.model] = self.estimates
         if self.estimates_file is not None:
             try:
                 self.estimates_file.parent.mkdir(parents=True, exist_ok=True)
-                self.estimates_file.write_text(
-                    json.dumps({k.value: v for k, v in self.estimates.items()}), encoding="utf-8"
-                )
+                self.estimates_file.write_text(json.dumps(
+                    {m: {k.value: v for k, v in est.items()} for m, est in self._by_model.items()}
+                ), encoding="utf-8")
             except OSError as exc:
                 log.warning("estimations non enregistrées : %s", exc)
 
