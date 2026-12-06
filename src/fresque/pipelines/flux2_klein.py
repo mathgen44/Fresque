@@ -175,9 +175,14 @@ class Flux2Klein:
             "text_encoder_format": self.formats.get("text_encoder", "none"),
         }
 
-        # « cpu » n'est pas une quantification : l'encodeur tourne en FP32 sur le CPU
-        # (le BF16 y est émulé, ~5× plus lent, sur les processeurs sans AVX-512).
+        # « cpu » n'est pas une quantification : l'encodeur tourne sur le CPU, en BF16 si
+        # le processeur le calcule nativement, sinon en FP32 (voir cpu_compute_dtype).
         self.text_encoder_on_cpu = self.formats.get("text_encoder") == "cpu"
+        if self.text_encoder_on_cpu:
+            from fresque.hardware_profile import cpu_compute_dtype
+
+            self.cpu_dtype = cpu_compute_dtype()
+            self._model_tag["text_encoder_format"] = f"cpu-{str(self.cpu_dtype)[6:]}"
         quantized = {c: f for c, f in self.formats.items() if f not in ("bf16", "cpu")}
         if quantized and strategy not in ("gpu", "offload"):
             raise ValueError(f"quantification impossible avec la stratégie {strategy}")
@@ -220,7 +225,7 @@ class Flux2Klein:
                     module.to("cpu")
                     torch.cuda.empty_cache()
             elif name == "text_encoder" and self.text_encoder_on_cpu:
-                module.to(torch.float32)  # paramètre par paramètre : pas de double copie
+                module.to(self.cpu_dtype)  # paramètre par paramètre : pas de double copie
             loaded[name] = module
             gc.collect()  # libère tout de suite les poids temporaires de la conversion
         scheduler, tokenizer = source.parts()

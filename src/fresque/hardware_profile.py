@@ -117,6 +117,35 @@ class HardwareProfile:
         return asdict(self)
 
 
+_CPU_DTYPE = None
+
+
+def cpu_compute_dtype():
+    """Format le plus rapide pour calculer sur ce processeur : BF16 s'il dispose
+    d'instructions BF16 natives (AVX-512 BF16, AMX : Zen 4/5, Xeon récents ; mesuré
+    3,6× plus rapide que le FP32 sur un Ryzen 9800X3D), sinon FP32 (BF16 émulé,
+    ~5× plus lent sur un Ryzen 5800X). Déterminé par une mesure de ~0,1 s."""
+    global _CPU_DTYPE
+    if _CPU_DTYPE is not None:
+        return _CPU_DTYPE
+    import time
+
+    import torch
+
+    def bench(dtype) -> float:
+        a = torch.randn(256, 2048, dtype=dtype)
+        b = torch.randn(2048, 2048, dtype=dtype)
+        a @ b  # échauffement
+        t0 = time.perf_counter()
+        for _ in range(3):
+            a @ b
+        return time.perf_counter() - t0
+
+    _CPU_DTYPE = torch.bfloat16 if bench(torch.bfloat16) * 1.5 < bench(torch.float32) \
+        else torch.float32
+    return _CPU_DTYPE
+
+
 # --- Détection GPU -------------------------------------------------------------
 
 

@@ -33,7 +33,7 @@ FORMATS: dict[str, FormatSpec] = {
     "int8wo": FormatSpec("int8wo", (7, 5), 1.0, "torchao"),  # INT8, poids seuls
     "fp8dyn": FormatSpec("fp8dyn", (8, 9), 1.0, "torchao"),  # FP8 natif (poids + activations)
     "nf4": FormatSpec("nf4", (7, 5), 3.0, "bitsandbytes"),
-    # Pas une quantification : l'encodeur de texte tourne en FP32 sur le CPU.
+    # Pas une quantification : l'encodeur de texte tourne sur le CPU (BF16 ou FP32).
     "cpu": FormatSpec("cpu", (0, 0), 0.0, None),
 }
 CPU_ONLY_COMPONENTS = ("text_encoder",)  # composants qui peuvent tourner sur le CPU
@@ -41,6 +41,8 @@ CPU_ONLY_COMPONENTS = ("text_encoder",)  # composants qui peuvent tourner sur le
 # 5800X (AVX2), contre ~3 s de va-et-vient en VRAM en offload. Il n'est donc retenu
 # que si les alternatives sont nettement pires (ou s'il est imposé).
 CPU_TEXT_ENCODER_COST = 2.0
+# Processeur à BF16 natif (Zen 4/5…) : ~3,6× plus rapide, encodage de quelques secondes.
+CPU_TEXT_ENCODER_COST_BF16 = 1.0
 
 # Sensibilité de l'image à la quantification de chaque composant.
 COMPONENT_WEIGHT = {"transformer": 1.0, "text_encoder": 0.5}
@@ -117,24 +119,27 @@ class Plan:
     budget_mib: int | None
     cost: float
     vae_tile: int = 1024
+    cpu_dtype: str = "fp32"
     alternatives: list[tuple[float, str, dict[str, str]]] = field(default_factory=list)
 
     def describe(self) -> str:
         parts = ", ".join(
-            f"{c}=cpu (FP32, RAM)" if f == "cpu" else f"{c}={f} (~{self.est_mib[c]} Mio)"
+            f"{c}=cpu ({self.cpu_dtype.upper()}, RAM)" if f == "cpu"
+            else f"{c}={f} (~{self.est_mib[c]} Mio)"
             for c, f in self.formats.items()
         )
         budget = f"{self.budget_mib} Mio" if self.budget_mib is not None else "aucun GPU"
         return f"{parts}, tuiles VAE {self.vae_tile} | budget VRAM {budget} → {self.strategy}"
 
 
-def _cost(formats: dict[str, str], strategy: str, vae_tile: int = 1024) -> float:
+def _cost(formats: dict[str, str], strategy: str, vae_tile: int = 1024,
+          cpu_dtype: str = "fp32") -> float:
     cost = PLACEMENT_COST[strategy] + VAE_TILE_COST[vae_tile]
     for comp, fmt in formats.items():
         cost += COMPONENT_WEIGHT.get(comp, 1.0) * FORMATS[fmt].quality_cost
         cost -= SPEED_BONUS.get((comp, fmt), 0.0)
         if fmt == "cpu":
-            cost += CPU_TEXT_ENCODER_COST
+            cost += CPU_TEXT_ENCODER_COST_BF16 if cpu_dtype == "bf16" else CPU_TEXT_ENCODER_COST
     return cost
 
 
@@ -150,13 +155,15 @@ def plan_pipeline(
     allowed: list[str] | None = None,
     forced: dict[str, str] | None = None,
     ram_free_mib: int | None = None,
+    cpu_dtype: str = "fp32",
 ) -> Plan:
     """Choisit formats et stratégie mémoire.
 
     `allowed` : formats autorisés (défaut : `available_formats(cc)`).
     `forced`  : formats imposés pour certains composants.
-    `ram_free_mib` : RAM disponible ; l'encodeur sur CPU (FP32, deux fois sa taille
-    BF16) n'est proposé que s'il y tient largement.
+    `ram_free_mib` : RAM disponible ; l'encodeur sur CPU n'est proposé que s'il y tient
+    largement. `cpu_dtype` : « bf16 » si le processeur le calcule nativement (taille et
+    coût réduits), sinon « fp32 » (deux fois la taille BF16).
     """
     size_factors = size_factors or {}
     forced = forced or {}
@@ -173,7 +180,8 @@ def plan_pipeline(
     def options(comp: str) -> list[str]:
         if comp in forced:
             return [forced[comp]]
-        fits_ram = ram_free_mib is None or 2 * bf16_mib[comp] <= 0.7 * ram_free_mib
+        factor = 1 if cpu_dtype == "bf16" else 2
+        fits_ram = ram_free_mib is None or factor * bf16_mib[comp] <= 0.7 * ram_free_mib
         return allowed + (["cpu"] if comp in CPU_ONLY_COMPONENTS and fits_ram else [])
 
     choices = [options(c) for c in quantizable]
@@ -187,7 +195,7 @@ def plan_pipeline(
             # Le chargement par blocs n'est supporté qu'en BF16 (hooks diffusers).
             if strategy == "sequential" and any(f != "bf16" for f in formats.values()):
                 continue
-            cost = _cost(formats, strategy, vae_tile)
+            cost = _cost(formats, strategy, vae_tile, cpu_dtype)
             candidates.append((cost, sum(sizes.values()), -vae_tile, strategy, formats, sizes,
                                budget, vae_tile))
 
@@ -202,4 +210,4 @@ def plan_pipeline(
     candidates.sort(key=lambda c: c[:3])
     cost, _, _, strategy, formats, sizes, budget, vae_tile = candidates[0]
     alts = [(round(c[0], 2), c[3], c[4]) for c in candidates[1:4]]
-    return Plan(strategy, formats, sizes, budget, round(cost, 2), vae_tile, alts)
+    return Plan(strategy, formats, sizes, budget, round(cost, 2), vae_tile, cpu_dtype, alts)

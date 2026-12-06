@@ -101,6 +101,8 @@ def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: s
         size_factors=flux2_klein.SIZE_FACTORS,
         forced=_parse_quant(args.quant, quantizable),
         ram_free_mib=profile.ram_available_mib,
+        cpu_dtype="bf16" if str(hardware_profile.cpu_compute_dtype()) == "torch.bfloat16"
+        else "fp32",
     )
     if args.memory != "auto":
         plan.strategy = args.memory
@@ -350,7 +352,7 @@ def _add_engine_args(p: argparse.ArgumentParser) -> None:
         help="quantification : auto (défaut), un format pour tout ("
         + "|".join(scheduler.FORMATS)
         + ") ou par composant, ex. transformer=fp8dyn,text_encoder=bf16 ;"
-        " text_encoder=cpu place l'encodeur sur le CPU (FP32)",
+        " text_encoder=cpu place l'encodeur sur le CPU (BF16 ou FP32 selon le processeur)",
     )
 
 
