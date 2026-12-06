@@ -196,7 +196,7 @@ Add a **Lot d'images** (image batch) node and connect it where you would connect
 
 1. Put the file in `models/loras/`.
 2. Add a **LoRA** node between **Modèle** and the encoding node.
-3. Pick the file (the first LoRA found is selected) and set the strength. The list fills in once the machine has loaded its model, a few seconds after startup, with no need to reload the page.
+3. Pick the file (the first LoRA found is selected) and set the strength. The list fills in once the machine has loaded its model, a few seconds after startup, with no need to reload the page. After adding or removing a file while Fresque is running, click **⟳ Modèles et LoRA** at the top of the Machines panel.
 
 A strength of 0 turns the LoRA off without removing the node.
 
@@ -228,6 +228,8 @@ With two PCs (5070 Ti + 3070), the same batch goes from 3.3 to 2.4 s per image.
 The right-hand panel lists the machines, each with live gauges for CPU, RAM, GPU (with temperature) and VRAM, and a graph of the last two minutes (green CPU, blue GPU, purple VRAM). The values are for the whole machine, not only Fresque.
 
 The switch next to a machine's name turns it on or off. A machine that is switched off finishes its current task, then gets no new work; the setting is kept when the app restarts. If every machine is off, runs wait until one is turned back on.
+
+The **⟳ Modèles et LoRA** button asks every machine to read its model and LoRA folders again, then updates the lists in the nodes. It takes a few seconds. Without it, the folders are read again every 30 seconds.
 
 ## Several machines
 

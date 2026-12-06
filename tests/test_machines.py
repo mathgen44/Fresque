@@ -78,3 +78,34 @@ def test_route_activation(tmp_path):
         assert client.get("/v1/workers").json()[0]["enabled"] is False
         assert client.put("/v1/workers/inconnu/enabled", json={"enabled": False}).status_code \
             == 404
+
+
+def test_relecture_des_lora_demandee_depuis_l_editeur(tmp_path):
+    found = {"a.safetensors": tmp_path / "a.safetensors"}
+    coord = Coordinator()
+    with TestClient(create_app(coord, workflows_dir=tmp_path)) as client:
+        reg = WorkerRegistration(name="pc", roles=ALL, model=MODEL)
+        w = Worker("", reg, None, client=client, loras_provider=lambda: dict(found))
+        w.base = ""
+        w.register()
+
+        def lora_options():
+            spec = next(n for n in client.get("/v1/nodes").json()["nodes"]
+                        if n["type"] == "LoRA")
+            return spec["widgets"][0]["options"]
+
+        assert lora_options() == ["a.safetensors"]
+        found["b.safetensors"] = tmp_path / "b.safetensors"  # nouveau fichier déposé
+        w.heartbeat()
+        assert lora_options() == ["a.safetensors"]  # relu au plus toutes les 30 s
+        epoch = coord.request_rescan()
+        assert coord.rescan_pending(epoch) == ["pc"]
+        w.heartbeat()  # la réponse demande la relecture : second battement aussitôt
+        assert coord.rescan_pending(epoch) == []
+        assert lora_options() == ["a.safetensors", "b.safetensors"]
+        # Sans attente (aucun worker en retard), la route renvoie le schéma à jour.
+        r = client.post("/v1/nodes/rescan", params={"timeout_s": 0}).json()
+        assert r["late"] == ["pc"]  # nouvelle demande, pas encore traitée
+        assert any(n["type"] == "LoRA" for n in r["nodes"])
+        w.heartbeat()
+        assert coord.rescan_pending(coord.rescan_epoch) == []

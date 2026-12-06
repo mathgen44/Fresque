@@ -117,6 +117,13 @@ class Heartbeat(BaseModel):
     models: list[str] | None = None  # modèles présents (si la liste a changé)
     loras: list[str] | None = None  # LoRA présents (si la liste a changé)
     switch_s: float | None = None
+    rescanned: int | None = None  # relecture des dossiers faite (numéro de la demande)
+
+
+class HeartbeatReply(BaseModel):
+    # Relecture des modèles et LoRA demandée depuis l'éditeur (numéro de la demande) :
+    # le worker relit ses dossiers et renvoie aussitôt un battement de cœur.
+    rescan: int | None = None
 
 
 class Metrics(BaseModel):

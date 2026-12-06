@@ -193,7 +193,7 @@ Ajouter un nœud **Lot d'images** et le relier là où l'on relierait une seule 
 
 1. Déposer le fichier dans `models/loras/`.
 2. Ajouter un nœud **LoRA** entre **Modèle** et le nœud d'encodage.
-3. Choisir le fichier (le premier LoRA trouvé est présélectionné) et régler la force. La liste se remplit dès que la machine a chargé son modèle, quelques secondes après le démarrage, sans recharger la page.
+3. Choisir le fichier (le premier LoRA trouvé est présélectionné) et régler la force. La liste se remplit dès que la machine a chargé son modèle, quelques secondes après le démarrage, sans recharger la page. Après avoir ajouté ou retiré un fichier pendant que Fresque tourne, cliquer sur **⟳ Modèles et LoRA** en haut du panneau des machines.
 
 Une force de 0 désactive le LoRA sans retirer le nœud.
 
@@ -225,6 +225,8 @@ Avec deux PC (5070 Ti + 3070), la même série passe de 3,3 à 2,4 s par image.
 Le panneau de droite liste les machines, chacune avec des jauges en direct pour le CPU, la RAM, le GPU (avec sa température) et la VRAM, et un graphique des deux dernières minutes (CPU en vert, GPU en bleu, VRAM en violet). Les valeurs portent sur toute la machine, pas seulement sur Fresque.
 
 L'interrupteur à côté du nom d'une machine l'active ou la désactive. Une machine désactivée termine sa tâche en cours, puis ne reçoit plus de travail ; le réglage est conservé au redémarrage de l'application. Si toutes les machines sont désactivées, les lancements attendent qu'une machine soit réactivée.
+
+Le bouton **⟳ Modèles et LoRA** demande à chaque machine de relire ses dossiers de modèles et de LoRA, puis met à jour les listes des nœuds. Cela prend quelques secondes. Sans lui, les dossiers sont relus toutes les 30 secondes.
 
 ## Plusieurs machines
 

@@ -36,6 +36,7 @@ from fresque.protocol import (
     MODEL_STEPS,
     GenerateRequest,
     Heartbeat,
+    HeartbeatReply,
     JobView,
     Metrics,
     State,
@@ -104,6 +105,7 @@ class WorkerState:
     metrics: Metrics | None = None
     metrics_at: float = 0.0
     history: deque = field(default_factory=lambda: deque(maxlen=METRICS_HISTORY))
+    rescanned: int = 0  # dernière demande de relecture des dossiers traitée
 
     @property
     def models(self) -> set[str]:
@@ -140,6 +142,7 @@ class Coordinator:
         `settings_file` : réglages conservés d'un démarrage à l'autre (workers désactivés)."""
         self.settings_file = Path(settings_file) if settings_file else None
         self.disabled: set[str] = set()
+        self.rescan_epoch = 0  # demandes de relecture des modèles et LoRA (éditeur)
         if self.settings_file and self.settings_file.is_file():
             try:
                 saved = json.loads(self.settings_file.read_text(encoding="utf-8"))
@@ -230,8 +233,19 @@ class Coordinator:
         w.last_seen = self.clock()
         return w
 
-    def heartbeat(self, name: str, hb: Heartbeat) -> None:
+    def request_rescan(self) -> int:
+        """Demande à tous les workers de relire leurs modèles et LoRA."""
+        self.rescan_epoch += 1
+        return self.rescan_epoch
+
+    def rescan_pending(self, epoch: int) -> list[str]:
+        """Workers joignables qui n'ont pas encore traité la demande `epoch`."""
+        return [n for n, w in self.workers.items() if self.alive(w) and w.rescanned < epoch]
+
+    def heartbeat(self, name: str, hb: Heartbeat) -> HeartbeatReply:
         w = self._worker(name)
+        if hb.rescanned is not None:
+            w.rescanned = max(w.rescanned, hb.rescanned)
         w.paused, w.pause_reason = hb.paused, hb.pause_reason
         if hb.model:
             w.reg.model = hb.model
@@ -244,6 +258,8 @@ class Coordinator:
         if hb.estimates:
             w.reg.estimates.update(hb.estimates)
         self._dispatch()
+        return HeartbeatReply(rescan=self.rescan_epoch if w.rescanned < self.rescan_epoch
+                              else None)
 
     def metrics(self, name: str, m: Metrics) -> None:
         w = self._worker(name)
@@ -667,9 +683,10 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
     def register(reg: WorkerRegistration):
         coord.register(reg)
 
-    @app.post(f"{API_PREFIX}/workers/{{name}}/heartbeat", status_code=204, tags=["workers"])
+    @app.post(f"{API_PREFIX}/workers/{{name}}/heartbeat", response_model=HeartbeatReply,
+              tags=["workers"])
     def heartbeat(name: str, hb: Heartbeat):
-        coord.heartbeat(name, hb)
+        return coord.heartbeat(name, hb)
 
     @app.post(f"{API_PREFIX}/workers/{{name}}/metrics", status_code=204, tags=["workers"],
               summary="Charge de la machine (CPU, RAM, GPU, VRAM)")
@@ -794,6 +811,20 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
     store = WorkflowStore(Path(workflows_dir or "workflows"))
     app.state.runs, app.state.workflows = runs, store
     web = Path(__file__).parent / "web"
+
+    @app.post(f"{API_PREFIX}/nodes/rescan", tags=["éditeur"],
+              summary="Relire les modèles et LoRA de toutes les machines, puis le schéma")
+    async def rescan_nodes(timeout_s: float = 12.0):
+        # Chaque worker relit ses dossiers à son prochain battement de cœur (quelques
+        # secondes). Une machine qui ne répond pas à temps (ancienne version de Fresque)
+        # garde sa dernière liste connue.
+        epoch = coord.request_rescan()
+        deadline = time.monotonic() + max(0.0, min(timeout_s, 30.0))
+        while coord.rescan_pending(epoch) and time.monotonic() < deadline:
+            await asyncio.sleep(0.2)
+        schema = node_schema()
+        schema["late"] = coord.rescan_pending(epoch)
+        return schema
 
     @app.get(f"{API_PREFIX}/nodes", tags=["éditeur"], summary="Schéma des nœuds disponibles")
     def node_schema():

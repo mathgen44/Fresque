@@ -341,7 +341,8 @@ class Worker:
             finally:
                 self._exec_lock.release()
 
-    def heartbeat(self) -> None:
+    def heartbeat(self, rescanned: int | None = None) -> None:
+        """`rescanned` : numéro de la demande de relecture traitée (dossiers relus)."""
         self._sync_model()
         if self.leader is not None:
             self.paused = self.leader.paused  # même machine : même pause
@@ -359,7 +360,9 @@ class Worker:
                     log.info("GPU de nouveau libre : reprise")
                     self._release_pending = False
             self._release_if_pending()
-        models_changed = self._refresh_models()
+        models_changed = self._refresh_models(force=rescanned is not None)
+        if rescanned is not None:
+            models_changed = True  # listes envoyées même inchangées : réponse à la demande
         hb = Heartbeat(
             paused=self.paused,
             pause_reason="GPU occupé par une autre application" if self.paused else None,
@@ -368,13 +371,20 @@ class Worker:
             models=self.reg.models if models_changed else None,
             loras=self.reg.loras if models_changed else None,
             switch_s=self.reg.switch_s,
+            rescanned=rescanned,
         )
         r = self.http.post(self._url(f"/workers/{self.reg.name}/heartbeat"),
                            json=hb.model_dump(mode="json"))
         if r.status_code == 404:  # coordinateur redémarré : il ne nous connaît plus
             self.register()
-        else:
-            r.raise_for_status()
+            return
+        r.raise_for_status()
+        # Ancien coordinateur : 204 sans contenu.
+        reply = r.json() if r.status_code == 200 and r.content else {}
+        epoch = reply.get("rescan") if isinstance(reply, dict) else None
+        if epoch is not None and rescanned is None:
+            log.info("relecture des modèles et LoRA demandée depuis l'éditeur")
+            self.heartbeat(rescanned=epoch)
 
     def send_metrics(self) -> None:
         if self._sampler is None:

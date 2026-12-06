@@ -1469,13 +1469,42 @@
       ...(w.loras || []).map((l) => `lora:${l}`)]))].sort());
     if (key === optionsKey) return;
     optionsKey = key;
-    let fresh;
     try {
-      fresh = await api("/nodes");
+      applySchema(await api("/nodes"));
     } catch (_) {
       optionsKey = null;
-      return;
     }
+  }
+
+  /** Bouton ⟳ : chaque machine relit ses dossiers de modèles et de LoRA (fichiers
+   *  ajoutés ou retirés depuis), puis les listes des nœuds sont mises à jour. */
+  async function rescanNodes() {
+    const btn = $("#btn-rescan");
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = "Relecture…";  // quelques secondes : chaque machine répond à son rythme
+    try {
+      const fresh = await api("/nodes/rescan", { method: "POST" });
+      applySchema(fresh);
+      const count = (type, name) => {
+        const spec = fresh.nodes.find((s) => s.type === type);
+        const w = spec && spec.widgets.find((x) => x.name === name);
+        return w ? w.options.filter(Boolean).length : 0;
+      };
+      const loras = count("LoRA", "lora");
+      let msg = `Listes à jour : ${count("LoadModel", "modele")} modèle(s), `
+        + `${loras} LoRA`;
+      if (fresh.late && fresh.late.length) msg += ` (sans réponse : ${fresh.late.join(", ")})`;
+      toast(msg, Boolean(fresh.late && fresh.late.length));
+    } catch (err) {
+      toast(`Rechargement impossible : ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  }
+
+  function applySchema(fresh) {
     for (const spec of fresh.nodes) {
       const old = schema.nodes.find((s) => s.type === spec.type);
       if (!old) continue;
@@ -1607,6 +1636,7 @@
 
   function resize() {
     $("#btn-gallery").onclick = () => openGallery();
+    $("#btn-rescan").onclick = rescanNodes;
     $("#gallery-close").onclick = closeGallery;
     $("#gallery-modal").addEventListener("click", (e) => { if (e.target.id === "gallery-modal") closeGallery(); });
     $("#gallery-more").onclick = () => loadGalleryPage(false);
