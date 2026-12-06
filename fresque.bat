@@ -31,7 +31,7 @@ if not defined FRESQUE_TORCH (
 
 if "%~1"=="" (
     rem Double-clic : l'application complete, en poste partage (pause pendant les jeux).
-    uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque serve --shared
+    uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque serve --shared --open
     pause
     exit /b 0
 )

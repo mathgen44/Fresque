@@ -43,7 +43,7 @@ UPLOADS: ContextVar = ContextVar("fresque_uploads", default=None)
 @dataclass(frozen=True)
 class Widget:
     name: str
-    kind: str  # text | int | float | combo | toggle
+    kind: str  # text | int | float | combo | toggle | images
     label: str
     default: Any
     min: float | None = None
@@ -61,6 +61,12 @@ class Widget:
         """Valide et convertit une valeur venue de l'éditeur."""
         if value is None:
             value = self.default
+        if self.kind == "images":  # liste d'images envoyées (identifiants)
+            if isinstance(value, str):
+                value = [v for v in value.splitlines() if v.strip()]
+            if not isinstance(value, (list, tuple)):
+                raise ValueError(f"{self.label} : liste d'images attendue")
+            return tuple(str(v).strip() for v in value if str(v).strip())
         if self.kind == "int":
             value = int(value)
         elif self.kind == "float":
@@ -94,6 +100,10 @@ def Float(name, label, default, min=None, max=None, step=0.1):  # noqa: N802, A0
 
 def Toggle(name, label, default=False, randomizes=None):  # noqa: N802
     return Widget(name, "toggle", label, default, randomizes=randomizes)
+
+
+def Images(name, label):  # noqa: N802
+    return Widget(name, "images", label, (), upload=True)
 
 
 def Combo(name, label, default, options=(), dynamic_options=None, upload=False):  # noqa: N802
@@ -132,7 +142,8 @@ class NodeSpec:
             if w.dynamic_options and w.default not in options:
                 options.insert(0, w.default)
             return {
-                "name": w.name, "kind": w.kind, "label": w.label, "default": w.default,
+                "name": w.name, "kind": w.kind, "label": w.label,
+                "default": list(w.default) if w.kind == "images" else w.default,
                 "min": w.min, "max": w.max, "step": w.step, "options": options,
                 "multiline": w.multiline, "randomizes": w.randomizes, "upload": w.upload,
             }
@@ -197,6 +208,9 @@ class Reference:
     width: int
     height: int
     node_id: str
+    # Lot d'images : la génération est refaite pour chaque image du lot (celle-ci est
+    # la première). Vide pour une image seule.
+    batch: tuple[Reference, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -219,6 +233,8 @@ class Latent:
     count: int
     node_id: str
     references: tuple[Reference, ...] = ()
+    # Taille calée sur la première référence (recalculée pour chaque image d'un lot).
+    fit_reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -244,6 +260,7 @@ class Output:
     # Nœud ayant produit chaque étape, pour afficher l'avancement sur le bon nœud.
     step_nodes: dict[StepKind, str] = field(default_factory=dict)
     prefix: str = ""
+    batch_node: str | None = None  # « Lot d'images » en amont : avancement du lot
 
 
 # --- Nœuds de base -------------------------------------------------------------------
@@ -286,14 +303,37 @@ def apply_lora(_id, modele: Model, lora, force):
 def load_image(_id, image):
     if not image:
         raise ValueError("aucune image choisie (bouton « Envoyer » ou glisser un fichier)")
+    return {"image": _reference(image, _id)}
+
+
+def _reference(image_id: str, node_id: str) -> Reference:
     store = UPLOADS.get()
     if store is None:
         raise ValueError("images de référence indisponibles")
     try:
-        width, height = store.size(image)
+        width, height = store.size(image_id)
     except (FileNotFoundError, ValueError):
-        raise ValueError(f"image introuvable : {image}") from None
-    return {"image": Reference(image, width, height, _id)}
+        raise ValueError(f"image introuvable : {image_id}") from None
+    return Reference(image_id, width, height, node_id)
+
+
+MAX_BATCH = 200
+
+
+@node("ImageBatch", title="Lot d'images", category="Entrées",
+      description="Plusieurs images traitées l'une après l'autre de la même façon : la "
+                  "génération est refaite pour chaque image du lot (ex. retoucher une série "
+                  "de photos avec la même consigne).",
+      outputs={"image": (REFERENCE, "référence")},
+      widgets=[Images("images", "images")])
+def image_batch(_id, images):
+    if not images:
+        raise ValueError("le lot est vide (« Ajouter des images… » ou glisser des fichiers)")
+    if len(images) > MAX_BATCH:
+        raise ValueError(f"au plus {MAX_BATCH} images par lot")
+    refs = tuple(_reference(i, _id) for i in dict.fromkeys(images))  # sans doublon
+    first = refs[0]
+    return {"image": Reference(first.image_id, first.width, first.height, _id, refs)}
 
 
 def reference_size(ref: Reference) -> tuple[int, int]:
@@ -343,12 +383,13 @@ def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidag
         r for r in (reference_1, reference_2, reference_3, reference_4) if r)
     if len(refs) > MAX_REFERENCES:
         raise ValueError(f"au plus {MAX_REFERENCES} images de référence en tout")
-    if refs and taille_reference:  # édition : même cadrage que l'image de départ
+    fit = bool(refs and taille_reference)
+    if fit:  # édition : même cadrage que l'image de départ
         largeur, hauteur = reference_size(refs[0])
     if largeur % 16 or hauteur % 16:
         raise ValueError("largeur et hauteur doivent être des multiples de 16")
     return {"latent": Latent(conditionnement, largeur, hauteur, etapes, guidage, graine,
-                             images, _id, refs)}
+                             images, _id, refs, fit)}
 
 
 @node("DecodeVAE", title="Décodage VAE", category="Génération",
@@ -447,6 +488,18 @@ def face_analyze(_id, image: Image, reference: Reference | None = None):
     return {"image": Image(image.latent, image.node_id, FaceCheck(_id, reference))}
 
 
+def _batch_items(image: Image) -> tuple[str | None, tuple[Reference, ...]]:
+    """Lot d'images en amont (au plus un) : (nœud du lot, ses images)."""
+    lat = image.latent
+    refs = list(lat.references)
+    if image.faces and image.faces.reference:
+        refs.append(image.faces.reference)
+    batches = {r.node_id: r.batch for r in refs if r.batch}
+    if len(batches) > 1:
+        raise ValueError("un seul « Lot d'images » par chaîne de génération")
+    return next(iter(batches.items()), (None, ()))
+
+
 @node("SaveImage", title="Enregistrer l'image", category="Sorties",
       description="Lance la génération et affiche le résultat.",
       inputs={"image": (IMAGE, "image")},
@@ -454,19 +507,27 @@ def face_analyze(_id, image: Image, reference: Reference | None = None):
 def save_image(_id, image: Image, prefixe):
     lat = image.latent
     cond = lat.conditioning
-    requests = [
-        GenerateRequest(prompt=cond.prompt, model=cond.model.name, width=lat.width,
-                        height=lat.height, steps=lat.steps, guidance=lat.guidance,
-                        seed=lat.seed + i, prefix=prefixe.strip() or "fresque",
-                        images=[ref.image_id for ref in lat.references],
-                        loras=[{"name": n, "strength": f} for n, f in cond.model.loras],
-                        analyze_faces=image.faces is not None,
-                        face_reference=image.faces.reference.image_id
-                        if image.faces and image.faces.reference else None)
-        for i in range(lat.count)
-    ]
+    batch_node, items = _batch_items(image)
+    face_ref = image.faces.reference if image.faces else None
+    requests = []
+    for item in items or (None,):
+        def pick(ref, item=item):
+            return item if item is not None and ref.node_id == batch_node else ref
+
+        refs = [pick(r) for r in lat.references]
+        width, height = reference_size(refs[0]) if lat.fit_reference else (lat.width,
+                                                                           lat.height)
+        for i in range(lat.count):
+            requests.append(GenerateRequest(
+                prompt=cond.prompt, model=cond.model.name, width=width, height=height,
+                steps=lat.steps, guidance=lat.guidance, seed=lat.seed + i,
+                prefix=prefixe.strip() or "fresque", images=[r.image_id for r in refs],
+                loras=[{"name": n, "strength": f} for n, f in cond.model.loras],
+                analyze_faces=image.faces is not None,
+                face_reference=pick(face_ref).image_id if face_ref else None))
     step_nodes = {StepKind.ENCODE: cond.node_id, StepKind.DENOISE: lat.node_id,
                   StepKind.DECODE: image.node_id}
     if image.faces is not None:
         step_nodes[StepKind.ANALYZE] = image.faces.node_id
-    return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe)
+    return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe,
+                  batch_node=batch_node)

@@ -119,7 +119,23 @@ class Heartbeat(BaseModel):
     switch_s: float | None = None
 
 
+class Metrics(BaseModel):
+    """Charge de la machine d'un worker (toute la machine), envoyée en continu."""
+
+    cpu: float = Field(ge=0, le=100)  # %
+    ram_used_mib: int = Field(ge=0)
+    ram_total_mib: int = Field(ge=0)
+    gpu: float | None = Field(None, ge=0, le=100)  # %
+    vram_used_mib: int | None = None
+    vram_total_mib: int | None = None
+    gpu_temp: float | None = None  # °C
+
+
 class WorkerView(WorkerRegistration):
+    enabled: bool = True  # désactivé : ne reçoit plus de tâches
+    metrics: Metrics | None = None  # dernière mesure (absente pour une voie secondaire)
+    # Historique récent [cpu %, ram %, gpu %, vram %], une mesure toutes les ~1,5 s.
+    history: list[list[float | None]] = Field(default_factory=list)
     alive: bool
     paused: bool
     pause_reason: str | None

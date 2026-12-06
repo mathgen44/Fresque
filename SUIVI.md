@@ -149,9 +149,11 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 
 ### Phase 5 — Finitions
 - [ ] Authentification
-- [ ] Métriques (GPU, file de tâches) exportables vers un outil de supervision
+- [~] Métriques : charge de chaque machine (CPU, RAM, GPU, température, VRAM) en direct dans l'éditeur, avec un historique de 2 min ; reste l'export vers un outil de supervision et la file de tâches
+- [x] Activer / désactiver une machine depuis l'éditeur (conservé au redémarrage)
+- [x] Traitement par lot : nœud « Lot d'images »
 - [x] Documentation d'installation et exemples de workflows — README utilisateur en anglais et en français, captures d'écran dans `docs/images/`
-- [ ] Version portable Windows (Python + venv + PyTorch embarqués, lancement par `.bat`)
+- [x] Version portable Windows (Python + PyTorch embarqués, lancement par `Fresque.bat`) — `scripts/build_portable.py`, 4,6 Go décompressée, publiée dans les Releases GitHub
 - [ ] CI : lint, tests
 
 ---
@@ -172,6 +174,8 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Licences des modèles : signalées dans le README (Klein 4B Apache 2.0, Klein 9B non commercial) ; à revoir à chaque nouveau modèle.
 - Plan mémoire figé au démarrage : s'il est calculé alors que la VRAM est occupée (ex. 1,9 Go libres), il reste lent même une fois la VRAM libérée. Le recalculer quand la VRAM libre change nettement ?
 - Interface en français uniquement : traduire l'éditeur (titres des nœuds, widgets) pour le dépôt public ?
+- Disque D: presque plein (6,8 Go libres le 2026-12-06) : déplacer `models/` ou `cache/` si de nouveaux modèles arrivent.
+- Version portable : 4,6 Go, dont 4,2 Go pour PyTorch CUDA ; une variante CPU seule pèserait ~1 Go mais n'apporte rien sur un PC avec GPU NVIDIA.
 - LoRA : encodeur de texte (couches ignorées pour l'instant) et LoKr non pris en charge.
 - Windows : régler « CUDA – Sysmem Fallback Policy » sur *Prefer No Sysmem Fallback* dans le panneau NVIDIA pour obtenir une erreur de mémoire franche plutôt qu'un ralentissement silencieux ? (à documenter, voire à détecter)
 
@@ -252,6 +256,7 @@ Simulation (32 jobs, durées mesurées) : PC seul 3,10 s/image ; PC + ALI 2,42�
 | 2026-12-06 | Suivi en direct : à chaque étape du débruitage, le worker envoie un aperçu JPEG (256 px) de l'image *prédite* x₀ = x_t − σ·v (les latents x_t restent du bruit jusqu'à la dernière des 4 étapes), obtenu par une projection linéaire 128 canaux → RGB ajustée sur 10 images (moindres carrés), sans VAE ; l'éditeur l'affiche dans « Enregistrer l'image » jusqu'à l'image finale. |
 | 2026-12-06 | Phase 4 terminée. Analyse des visages sur CPU (OpenCV : YuNet + SFace, Apache 2.0, modèles téléchargés au premier usage et vérifiés par SHA-256) : nouvelle étape facultative « analyze » après le décodage, sans modèle de génération, prise par la voie d'encodage ; nœud « Analyse des visages » (nombre de visages, ressemblance avec une référence, seuil 0,363). Nœuds « Composition multi-sujets » et « Essayage virtuel » : le conditionnement porte ses images, numérotées dans le prompt (« image 1 »…), avant les références du débruitage (4 en tout). Exemples `Essayage virtuel` et `Composition multi-sujets` dans `workflows/`. Références dimensionnées selon la VRAM libre au moment du débruitage (coût mesuré : ~93 o par jeton et par unité de largeur du transformer, réserve ×1,5) : essayage sur Klein 9B 32–140 s → 13 s. |
 | 2026-12-06 | LoRA : catalogue `models/loras/` (lecture des en-têtes, modèle de base déduit de la largeur), formats ComfyUI / ai-toolkit, kohya et PEFT lus par diffusers, application par crochets `force × alpha/rang × B(A(x))` sur les couches linéaires (fonctionne avec INT8, FP8, NF4, sans rechargement ; retrait exact). Nœud « LoRA » enchaînable entre Modèle et encodage, force −4…4 ; seuls les workers qui ont le fichier débruitent ; un LoRA incompatible échoue sans nouvel essai. Galerie : ligne « LoRA » et réutilisation. Publication : licence MIT, README utilisateur EN + FR avec captures d'écran. |
+| 2026-12-06 | Version 0.1.0. Nœud « Lot d'images » : une génération par image du lot (même prompt, même graine, cadrage et visage de référence propres à chaque image), avancement affiché sur le nœud, 1000 images au plus par lancement. Panneau « Machines » : jauges CPU / RAM / GPU / VRAM et historique, envoyés par chaque machine toutes les 1,5 s (NVML, psutil) ; interrupteur par machine (voies comprises), conservé dans `cache/settings.json`. Éditeur toujours rechargé après une mise à jour (adresses des scripts datées, `Cache-Control: no-cache`). Connexions maintenues 30 s par le serveur : fin des erreurs WinError 10053 des battements de cœur. Version portable Windows construite par `scripts/build_portable.py` (Python autonome de uv, dépendances de `uv.lock`, PyTorch CUDA 12.8, 4,6 Go). `serve --open` ouvre l'éditeur dans le navigateur. Retouche par lot sur Klein 9B (1 référence, 1024²) : ~11,5 s par image. |
 
 ---
 

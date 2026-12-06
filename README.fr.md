@@ -18,6 +18,8 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Éditeur de nœuds** dans le navigateur (LiteGraph). Chaque nœud affiche son état, la machine qui l'exécute et sa progression. L'éditeur a aussi des onglets, annuler / rétablir, des workflows enregistrés en JSON dans `workflows/`, et le glisser-déposer ou le collage d'images.
 - **Aperçu en direct** de l'image pendant le débruitage.
 - **Édition d'images et références** : modifier une image selon une consigne (« la même scène en hiver »), ou combiner jusqu'à 4 images dans un prompt.
+- **Traitement par lot** : mettre une série de photos dans un nœud *Lot d'images*, elles sont toutes modifiées de la même façon, l'une après l'autre.
+- **Charge des machines en direct** : CPU, RAM, GPU et VRAM de chaque machine, avec un court historique, mis à jour pendant la génération.
 - **Composition multi-sujets** et **essayage virtuel** : des nœuds prêts à l'emploi qui numérotent vos images dans le prompt à votre place.
 - **LoRA** :
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
@@ -36,15 +38,15 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
   - les poids quantifiés sont mis en cache sur disque, pour des démarrages rapides.
 - **Encodage en parallèle** : pendant que le GPU débruite, le CPU encode le prompt suivant.
 - **Poste partagé** : quand un jeu ou une autre application a besoin du GPU, Fresque se met en pause et libère la VRAM, puis reprend.
-- **Plusieurs machines** : d'autres PC du réseau peuvent rejoindre l'application comme workers. Le planificateur prévoit toute la file d'attente et confie chaque job à la machine qui le finira le plus tôt.
+- **Plusieurs machines** : d'autres PC du réseau peuvent rejoindre l'application comme workers. Le planificateur prévoit toute la file d'attente et confie chaque job à la machine qui le finira le plus tôt. Chaque machine peut être activée ou désactivée depuis l'éditeur.
 - **API HTTP**, documentée sur `/docs` (OpenAPI).
 
 ## Captures d'écran
 
 | | |
 |---|---|
-| ![Essayage virtuel](docs/images/editor-try-on.png) **Essayage virtuel** : une personne et un vêtement ; l'analyse confirme qu'il s'agit de la même personne (0,95). | ![Composition multi-sujets](docs/images/editor-composition.png) **Composition** : une femme et un chien, réunis dans une nouvelle scène. |
-| ![Galerie](docs/images/gallery.png) **Galerie** : chaque image avec ses paramètres, prête à être réutilisée ou retouchée. | |
+| ![Traitement par lot](docs/images/editor-batch.png) **Traitement par lot** : trois photos transformées en aquarelles avec un seul prompt ; le panneau des machines montre le GPU au travail. | ![Essayage virtuel](docs/images/editor-try-on.png) **Essayage virtuel** : une personne et un vêtement ; l'analyse confirme qu'il s'agit de la même personne (0,95). |
+| ![Composition multi-sujets](docs/images/editor-composition.png) **Composition** : une femme et un chien, réunis dans une nouvelle scène. | ![Galerie](docs/images/gallery.png) **Galerie** : chaque image avec ses paramètres, prête à être réutilisée ou retouchée. |
 
 ## Configuration requise
 
@@ -59,7 +61,14 @@ Sans GPU NVIDIA, Fresque fonctionne sur le CPU, mais très lentement.
 
 ## Installation
 
-### Windows
+### Windows, version portable (le plus simple)
+
+1. Télécharger `Fresque-<version>-windows-x64` sur la page [Releases](https://github.com/mathgen44/Fresque/releases) et l'extraire n'importe où (l'archive est en plusieurs parties : ouvrir le fichier `.7z.001` avec [7-Zip](https://www.7-zip.org/)).
+2. Double-cliquer sur **`Fresque.bat`**. L'éditeur s'ouvre dans le navigateur.
+
+Tout est dans le dossier, Python et PyTorch compris : rien n'est installé sur le PC. Pour désinstaller, supprimer le dossier. La même version fonctionne avec ou sans GPU NVIDIA.
+
+### Windows, depuis le code source
 
 1. Télécharger ou cloner le dépôt :
    ```powershell
@@ -136,6 +145,7 @@ La chaîne de base est :
 Exemples dans `workflows/` (menu **Ouvrir…**) :
 
 - *Exemple simple* : du texte à l'image.
+- *Retouche par lot* : la même consigne appliquée à chaque photo d'un lot.
 - *Essayage virtuel* : une personne, un ou deux vêtements, une vérification du visage.
 - *Composition multi-sujets* : jusqu'à quatre sujets dans une nouvelle scène.
 
@@ -150,6 +160,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Modèle | Choisit le modèle (4B / 9B, fichier ou Hugging Face) |
 | LoRA | Ajoute un LoRA avec une force (−4 … 4) ; plusieurs peuvent s'enchaîner |
 | Charger une image | Une image à utiliser comme référence |
+| Lot d'images | Plusieurs images ; la génération est refaite pour chacune |
 | Encodage du prompt | Prompt texte |
 | Composition multi-sujets | 1 à 4 sujets + description de la scène |
 | Essayage virtuel | Personne + 1 ou 2 vêtements + consignes |
@@ -157,6 +168,15 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Décodage VAE | Latents → image |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
 | Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
+
+### Traitement par lot
+
+Ajouter un nœud **Lot d'images** et le relier là où l'on relierait une seule image : une référence du Débruitage, un sujet, la personne d'un essayage, ou le visage de référence de l'analyse des visages.
+
+- Ajouter des photos avec **Ajouter des images…** (plusieurs à la fois) ou en déposant des fichiers sur le nœud. Le **×** d'une vignette la retire.
+- Chaque photo donne un job, avec le même prompt et la même graine : toute la série est modifiée de la même façon. Avec « taille de la référence », chaque résultat garde le cadrage de sa propre photo.
+- Si l'analyse des visages prend le lot comme référence, chaque résultat est comparé à sa propre photo.
+- Le nœud indique combien de photos sont traitées. Un seul lot par chaîne, 1000 images au plus par lancement.
 
 ### LoRA
 
@@ -188,6 +208,12 @@ Mesures sur une RTX 5070 Ti (16 Go) avec un Ryzen 7 9800X3D, en 1024×1024 et 4 
 Sur une RTX 3070 (8 Go), Klein 4B prend 5,0 s par image et Klein 9B 9,2 s (NF4).
 
 Avec deux PC (5070 Ti + 3070), la même série passe de 3,3 à 2,4 s par image.
+
+## Panneau des machines
+
+Le panneau de droite liste les machines, chacune avec des jauges en direct pour le CPU, la RAM, le GPU (avec sa température) et la VRAM, et un graphique des deux dernières minutes (CPU en vert, GPU en bleu, VRAM en violet). Les valeurs portent sur toute la machine, pas seulement sur Fresque.
+
+L'interrupteur à côté du nom d'une machine l'active ou la désactive. Une machine désactivée termine sa tâche en cours, puis ne reçoit plus de travail ; le réglage est conservé au redémarrage de l'application. Si toutes les machines sont désactivées, les lancements attendent qu'une machine soit réactivée.
 
 ## Plusieurs machines
 
@@ -231,6 +257,12 @@ Copier `config.example.yaml` en `config.local.yaml`, qui n'est pas suivi par git
 uv sync --extra cu128 --extra inference --extra quant --extra server
 uv run pytest
 uv run ruff check
+```
+
+Pour construire la version portable (Windows, avec uv et, pour l'archive, 7-Zip) :
+
+```powershell
+uv run python scripts/build_portable.py --out C:\build --archive
 ```
 
 Les nœuds sont déclarés en Python dans [`src/fresque/nodes.py`](src/fresque/nodes.py) avec le décorateur `@node`. L'éditeur les construit à partir du schéma servi sur `GET /v1/nodes`.

@@ -21,6 +21,8 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Node editor** in the browser (LiteGraph). Each node shows its status, the machine running it and its progress. Fresque also has tabs, undo/redo, workflows saved as JSON in `workflows/`, and drag-and-drop or paste of images.
 - **Live preview** of the image while it is being denoised.
 - **Image editing and references**: edit an image from an instruction (“the same scene in winter”), or combine up to 4 images in one prompt.
+- **Batch processing**: put a series of photos in an *image batch* node and they are all edited the same way, one after another.
+- **Live machine load**: CPU, RAM, GPU and VRAM of each machine, with a short history, updated while you generate.
 - **Multi-subject composition** and **virtual try-on**: ready-made nodes that number your images in the prompt for you.
 - **LoRA** support:
   - drop `.safetensors` files into `models/loras/`;
@@ -39,15 +41,15 @@ You build workflows in a node editor in your browser. Fresque also does image ed
   - quantized weights are cached on disk, so later starts are fast.
 - **Parallel encoding**: while the GPU denoises, the CPU encodes the next prompt.
 - **Shared-PC mode**: when a game or another app needs the GPU, Fresque pauses and frees its VRAM, then resumes.
-- **Multiple machines**: other PCs on the network can join as workers. The scheduler plans the whole queue and gives each job to the machine that will finish it first.
+- **Multiple machines**: other PCs on the network can join as workers. The scheduler plans the whole queue and gives each job to the machine that will finish it first. Each machine can be switched on or off from the editor.
 - **HTTP API** with OpenAPI docs at `/docs`.
 
 ## Screenshots
 
 | | |
 |---|---|
-| ![Virtual try-on](docs/images/editor-try-on.png) **Virtual try-on**: a person and a garment; the face check confirms it is the same person (0.95). | ![Multi-subject composition](docs/images/editor-composition.png) **Composition**: a woman and a dog, placed together in a new scene. |
-| ![Gallery](docs/images/gallery.png) **Gallery**: every image with its parameters, ready to reuse or retouch. | |
+| ![Batch processing](docs/images/editor-batch.png) **Batch processing**: three photos turned into watercolors with one prompt; the machine panel shows the GPU at work. | ![Virtual try-on](docs/images/editor-try-on.png) **Virtual try-on**: a person and a garment; the face check confirms it is the same person (0.95). |
+| ![Multi-subject composition](docs/images/editor-composition.png) **Composition**: a woman and a dog, placed together in a new scene. | ![Gallery](docs/images/gallery.png) **Gallery**: every image with its parameters, ready to reuse or retouch. |
 
 ## Requirements
 
@@ -62,7 +64,14 @@ Without an NVIDIA GPU, Fresque runs on the CPU, but that is very slow.
 
 ## Installation
 
-### Windows
+### Windows, portable version (simplest)
+
+1. Download `Fresque-<version>-windows-x64` from the [Releases](https://github.com/mathgen44/Fresque/releases) page and extract it anywhere (the archive is split into parts: open the `.7z.001` file with [7-Zip](https://www.7-zip.org/)).
+2. Double-click **`Fresque.bat`**. The editor opens in your browser.
+
+Everything is inside the folder, including Python and PyTorch: nothing is installed on the PC. To uninstall, delete the folder. The same build runs with or without an NVIDIA GPU.
+
+### Windows, from the source code
 
 1. Download or clone the repository:
    ```powershell
@@ -139,6 +148,7 @@ The basic chain is:
 Examples in `workflows/` (open them with **Ouvrir…**):
 
 - *Exemple simple*: text to image.
+- *Retouche par lot* (batch retouch): the same instruction applied to every photo of a batch.
 - *Essayage virtuel* (virtual try-on): a person, one or two garments, a face check.
 - *Composition multi-sujets*: up to four subjects in a new scene.
 
@@ -153,6 +163,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Modèle | Load model | Picks the model (4B / 9B, file or Hugging Face) |
 | LoRA | LoRA | Adds a LoRA with a strength (−4 … 4); chain several |
 | Charger une image | Load image | An image to use as a reference |
+| Lot d'images | Image batch | Several images; the generation is repeated for each one |
 | Encodage du prompt | Encode prompt | Text prompt |
 | Composition multi-sujets | Multi-subject composition | 1–4 subjects + scene description |
 | Essayage virtuel | Virtual try-on | Person + 1–2 garments + instructions |
@@ -160,6 +171,15 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Décodage VAE | Decode | Latents → image |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
 | Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
+
+### Batch processing
+
+Add a **Lot d'images** (image batch) node and connect it where you would connect a single image: a reference of the Débruitage node, a subject, the person of a try-on, or the reference face of the face analysis.
+
+- Add photos with **Ajouter des images…** (several at once) or drop files on the node. The **×** on a thumbnail removes it.
+- Each photo gets its own job, with the same prompt and seed, so the whole series is edited the same way. With “taille de la référence”, each result keeps the framing of its own photo.
+- If the face analysis uses the batch as its reference, each result is compared with its own photo.
+- The node shows how many photos are done. One batch per chain, at most 1000 images per run.
 
 ### LoRAs
 
@@ -191,6 +211,12 @@ Measured on an RTX 5070 Ti (16 GB) with a Ryzen 7 9800X3D, at 1024×1024 with 4 
 On an RTX 3070 (8 GB), Klein 4B takes 5.0 s per image and Klein 9B 9.2 s (NF4).
 
 With two PCs (5070 Ti + 3070), the same batch goes from 3.3 to 2.4 s per image.
+
+## Machines panel
+
+The right-hand panel lists the machines, each with live gauges for CPU, RAM, GPU (with temperature) and VRAM, and a graph of the last two minutes (green CPU, blue GPU, purple VRAM). The values are for the whole machine, not only Fresque.
+
+The switch next to a machine's name turns it on or off. A machine that is switched off finishes its current task, then gets no new work; the setting is kept when the app restarts. If every machine is off, runs wait until one is turned back on.
 
 ## Several machines
 
@@ -234,6 +260,12 @@ Copy `config.example.yaml` to `config.local.yaml`, which is not tracked by git, 
 uv sync --extra cu128 --extra inference --extra quant --extra server
 uv run pytest
 uv run ruff check
+```
+
+To build the portable version (Windows, needs uv and, for the archive, 7-Zip):
+
+```powershell
+uv run python scripts/build_portable.py --out C:\build --archive
 ```
 
 Nodes are declared in Python in [`src/fresque/nodes.py`](src/fresque/nodes.py) with the `@node` decorator. The editor builds them from the schema served at `GET /v1/nodes`.

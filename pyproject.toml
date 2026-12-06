@@ -1,6 +1,6 @@
 [project]
 name = "fresque"
-version = "0.0.1"
+version = "0.1.0"
 description = "Local, hardware-aware image generation with a node editor (FLUX.2 Klein)"
 readme = "README.md"
 license = "MIT"

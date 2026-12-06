@@ -28,7 +28,11 @@
   const previewCache = new Map();
 
   function isUploadNode(spec) {
-    return spec.widgets.some((w) => w.upload);
+    return spec.widgets.some((w) => w.upload && w.kind === "combo");
+  }
+
+  function isBatchNode(spec) {
+    return spec.widgets.some((w) => w.kind === "images");
   }
 
   // --- Utilitaires -------------------------------------------------------------------
@@ -100,6 +104,7 @@
         this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, minWidth));
         if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
         if (isUploadNode(spec)) this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 300)];
+        if (isBatchNode(spec)) this.size = [Math.max(this.size[0], 300), Math.max(this.size[1], 320)];
         if (spec.step === "analyze") this.size = [Math.max(this.size[0], 300), Math.max(this.size[1], 120)];
       }
       FresqueNode.title = spec.title;
@@ -107,6 +112,7 @@
       FresqueNode.prototype.onDrawForeground = drawStatus;
       FresqueNode.prototype.onDrawBackground = drawImages;
       FresqueNode.prototype.onDblClick = openImage;
+      if (isBatchNode(spec)) FresqueNode.prototype.onMouseDown = batchMouseDown;
       FresqueNode.prototype.onRemoved = function () {
         for (const w of Object.values(this.fwidgets)) if (w.el) w.el.remove();
       };
@@ -143,6 +149,7 @@
         widget.label = w.label;
         return widget;
       }
+      case "images": return addBatchWidget(node, w);
       case "toggle": {
         const widget = node.addWidget("toggle", w.name, w.default, changed,
           { on: "oui", off: "non" });
@@ -268,6 +275,132 @@
     ctx.closePath();
   }
 
+  // --- Lot d'images -----------------------------------------------------------------------
+
+  const THUMB = 64;
+  const THUMB_GAP = 6;
+
+  function addBatchWidget(node, w) {
+    const widget = node.addCustomWidget({
+      name: w.name, type: "fresque_images", value: [...(w.default || [])],
+      draw(ctx, n, width, y, H) {
+        const count = (this.value || []).length;
+        ctx.fillStyle = "#8a909c";
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.fillText(count ? `${count} image${count > 1 ? "s" : ""} dans le lot`
+          : "lot vide", 15, y + H * 0.7);
+      },
+    });
+    node.addWidget("button", "Ajouter des images…", null, () => pickFiles(node));
+    node.addWidget("button", "Vider le lot", null, () => setBatch(node, []));
+    return widget;
+  }
+
+  function batchWidget(node) {
+    const w = node.fspec.widgets.find((x) => x.kind === "images");
+    return node.fwidgets[w.name];
+  }
+
+  function setBatch(node, ids) {
+    batchWidget(node).value = [...new Set(ids)];
+    node.fstatus = null;
+    setDirty(true);
+    canvas.setDirty(true, true);
+  }
+
+  function addToBatch(node, infos) {
+    for (const info of infos) if (!uploadedImages.includes(info.id)) uploadedImages.unshift(info.id);
+    setBatch(node, [...(batchWidget(node).value || []), ...infos.map((i) => i.id)]);
+  }
+
+  function thumbnailOf(id) {
+    if (!previewCache.has(id)) {
+      const img = new Image();
+      img.onload = () => canvas.setDirty(true, true);
+      img.src = `${API}/uploads/${encodeURIComponent(id)}`;
+      previewCache.set(id, img);
+    }
+    return previewCache.get(id);
+  }
+
+  /** Position des vignettes du lot : [{id, x, y}] dans le repère du nœud. */
+  function batchLayout(node) {
+    const top = (node.widgets ? node.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 24;
+    const perRow = Math.max(1, Math.floor((node.size[0] - 16 + THUMB_GAP) / (THUMB + THUMB_GAP)));
+    const rows = Math.max(1, Math.floor((node.size[1] - top - 8 + THUMB_GAP) / (THUMB + THUMB_GAP)));
+    const ids = batchWidget(node).value || [];
+    const shown = ids.slice(0, perRow * rows);
+    return {
+      top, hidden: ids.length - shown.length,
+      cells: shown.map((id, i) => ({ id, x: 8 + (i % perRow) * (THUMB + THUMB_GAP),
+        y: top + Math.floor(i / perRow) * (THUMB + THUMB_GAP) })),
+    };
+  }
+
+  function drawBatch(node, ctx) {
+    const { top, cells, hidden } = batchLayout(node);
+    if (!cells.length) {
+      ctx.fillStyle = "#8a909c";
+      ctx.font = "12px system-ui, sans-serif";
+      wrapText(ctx, "glisser ici plusieurs photos, ou « Ajouter des images… » : chacune "
+        + "sera traitée de la même façon", 8, top + 16, node.size[0] - 16, 16);
+      return;
+    }
+    for (const c of cells) {
+      const img = thumbnailOf(c.id);
+      ctx.fillStyle = "#1b1d22";
+      ctx.fillRect(c.x, c.y, THUMB, THUMB);
+      if (img.complete && img.naturalWidth) {
+        const s = Math.min(THUMB / img.naturalWidth, THUMB / img.naturalHeight);
+        const w = img.naturalWidth * s;
+        const h = img.naturalHeight * s;
+        ctx.drawImage(img, c.x + (THUMB - w) / 2, c.y + (THUMB - h) / 2, w, h);
+      }
+      // Bouton de retrait.
+      ctx.fillStyle = "rgba(20,22,26,.85)";
+      ctx.beginPath();
+      ctx.arc(c.x + THUMB - 8, c.y + 8, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#e6e6e6";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.fillText("×", c.x + THUMB - 11, c.y + 12);
+    }
+    if (hidden > 0) {
+      const last = cells[cells.length - 1];
+      ctx.fillStyle = "rgba(20,22,26,.85)";
+      roundRect(ctx, last.x + 4, last.y + THUMB - 22, THUMB - 8, 18, 9);
+      ctx.fill();
+      ctx.fillStyle = "#e6e6e6";
+      ctx.fillText(`+${hidden}`, last.x + 12, last.y + THUMB - 9);
+    }
+  }
+
+  function batchMouseDown(e, pos) {
+    const hit = batchLayout(this).cells.find((c) =>
+      (pos[0] - (c.x + THUMB - 8)) ** 2 + (pos[1] - (c.y + 8)) ** 2 <= 64);
+    if (!hit) return false;
+    setBatch(this, (batchWidget(this).value || []).filter((id) => id !== hit.id));
+    return true;
+  }
+
+  function pickFiles(node) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = "image/png,image/jpeg,image/webp";
+    input.onchange = async () => {
+      if (!input.files.length) return;
+      try {
+        const infos = await Promise.all([...input.files].map(uploadFile));
+        addToBatch(node, infos);
+        toast(`${infos.length} image(s) ajoutée(s) au lot`);
+      } catch (e) {
+        toast(`Envoi impossible : ${e.message}`, true);
+      }
+    };
+    input.click();
+  }
+
   /** Image choisie dans un nœud « Charger une image ». */
   function uploadImageOf(node) {
     const w = node.fspec.widgets.find((x) => x.upload);
@@ -345,6 +478,7 @@
   function drawImages(ctx) {
     const upload = isUploadNode(this.fspec);
     if (this.fspec.step === "analyze") return drawAnalyses(this, ctx);
+    if (isBatchNode(this.fspec)) return drawBatch(this, ctx);
     if (!this.fspec.terminal && !upload) return;
     const top = (this.widgets ? this.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 16;
     const areaW = this.size[0] - 16;
@@ -458,11 +592,17 @@
     const pos = [e.canvasX, e.canvasY];
     const target = graph.getNodeOnPos(pos[0], pos[1]);
     const onImageNode = target && target.fspec && isUploadNode(target.fspec) ? target : null;
+    const onBatch = target && target.fspec && isBatchNode(target.fspec) ? target : null;
     try {
       const output = e.dataTransfer.getData("application/x-fresque-output");
       const infos = output ? [await uploadFromOutput(output)]
         : await Promise.all([...e.dataTransfer.files]
           .filter((f) => f.type.startsWith("image/")).map(uploadFile));
+      if (onBatch) {
+        addToBatch(onBatch, infos);
+        if (infos.length) toast(`${infos.length} image(s) ajoutée(s) au lot`);
+        return;
+      }
       infos.forEach((info, i) => {
         if (i === 0 && onImageNode) setNodeImage(onImageNode, info);
         else addImageNode(info, [pos[0] + i * 300, pos[1]]);
@@ -861,6 +1001,9 @@
       runTabId = tabs[activeTab].id;
       applyRun(view);
       poll();
+      if (lastWorkers.length && !lastWorkers.some((w) => w.alive && w.enabled)) {
+        toast("Aucune machine active : la génération attend qu'une machine soit activée", true);
+      }
     } catch (e) {
       btn.disabled = false;
       if (e.node) {
@@ -1156,31 +1299,174 @@
 
   // --- Workers ----------------------------------------------------------------------------
 
-  async function refreshWorkers() {
-    try {
-      const workers = await api("/workers");
-      const list = $("#workers");
-      list.innerHTML = "";
-      if (!workers.length) {
-        list.innerHTML = '<li class="muted">aucun worker connecté</li>';
-        return;
-      }
-      for (const w of workers) {
-        const state = !w.alive ? "down" : w.paused ? "paused" : w.busy_with ? "busy" : "idle";
-        const text = { down: "injoignable", paused: w.pause_reason || "en pause",
-          busy: "occupé", idle: "disponible" }[state];
-        const li = document.createElement("li");
-        li.title = w.plan;
-        li.innerHTML = `<div><span class="dot ${state}"></span><span class="worker-name"></span></div>
-          <div class="worker-detail"></div>`;
-        li.querySelector(".worker-name").textContent = w.name;
-        li.querySelector(".worker-detail").textContent =
-          `${text} · ${w.roles.join(", ")} · ${w.completed} tâche(s)`;
-        list.appendChild(li);
-      }
-    } catch (_) {
-      /* application momentanément injoignable : on réessaie */
+  // --- Machines : état, charge en direct, activation ----------------------------------------
+
+  let lastWorkers = [];
+  const machineEls = new Map();
+
+  /** Workers regroupés par machine (voies d'une même machine ensemble). */
+  function machinesOf(workers) {
+    const groups = new Map();
+    for (const w of workers) {
+      const key = w.host || w.name.split(".")[0];
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(w);
     }
+    return [...groups.entries()].map(([key, list]) => {
+      list.sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name));
+      const main = list.find((w) => w.metrics) || list[0];
+      return { key, list, main, name: list[0].name, enabled: list.some((w) => w.enabled) };
+    });
+  }
+
+  function workerState(w) {
+    if (!w.alive) return "down";
+    if (!w.enabled) return "off";
+    if (w.paused) return "paused";
+    return w.busy_with ? "busy" : "idle";
+  }
+
+  const STATE_TEXT = { down: "injoignable", off: "désactivé", paused: "en pause",
+    busy: "occupé", idle: "disponible" };
+
+  function gb(mib) {
+    return (mib / 1024).toFixed(1).replace(".", ",");
+  }
+
+  function machineElement(key) {
+    if (machineEls.has(key)) return machineEls.get(key);
+    const li = document.createElement("li");
+    li.className = "machine";
+    li.innerHTML = `
+      <div class="machine-head">
+        <span class="dot"></span><span class="machine-name"></span>
+        <label class="switch" title="Activer ou désactiver cette machine">
+          <input type="checkbox"><span class="slider"></span></label>
+      </div>
+      <div class="gauges"></div>
+      <canvas class="spark" height="34"></canvas>
+      <div class="worker-lines"></div>`;
+    li.querySelector("input").addEventListener("change", (e) => toggleMachine(key, e.target));
+    machineEls.set(key, li);
+    return li;
+  }
+
+  async function toggleMachine(key, input) {
+    const m = machinesOf(lastWorkers).find((x) => x.key === key);
+    if (!m) return;
+    input.disabled = true;
+    try {
+      for (const w of m.list) {
+        await api(`/workers/${encodeURIComponent(w.name)}/enabled`,
+          { method: "PUT", body: JSON.stringify({ enabled: input.checked }) });
+      }
+      toast(input.checked ? `${m.name} activée` : `${m.name} désactivée : plus aucune nouvelle tâche`);
+    } catch (e) {
+      toast(`Impossible : ${e.message}`, true);
+    } finally {
+      input.disabled = false;
+      refreshWorkers();
+    }
+  }
+
+  function gauge(label, pct, text, cls) {
+    const v = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+    const level = v >= 90 ? "high" : v >= 70 ? "mid" : "";
+    return `<div class="gauge ${cls}"><span class="g-label">${label}</span>
+      <span class="g-bar"><span class="g-fill ${level}" style="width:${v}%"></span></span>
+      <span class="g-value">${text}</span></div>`;
+  }
+
+  function renderGauges(el, m) {
+    if (!m) {
+      el.innerHTML = '<div class="muted small">charge non disponible</div>';
+      return;
+    }
+    let html = gauge("CPU", m.cpu, `${Math.round(m.cpu)} %`, "cpu")
+      + gauge("RAM", 100 * m.ram_used_mib / m.ram_total_mib,
+        `${gb(m.ram_used_mib)} / ${gb(m.ram_total_mib)} Go`, "ram");
+    if (m.gpu != null) {
+      html += gauge("GPU", m.gpu, `${Math.round(m.gpu)} %${m.gpu_temp != null ? ` · ${Math.round(m.gpu_temp)} °C` : ""}`, "gpu");
+    }
+    if (m.vram_total_mib) {
+      html += gauge("VRAM", 100 * m.vram_used_mib / m.vram_total_mib,
+        `${gb(m.vram_used_mib)} / ${gb(m.vram_total_mib)} Go`, "vram");
+    }
+    el.innerHTML = html;
+  }
+
+  const SPARK = [["cpu", 0, "#5cc98a"], ["gpu", 2, "#6aa9ff"], ["vram", 3, "#b39ddb"]];
+
+  function drawSpark(cv, history) {
+    const w = cv.clientWidth;
+    if (!w) return;
+    if (cv.width !== w) cv.width = w;
+    const h = cv.height;
+    const c = cv.getContext("2d");
+    c.clearRect(0, 0, w, h);
+    c.fillStyle = "rgba(255,255,255,.03)";
+    c.fillRect(0, 0, w, h);
+    const n = 80;
+    for (const [, idx, color] of SPARK) {
+      c.strokeStyle = color;
+      c.lineWidth = 1.5;
+      c.beginPath();
+      let started = false;
+      history.forEach((row, i) => {
+        const v = row[idx];
+        if (v == null) return;
+        const x = w - (history.length - 1 - i) * (w / (n - 1));
+        const y = h - 2 - (v / 100) * (h - 4);
+        if (started) c.lineTo(x, y); else { c.moveTo(x, y); started = true; }
+      });
+      c.stroke();
+    }
+  }
+
+  async function refreshWorkers() {
+    let workers;
+    try {
+      workers = await api("/workers");
+    } catch (_) {
+      return; /* application momentanément injoignable : on réessaie */
+    }
+    lastWorkers = workers;
+    const list = $("#workers");
+    if (!workers.length) {
+      machineEls.clear();
+      list.innerHTML = '<li class="muted">aucune machine connectée</li>';
+      return;
+    }
+    const machines = machinesOf(workers);
+    const keys = new Set(machines.map((m) => m.key));
+    for (const [key, el] of machineEls) if (!keys.has(key)) { el.remove(); machineEls.delete(key); }
+    const empty = list.querySelector(".muted");
+    if (empty) empty.remove();
+    for (const m of machines) {
+      const li = machineElement(m.key);
+      if (li.parentNode !== list) list.appendChild(li);
+      const states = m.list.map(workerState);
+      const state = ["busy", "idle", "paused", "off", "down"].find((s) => states.includes(s));
+      li.classList.toggle("disabled", !m.enabled);
+      li.querySelector(".dot").className = `dot ${state}`;
+      li.querySelector(".machine-name").textContent = m.name;
+      li.title = [m.key, ...m.list.map((w) => w.plan)].filter(Boolean).join("\n");
+      const input = li.querySelector("input");
+      if (!input.disabled) input.checked = m.enabled;
+      renderGauges(li.querySelector(".gauges"), m.main.alive ? m.main.metrics : null);
+      drawSpark(li.querySelector(".spark"), m.main.history || []);
+      li.querySelector(".worker-lines").innerHTML = m.list.map((w) => {
+        const st = workerState(w);
+        const text = st === "paused" ? (w.pause_reason || "en pause") : STATE_TEXT[st];
+        return `<div class="worker-detail"><span class="dot ${st}"></span>${escapeHtml(w.name)} · `
+          + `${escapeHtml(text)} · ${w.roles.join(", ")} · ${w.completed} tâche(s)</div>`;
+      }).join("");
+    }
+  }
+
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
+      '"': "&quot;", "'": "&#39;" })[ch]);
   }
 
   // --- Démarrage -------------------------------------------------------------------------
@@ -1256,7 +1542,7 @@
     await refreshList();
     refreshGallery();
     refreshWorkers();
-    setInterval(refreshWorkers, 3000);
+    setInterval(refreshWorkers, 1500);
   }
 
   start().catch((e) => toast(`Démarrage impossible : ${e.message}`, true));

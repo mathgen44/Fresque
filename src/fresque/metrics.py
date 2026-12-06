@@ -9,6 +9,48 @@ import psutil
 MIB = 1024 * 1024
 
 
+class SystemSampler:
+    """Charge de la machine, mesurée pour l'affichage en direct : CPU, RAM, GPU, VRAM.
+
+    Mesures globales (toute la machine, pas seulement Fresque). Le GPU est lu par NVML ;
+    sans GPU NVIDIA, les champs GPU restent vides."""
+
+    def __init__(self):
+        psutil.cpu_percent(None)  # la première mesure sert de point de départ
+        self._handle = None
+        self._nvml_failed = False
+
+    def _gpu(self):
+        if self._handle is None and not self._nvml_failed:
+            try:
+                import pynvml
+
+                pynvml.nvmlInit()
+                self._handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            except Exception:
+                self._nvml_failed = True
+        return self._handle
+
+    def sample(self) -> dict:
+        vm = psutil.virtual_memory()
+        out = {"cpu": psutil.cpu_percent(None), "ram_used_mib": (vm.total - vm.available) // MIB,
+               "ram_total_mib": vm.total // MIB}
+        handle = self._gpu()
+        if handle is not None:
+            import pynvml
+
+            try:
+                mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                out["gpu"] = float(pynvml.nvmlDeviceGetUtilizationRates(handle).gpu)
+                out["vram_used_mib"] = mem.used // MIB
+                out["vram_total_mib"] = mem.total // MIB
+                out["gpu_temp"] = float(pynvml.nvmlDeviceGetTemperature(
+                    handle, pynvml.NVML_TEMPERATURE_GPU))
+            except pynvml.NVMLError:
+                pass
+        return out
+
+
 def peak_ram_mib() -> int:
     """Pic de mémoire résidente du processus depuis son démarrage."""
     if sys.platform == "win32":

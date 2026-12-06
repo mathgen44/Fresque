@@ -23,9 +23,13 @@ Ce module ne dépend pas de PyTorch.
 # annotations des routes, dont certains types sont importés dans `create_app`.
 import asyncio
 import contextlib
+import json
+import logging
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from fresque.protocol import (
     API_PREFIX,
@@ -33,6 +37,7 @@ from fresque.protocol import (
     GenerateRequest,
     Heartbeat,
     JobView,
+    Metrics,
     State,
     StepKind,
     TaskAssignment,
@@ -43,6 +48,9 @@ from fresque.protocol import (
     job_steps,
     output_blob_id,
 )
+
+METRICS_HISTORY = 80  # ~2 minutes à une mesure toutes les 1,5 s
+METRICS_STALE_S = 10.0
 
 # Durées par défaut tant qu'un worker n'a rien mesuré (s).
 DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0,
@@ -93,6 +101,9 @@ class WorkerState:
     busy_with: str | None = None
     completed: int = 0
     waiter: asyncio.Future | None = None
+    metrics: Metrics | None = None
+    metrics_at: float = 0.0
+    history: deque = field(default_factory=lambda: deque(maxlen=METRICS_HISTORY))
 
     @property
     def models(self) -> set[str]:
@@ -123,8 +134,18 @@ class Coordinator:
         job_ttl_s: float = 3600.0,
         clock=time.monotonic,
         outputs_dir=None,
+        settings_file=None,
     ):
-        """`outputs_dir` : dossier où chaque image terminée est enregistrée (aucun si None)."""
+        """`outputs_dir` : dossier où chaque image terminée est enregistrée (aucun si None).
+        `settings_file` : réglages conservés d'un démarrage à l'autre (workers désactivés)."""
+        self.settings_file = Path(settings_file) if settings_file else None
+        self.disabled: set[str] = set()
+        if self.settings_file and self.settings_file.is_file():
+            try:
+                saved = json.loads(self.settings_file.read_text(encoding="utf-8"))
+                self.disabled = set(saved.get("disabled", []))
+            except (ValueError, OSError) as exc:
+                logging.getLogger("fresque").warning("réglages illisibles (%s)", exc)
         self.heartbeat_timeout_s = heartbeat_timeout_s
         self.lease_timeout_s = lease_timeout_s
         self.max_attempts = max_attempts
@@ -224,6 +245,43 @@ class Coordinator:
             w.reg.estimates.update(hb.estimates)
         self._dispatch()
 
+    def metrics(self, name: str, m: Metrics) -> None:
+        w = self._worker(name)
+        w.metrics, w.metrics_at = m, self.clock()
+
+        def pct(used, total):
+            return round(100 * used / total, 1) if used is not None and total else None
+
+        w.history.append([m.cpu, pct(m.ram_used_mib, m.ram_total_mib), m.gpu,
+                          pct(m.vram_used_mib, m.vram_total_mib)])
+
+    def set_enabled(self, name: str, enabled: bool) -> list[str]:
+        """Active ou désactive un worker et ses voies (`<nom>.encodage`…). Un worker
+        désactivé termine sa tâche en cours puis n'en reçoit plus. Conservé d'un
+        démarrage à l'autre. Renvoie les workers concernés."""
+        names = sorted(n for n in {*self.workers, *self.disabled}
+                       if n == name or n.startswith(name + "."))
+        if not names:
+            raise CoordinatorError(404, f"worker inconnu : {name}")
+        for n in names:
+            if enabled:
+                self.disabled.discard(n)
+            else:
+                self.disabled.add(n)
+        self._save_settings()
+        self._dispatch()
+        return names
+
+    def _save_settings(self) -> None:
+        if self.settings_file is None:
+            return
+        try:
+            self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+            self.settings_file.write_text(
+                json.dumps({"disabled": sorted(self.disabled)}, indent=1), encoding="utf-8")
+        except OSError as exc:
+            logging.getLogger("fresque").warning("réglages non enregistrés (%s)", exc)
+
     def alive(self, w: WorkerState) -> bool:
         return self.clock() - w.last_seen <= self.heartbeat_timeout_s
 
@@ -231,7 +289,10 @@ class Coordinator:
         now = self.clock()
         return [
             WorkerView(
-                **w.reg.model_dump(), alive=self.alive(w), paused=w.paused,
+                **w.reg.model_dump(), enabled=w.reg.name not in self.disabled,
+                metrics=w.metrics if now - w.metrics_at <= METRICS_STALE_S else None,
+                history=list(w.history),
+                alive=self.alive(w), paused=w.paused,
                 pause_reason=w.pause_reason, busy_with=w.busy_with,
                 last_seen_s=round(now - w.last_seen, 1), completed=w.completed,
             )
@@ -380,7 +441,7 @@ class Coordinator:
         now = self.clock()
         available_at: dict[str, float] = {}
         for name, w in self.workers.items():
-            if not self.alive(w) or w.paused:
+            if not self.alive(w) or w.paused or name in self.disabled:
                 continue
             if w.waiting:
                 available_at[name] = now
@@ -528,18 +589,20 @@ class Coordinator:
 
 
 def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outputs_dir=None,
-               inputs_dir=None):
+               inputs_dir=None, settings_file=None):
     """Application HTTP : API du coordinateur, de l'éditeur, et page web de l'éditeur.
     `workflows_dir` : dossier des workflows enregistrés (défaut : ./workflows).
     `outputs_dir` : dossier où les images sont enregistrées (défaut : aucun).
     `inputs_dir` : dossier des images envoyées (références ; défaut : ./inputs)."""
-    from fastapi import FastAPI, HTTPException, Query, Request, Response
+    from typing import Annotated
+
+    from fastapi import Body, FastAPI, HTTPException, Query, Request, Response
     from fastapi.responses import JSONResponse
 
     from fresque import __version__
     from fresque.protocol import META_HEADER
 
-    coord = coordinator or Coordinator()
+    coord = coordinator or Coordinator(settings_file=settings_file)
     if outputs_dir is not None:
         coord.outputs_dir = outputs_dir
 
@@ -607,6 +670,16 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
     @app.post(f"{API_PREFIX}/workers/{{name}}/heartbeat", status_code=204, tags=["workers"])
     def heartbeat(name: str, hb: Heartbeat):
         coord.heartbeat(name, hb)
+
+    @app.post(f"{API_PREFIX}/workers/{{name}}/metrics", status_code=204, tags=["workers"],
+              summary="Charge de la machine (CPU, RAM, GPU, VRAM)")
+    def metrics(name: str, m: Metrics):
+        coord.metrics(name, m)
+
+    @app.put(f"{API_PREFIX}/workers/{{name}}/enabled", tags=["workers"],
+             summary="Activer ou désactiver un worker (et ses voies)")
+    def set_enabled(name: str, enabled: Annotated[bool, Body(embed=True)]):
+        return {"workers": coord.set_enabled(name, enabled), "enabled": enabled}
 
     @app.post(f"{API_PREFIX}/workers/{{name}}/lease", tags=["workers"],
               response_model=TaskAssignment, responses={204: {"description": "rien à faire"}})
@@ -771,10 +844,27 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
 
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(web / "index.html")
+        # Adresses des scripts et styles marquées de leur date de modification : un
+        # navigateur qui garde une ancienne version en cache charge la nouvelle.
+        from fastapi.responses import HTMLResponse
+
+        html = (web / "index.html").read_text(encoding="utf-8")
+        for asset in ("app.css", "app.js"):
+            stamp = int((web / asset).stat().st_mtime)
+            html = html.replace(f"/ui/{asset}\"", f"/ui/{asset}?v={stamp}\"")
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     if coord.outputs_dir is not None:
         app.mount("/outputs", StaticFiles(directory=coord.outputs_dir, check_dir=False),
                   name="outputs")
 
     app.mount("/ui", StaticFiles(directory=web), name="ui")
+
+    @app.middleware("http")
+    async def revalidate_ui(request: Request, call_next):
+        # Page et scripts de l'éditeur : toujours revalidés (ETag), pour qu'une mise à
+        # jour de l'application soit prise en compte sans vider le cache du navigateur.
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/ui/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response

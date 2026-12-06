@@ -191,8 +191,12 @@ def _cmd_coordinator(args: argparse.Namespace) -> int:
     print(f"Coordinateur sur http://{host}:{port} (API : /docs)")
     print(f"Images enregistrées dans {cfg.outputs_path.resolve()}")
     uvicorn.run(create_app(workflows_dir=cfg.workflows_path, outputs_dir=cfg.outputs_path,
-                           inputs_dir=cfg.inputs_path),
-                host=host, port=port, log_level="warning")
+                           inputs_dir=cfg.inputs_path,
+                           settings_file=cfg.cache_path / "settings.json"),
+                host=host, port=port, log_level="warning",
+                # Plus long que l'intervalle des battements de cœur : sinon le serveur
+                # ferme la connexion au moment où le worker la réutilise (WinError 10053).
+                timeout_keep_alive=30)
     return 0
 
 
@@ -296,6 +300,22 @@ def _cmd_worker(args: argparse.Namespace) -> int:
     return 0
 
 
+def _open_when_ready(url: str, timeout_s: float = 60.0) -> None:
+    """Ouvre l'éditeur dans le navigateur dès que l'application répond."""
+    import time
+    import urllib.request
+    import webbrowser
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url + "v1/workers", timeout=2):
+                break
+        except OSError:
+            time.sleep(0.5)
+    webbrowser.open(url)
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     """L'application complète dans un seul processus : coordinateur (API) et worker
     local. Les autres machines la rejoignent avec `fresque worker --coordinator`."""
@@ -320,12 +340,19 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
         threading.Thread(target=local_worker, name="worker-local", daemon=True).start()
     shown = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host
+    if args.open:
+        threading.Thread(target=_open_when_ready, args=(f"http://{shown}:{port}/",),
+                         daemon=True).start()
     print(f"Fresque sur http://{shown}:{port} (API : /docs)"
           f"{'' if host == '127.0.0.1' else ' — accessible depuis le réseau local'}")
     print(f"Images enregistrées dans {cfg.outputs_path.resolve()}")
     uvicorn.run(create_app(workflows_dir=cfg.workflows_path, outputs_dir=cfg.outputs_path,
-                           inputs_dir=cfg.inputs_path),
-                host=host, port=port, log_level="warning")
+                           inputs_dir=cfg.inputs_path,
+                           settings_file=cfg.cache_path / "settings.json"),
+                host=host, port=port, log_level="warning",
+                # Plus long que l'intervalle des battements de cœur : sinon le serveur
+                # ferme la connexion au moment où le worker la réutilise (WinError 10053).
+                timeout_keep_alive=30)
     return 0
 
 
@@ -442,6 +469,8 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--port", type=int, help="port (défaut : configuration)")
     sv.add_argument("--no-worker", action="store_true",
                     help="ne pas calculer sur cette machine (coordination seule)")
+    sv.add_argument("--open", action="store_true",
+                    help="ouvrir l'éditeur dans le navigateur une fois l'application prête")
     add_worker_args(sv)
     sv.set_defaults(func=_cmd_serve)
 

@@ -147,6 +147,9 @@ class Run:
     jobs: dict[str, list[str]] = field(default_factory=dict)  # nœud terminal → jobs
 
 
+MAX_IMAGES_PER_RUN = 1000
+
+
 class Runs:
     """Lance les workflows sur le coordinateur et en résume l'état nœud par nœud."""
 
@@ -162,6 +165,10 @@ class Runs:
             outputs = compile_workflow(wf)
         finally:
             nodes.UPLOADS.reset(token)
+        total = sum(len(out.requests) for out in outputs.values())
+        if total > MAX_IMAGES_PER_RUN:
+            raise CompileError(f"{total} images demandées : au plus {MAX_IMAGES_PER_RUN} "
+                               "par lancement")
         run = Run(uuid.uuid4().hex[:12], time.time(), outputs)
         for terminal, out in outputs.items():
             run.jobs[terminal] = [self.coord.submit(req).id for req in out.requests]
@@ -199,6 +206,11 @@ class Runs:
             preview = next((t for job in jobs for t in job.tasks
                             if t.kind == StepKind.DENOISE and t.state == State.RUNNING
                             and t.preview is not None), None)
+            if out.batch_node:  # lot d'images : combien sont traitées
+                bst = statuses.setdefault(out.batch_node, NodeStatus())
+                for job in jobs:
+                    _accumulate(bst, job.state, None,
+                                1.0 if job.state == State.DONE else None)
             # Nœud terminal : les jobs et leurs images.
             st = statuses.setdefault(terminal, NodeStatus())
             if preview is not None:

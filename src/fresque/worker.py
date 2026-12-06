@@ -200,6 +200,8 @@ class Worker:
         leader: Worker | None = None,
         analyzer_factory=None,
         loras_provider=None,
+        sampler=None,
+        metrics_s: float = 1.5,
     ):
         """`estimates_file` : durées mesurées, conservées d'un démarrage à l'autre pour
         que le coordinateur répartisse correctement dès la première tâche.
@@ -257,6 +259,14 @@ class Worker:
         self._release_pending = False
         self._exec_lock = self.gate.gpu  # étape sur le GPU ↔ libération de la VRAM
         self._stop = threading.Event()
+        # Charge de la machine (CPU, RAM, GPU, VRAM) : envoyée par le worker principal
+        # seulement (une voie secondaire est sur la même machine).
+        self.metrics_s = metrics_s
+        self._sampler = sampler
+        if self._sampler is None and leader is None:
+            from fresque.metrics import SystemSampler
+
+            self._sampler = SystemSampler()
 
     @property
     def engine(self):
@@ -365,6 +375,21 @@ class Worker:
             self.register()
         else:
             r.raise_for_status()
+
+    def send_metrics(self) -> None:
+        if self._sampler is None:
+            return
+        r = self.http.post(self._url(f"/workers/{self.reg.name}/metrics"),
+                           json=self._sampler.sample())
+        if r.status_code != 404:  # inconnu : le battement de cœur réenregistre
+            r.raise_for_status()
+
+    def _metrics_loop(self) -> None:
+        while not self._stop.wait(self.metrics_s):
+            try:
+                self.send_metrics()
+            except Exception as exc:
+                log.debug("mesures non envoyées : %s", exc)
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(self.heartbeat_s):
@@ -604,6 +629,8 @@ class Worker:
                 log.warning("coordinateur injoignable (%s), nouvel essai dans 2 s", exc)
                 time.sleep(2)
         threading.Thread(target=self._heartbeat_loop, daemon=True).start()
+        if self._sampler is not None:
+            threading.Thread(target=self._metrics_loop, daemon=True).start()
         while not self._stop.is_set():
             try:
                 self.run_once()
