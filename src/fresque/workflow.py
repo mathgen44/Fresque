@@ -127,6 +127,8 @@ class NodeStatus(BaseModel):
     images: list[str] = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)  # images enregistrées sur disque
     error: str | None = None
+    preview: str | None = None  # aperçu de l'image en cours de débruitage
+    analyses: list[dict] = Field(default_factory=list)  # analyses des visages terminées
 
 
 class RunView(BaseModel):
@@ -185,13 +187,22 @@ class Runs:
             # Nœuds d'étape : les tâches correspondantes de chaque job.
             for kind, node_id in out.step_nodes.items():
                 st = statuses.setdefault(node_id, NodeStatus())
-                index = list(StepKind).index(kind)
                 for job in jobs:
-                    task = job.tasks[index]
+                    task = next((t for t in job.tasks if t.kind == kind), None)
+                    if task is None:
+                        continue
                     _accumulate(st, task.state, task.worker,
                                 1.0 if task.state == State.DONE else task.progress)
+                    if kind == StepKind.ANALYZE and job.analysis is not None:
+                        st.analyses.append(job.analysis)
+            # Aperçu du débruitage en cours, affiché dans le nœud terminal.
+            preview = next((t for job in jobs for t in job.tasks
+                            if t.kind == StepKind.DENOISE and t.state == State.RUNNING
+                            and t.preview is not None), None)
             # Nœud terminal : les jobs et leurs images.
             st = statuses.setdefault(terminal, NodeStatus())
+            if preview is not None:
+                st.preview = f"{API_PREFIX}/tasks/{preview.id}/preview?n={preview.preview_n}"
             for job in jobs:
                 _accumulate(st, job.state, None, 1.0 if job.state == State.DONE else None)
                 if job.state == State.DONE:

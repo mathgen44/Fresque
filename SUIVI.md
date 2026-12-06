@@ -62,7 +62,8 @@ Une seule machine peut tenir les deux rôles, coordinateur et worker.
 Les workflows ne manipulent que des étapes logiques. Le planificateur décide où et comment chacune s'exécute.
 
 - Base : `LoadModel`, `EncodePrompt`, `Denoise`, `DecodeVAE`, `SaveImage`
-- Plus tard : `ReferenceImages` (multi-référence), `FaceAnalyze`, `SimilarityScore`, `Upscale`
+- Phase 4 : `LoadImage` (références), `Composition`, `TryOn`, `FaceAnalyze` (visages et ressemblance)
+- Plus tard : `Upscale`
 
 ### 3.2 Planificateur
 - Profil matériel de chaque worker : VRAM libre, compute capability, RAM, nombre de cœurs
@@ -137,13 +138,13 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - [x] Choix entre LiteGraph.js et React Flow → **LiteGraph.js 0.7.18**, intégré au dépôt (aucune compilation, fonctionne hors ligne)
 - [x] Déclaration des nœuds côté Python et export du schéma (`@node`, `GET /v1/nodes`)
 - [x] Éditeur web : créer, enregistrer et lancer un workflow (servi par l'application sur `/`)
-- [~] Suivi en direct : progression, aperçu, worker utilisé (état, worker et progression par nœud, image finale dans le nœud ; aperçu des latents en cours de débruitage à faire)
+- [x] Suivi en direct : progression, aperçu, worker utilisé (état, worker et progression par nœud, aperçu de l'image prédite à chaque étape du débruitage, image finale dans le nœud)
 
 ### Phase 4 — Nœuds avancés
 - [x] Multi-référence (plusieurs images d'entrée) — édition d'image et jusqu'à 4 références
-- [ ] Analyse de visages et score de similarité (CPU)
-- [ ] Compositions multi-sujets
-- [ ] Transfert de vêtement / essayage virtuel
+- [x] Analyse de visages et score de similarité (CPU) — OpenCV YuNet + SFace, étape « analyze »
+- [x] Compositions multi-sujets — nœud « Composition multi-sujets », exemple dans `workflows/`
+- [x] Transfert de vêtement / essayage virtuel — nœud « Essayage virtuel », exemple dans `workflows/`
 
 ### Phase 5 — Finitions
 - [ ] Authentification
@@ -160,8 +161,8 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Quelle latence réseau accepter entre les étapes réparties ?
 - Faut-il proposer l'import des workflows ComfyUI (format JSON API) ?
 - Modèles : FLUX.2 dev (encodeur Mistral), VAE au format d'origine, utilisation directe des poids FP8 sans requantification (Ada/Blackwell), téléchargement depuis l'éditeur.
-- Éditeur : aperçu des latents pendant le débruitage — peu utile avec Klein 4B (4 étapes, ~2,4 s) ; à reprendre avec un modèle à 20 étapes ou plus.
-- Graphe généralisé : aujourd'hui chaque chemin vers « Enregistrer l'image » devient un job encode → denoise → decode ; les nœuds de la Phase 4 (multi-référence, visages) demanderont un DAG de tâches quelconque.
+- Graphe généralisé : chaque chemin vers « Enregistrer l'image » devient un job encode → denoise → decode (→ analyze) ; enchaîner des générations (sortie d'un job comme référence d'un autre, garder la meilleure ressemblance sur N images) demandera un DAG de tâches quelconque.
+- Licences : le score de ressemblance SFace (Apache 2.0) est moins précis qu'ArcFace (InsightFace, modèles non commerciaux) ; suffisant pour trier, pas pour de l'identification.
 - Persistance de la file (SQLite) pour survivre à un redémarrage de l'application ?
 - Pare-feu Windows : autoriser le port 8420 en entrée sur le PC pour qu'ALI rejoigne l'application.
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
@@ -182,6 +183,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | Encodeur INT8 + transformer FP8 natif, poids depuis le cache | 1024×1024 | 4 | 2,70 s (1re : 3,75 s) | 10,3 Go (réservé 12,2 Go) | 5,0 Go | Chargement 11,4 s (17,0 s avec quantification). Images identiques au pixel près au chemin sans cache. |
 | 2026-12-06 | Milieu (5070 Ti 16 Go) | **FLUX.2 Klein 9B** (fichiers ComfyUI FP8 / NVFP4) | Encodeur Qwen3-8B **CPU BF16** (9800X3D) + transformer FP8 natif, tuiles VAE 512 | 1024×1024 | 4 | **5,4 s** (débruitage 4,9 + VAE 0,5 ; prompt nouveau : +3,1 s) | 10,3 Go (réservé 11,3 Go) | 17 Go (31 Go au premier chargement) | Chargement 13 s depuis le cache (99 s la première fois). Encodeur INT8 sur GPU en offload : même temps sur un prompt nouveau (9,4 s), le plan CPU garde la VRAM libre. |
 | 2026-12-06 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 9B, **voie d'encodage** | Encodeur Qwen3-8B CPU BF16 + transformer FP8 natif, tuiles VAE 512 | 1024×1024 | 4 | **6,31 s** sur 8 prompts nouveaux (régime établi ~5,9 s), contre 8,91 s sans voie (−29 %) | — | — | Le CPU encode le prompt suivant (2,8 s) pendant que le GPU débruite (5,2 s, non ralenti). Klein 4B dans les mêmes conditions (encodeur CPU) : 3,55 s/image. |
+| 2026-12-06 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 9B, **essayage virtuel** (2 références) | Encodeur CPU BF16 + transformer FP8 natif | 832×1216 | 4 | **12,6–13,8 s** (débruitage), contre 32 à 140 s avant | ~13,8 Go sur 14,5 libres | — | Références réduites selon la VRAM libre (832×1216 → 672×976). Sans cela, ~12 500 jetons : 13,3 Go alloués, 15,6–16,3 Go réservés, débordement en RAM partagée. Mesure sur Klein 9B : 0,25 Mpx/réf 8,1 s ; 0,5 Mpx 10,4 s ; 1 Mpx 63,6 s. Ressemblance du visage conservée : 0,96. Analyse des visages : 0,06–0,27 s sur la voie CPU. |
 | 2026-12-06 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B + **références** | Encodeur INT8 + transformer FP8 natif | 1024×1024 | 4 | 7,0 s (1 référence) ; 14,1 s (2 références) | — | — | Chaque référence ≈ 4 000 jetons de plus dans le transformer. |
 | 2026-12-05 | Entrée (3070 8 Go, Linux) | FLUX.2 Klein 4B | Encodeur INT8 + transformer INT8, tuiles VAE 512 | 1024×1024 | 4 | **4,96 s** (débruitage 4,22 + VAE 0,73 ; 1re : 7,8 s) | 4,5 Go (réservé 5,4 Go) | 9,0 Go | Stratégie `offload` prévue par le planificateur et confirmée. Chargement 8,2 s depuis le cache (17,1 s avec quantification). Prompt nouveau : ~+3 s (va-et-vient encodeur / transformer). |
 | 2026-12-05 | Entrée (3070 8 Go, Linux) | FLUX.2 Klein 4B | Encodeur **CPU FP32** (5800X) + transformer INT8, tuiles VAE 512 | 1024×1024 | 4 | 4,98 s (prompt nouveau : 11,6 s) | 4,5 Go (réservé 5,4 Go) | 16,8 Go | Encodage CPU 6,3 s par prompt nouveau, contre +3,4 s en offload (8,4 s). Identique à chaud. Chargement 4,8 s. |
@@ -242,6 +244,8 @@ Simulation (32 jobs, durées mesurées) : PC seul 3,10 s/image ; PC + ALI 2,42�
 | 2026-12-06 | Phase 4 : édition d'image et multi-référence. Nœud « Charger une image » (entrée de type référence), jusqu'à 4 références facultatives sur le Débruitage, case « taille de la référence » (cadrage de la première image, 1 Mpx, multiple de 16). Images envoyées vérifiées et rangées dans `inputs/` sans doublon ; envoi par bouton, glisser-déposer, collage, ou depuis la galerie (retoucher un résultat). Pendant un débruitage avec références, l'encodeur libère la VRAM. Klein 4B sur 5070 Ti : 7 s avec une référence, 14 s avec deux (contre 2,7 s sans). |
 | 2026-12-06 | Confort de l'éditeur : galerie complète (paramètres lus dans les PNG, recherche dans les prompts, pages ; Réutiliser les paramètres — vérifié : l'image refaite est identique au pixel près, changement de modèle compris —, Retoucher, Ouvrir, Copier le prompt), annuler / rétablir (Ctrl+Z, Ctrl+Y, historique par onglet), onglets de workflows conservés dans le navigateur (reprise de l'ancien brouillon). |
 | 2026-12-06 | Voie d'encodage : quand le worker tient l'encodage et d'autres rôles, une seconde voie (`<nom>.encodage`, enregistrée à part) partage son moteur et encode le prompt suivant sur le CPU pendant que le GPU débruite. Moteur partagé : étapes simultanées, changement de modèle exclusif, une seule étape à la fois sur le GPU (encodeur sur GPU : la voie attend son tour). Résultats intermédiaires partagés en mémoire et transfert gratuit entre workers d'une même machine (`host`). La voie suit la pause du poste partagé. Désactivable par `--no-encode-lane`. Klein 9B sur la 5070 Ti, 8 prompts nouveaux : 8,91 → 6,31 s/image. |
+| 2026-12-06 | Suivi en direct : à chaque étape du débruitage, le worker envoie un aperçu JPEG (256 px) de l'image *prédite* x₀ = x_t − σ·v (les latents x_t restent du bruit jusqu'à la dernière des 4 étapes), obtenu par une projection linéaire 128 canaux → RGB ajustée sur 10 images (moindres carrés), sans VAE ; l'éditeur l'affiche dans « Enregistrer l'image » jusqu'à l'image finale. |
+| 2026-12-06 | Phase 4 terminée. Analyse des visages sur CPU (OpenCV : YuNet + SFace, Apache 2.0, modèles téléchargés au premier usage et vérifiés par SHA-256) : nouvelle étape facultative « analyze » après le décodage, sans modèle de génération, prise par la voie d'encodage ; nœud « Analyse des visages » (nombre de visages, ressemblance avec une référence, seuil 0,363). Nœuds « Composition multi-sujets » et « Essayage virtuel » : le conditionnement porte ses images, numérotées dans le prompt (« image 1 »…), avant les références du débruitage (4 en tout). Exemples `Essayage virtuel` et `Composition multi-sujets` dans `workflows/`. Références dimensionnées selon la VRAM libre au moment du débruitage (coût mesuré : ~93 o par jeton et par unité de largeur du transformer, réserve ×1,5) : essayage sur Klein 9B 32–140 s → 13 s. |
 
 ---
 

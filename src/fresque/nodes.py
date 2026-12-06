@@ -191,18 +191,20 @@ class Model:
 
 
 @dataclass(frozen=True)
-class Conditioning:
-    model: Model
-    prompt: str
-    node_id: str
-
-
-@dataclass(frozen=True)
 class Reference:
     image_id: str
     width: int
     height: int
     node_id: str
+
+
+@dataclass(frozen=True)
+class Conditioning:
+    model: Model
+    prompt: str
+    node_id: str
+    # Images citées par le prompt (« image 1 », « image 2 »…) : composition, essayage.
+    references: tuple[Reference, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -219,9 +221,18 @@ class Latent:
 
 
 @dataclass(frozen=True)
+class FaceCheck:
+    """Analyse des visages demandée sur l'image (avec ou sans visage de référence)."""
+
+    node_id: str
+    reference: Reference | None = None
+
+
+@dataclass(frozen=True)
 class Image:
     latent: Latent
     node_id: str
+    faces: FaceCheck | None = None
 
 
 @dataclass
@@ -237,6 +248,7 @@ class Output:
 # --- Nœuds de base -------------------------------------------------------------------
 
 DEFAULT_MODEL = "black-forest-labs/FLUX.2-klein-4B"
+MAX_REFERENCES = 4
 
 
 @node("LoadModel", title="Modèle", category="Modèles",
@@ -306,7 +318,11 @@ def encode_prompt(_id, modele: Model, prompt: str):
 def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidage, graine,
             graine_aleatoire, images, taille_reference, reference_1=None, reference_2=None,
             reference_3=None, reference_4=None):  # graine_aleatoire : géré par l'éditeur
-    refs = tuple(r for r in (reference_1, reference_2, reference_3, reference_4) if r)
+    # Les images citées par le prompt d'abord (leur numéro est celui du prompt).
+    refs = conditionnement.references + tuple(
+        r for r in (reference_1, reference_2, reference_3, reference_4) if r)
+    if len(refs) > MAX_REFERENCES:
+        raise ValueError(f"au plus {MAX_REFERENCES} images de référence en tout")
     if refs and taille_reference:  # édition : même cadrage que l'image de départ
         largeur, hauteur = reference_size(refs[0])
     if largeur % 16 or hauteur % 16:
@@ -323,6 +339,94 @@ def decode_vae(_id, latent: Latent):
     return {"image": Image(latent, _id)}
 
 
+# --- Compositions et essayage (multi-référence) ----------------------------------------
+
+
+def _subjects(refs_and_texts) -> tuple[tuple[Reference, ...], list[str]]:
+    refs, lines = [], []
+    for ref, text in refs_and_texts:
+        if ref is None:
+            continue
+        refs.append(ref)
+        what = text.strip() or "the main subject"
+        lines.append(f"image {len(refs)}: {what}")
+    return tuple(refs), lines
+
+
+@node("Composition", title="Composition multi-sujets", category="Génération",
+      description="Réunit dans une même scène les sujets de plusieurs images (jusqu'à 4) : "
+                  "chacun est décrit puis cité par son numéro (« image 1 »…).",
+      inputs={"modele": (MODEL, "modèle"),
+              **{f"sujet_{i}": (REFERENCE, f"sujet {i}", i > 1) for i in range(1, 5)}},
+      outputs={"conditionnement": (CONDITIONING, "conditionnement")},
+      widgets=[
+          Text("scene", "scène", "the two subjects sitting together on a park bench in "
+               "autumn, natural light, photo", multiline=True),
+          *[Text(f"description_{i}", f"sujet {i}", "") for i in range(1, 5)],
+      ],
+      step=StepKind.ENCODE)
+def composition(_id, modele: Model, scene, description_1, description_2, description_3,
+                description_4, sujet_1, sujet_2=None, sujet_3=None, sujet_4=None):
+    refs, lines = _subjects([(sujet_1, description_1), (sujet_2, description_2),
+                             (sujet_3, description_3), (sujet_4, description_4)])
+    if not scene.strip():
+        raise ValueError("décrire la scène")
+    prompt = (
+        f"{scene.strip().rstrip('.')}. Subjects: " + "; ".join(lines) + ". "
+        "Keep each subject's identity, face, features, colors and proportions exactly as "
+        "in its reference image."
+    )
+    return {"conditionnement": Conditioning(modele, prompt, _id, refs)}
+
+
+@node("TryOn", title="Essayage virtuel", category="Génération",
+      description="Habille la personne de l'image 1 avec le vêtement de l'image 2 (et un "
+                  "second article facultatif), en gardant son visage, sa pose et le décor.",
+      inputs={"modele": (MODEL, "modèle"), "personne": (REFERENCE, "personne"),
+              "vetement": (REFERENCE, "vêtement"),
+              "vetement_2": (REFERENCE, "2e article", True)},
+      outputs={"conditionnement": (CONDITIONING, "conditionnement")},
+      widgets=[
+          Text("article", "vêtement", "the jacket"),
+          Text("article_2", "2e article", ""),
+          Text("consignes", "consignes", "", multiline=True),
+      ],
+      step=StepKind.ENCODE)
+def try_on(_id, modele: Model, personne: Reference, vetement: Reference, article, article_2,
+           consignes, vetement_2=None):
+    garment = article.strip() or "the garment"
+    items = f"{garment} from image 2"
+    refs = (personne, vetement)
+    if vetement_2 is not None:
+        refs += (vetement_2,)
+        items += f" and {article_2.strip() or 'the item'} from image 3"
+    prompt = (
+        f"The person from image 1 now wearing {items}. "
+        "Keep the face, identity, hairstyle, skin tone, body shape, pose, framing, lighting "
+        "and background of image 1 unchanged. Reproduce the clothing exactly: same cut, "
+        "colors, pattern, fabric texture, logos and details, fitted naturally to the body "
+        "with realistic folds."
+    )
+    if consignes.strip():
+        prompt += " " + consignes.strip()
+    return {"conditionnement": Conditioning(modele, prompt, _id, refs)}
+
+
+# --- Analyse ------------------------------------------------------------------------------
+
+
+@node("FaceAnalyze", title="Analyse des visages", category="Analyse",
+      description="Détecte les visages de l'image produite (CPU) ; avec une référence, "
+                  "mesure la ressemblance (au-delà de 0,36 : probablement la même personne).",
+      inputs={"image": (IMAGE, "image"), "reference": (REFERENCE, "visage de référence", True)},
+      outputs={"image": (IMAGE, "image")},
+      step=StepKind.ANALYZE)
+def face_analyze(_id, image: Image, reference: Reference | None = None):
+    if image.faces is not None:
+        raise ValueError("l'image est déjà analysée par un autre nœud")
+    return {"image": Image(image.latent, image.node_id, FaceCheck(_id, reference))}
+
+
 @node("SaveImage", title="Enregistrer l'image", category="Sorties",
       description="Lance la génération et affiche le résultat.",
       inputs={"image": (IMAGE, "image")},
@@ -334,12 +438,14 @@ def save_image(_id, image: Image, prefixe):
         GenerateRequest(prompt=cond.prompt, model=cond.model.name, width=lat.width,
                         height=lat.height, steps=lat.steps, guidance=lat.guidance,
                         seed=lat.seed + i, prefix=prefixe.strip() or "fresque",
-                        images=[ref.image_id for ref in lat.references])
+                        images=[ref.image_id for ref in lat.references],
+                        analyze_faces=image.faces is not None,
+                        face_reference=image.faces.reference.image_id
+                        if image.faces and image.faces.reference else None)
         for i in range(lat.count)
     ]
-    return Output(
-        requests=requests,
-        step_nodes={StepKind.ENCODE: cond.node_id, StepKind.DENOISE: lat.node_id,
-                    StepKind.DECODE: image.node_id},
-        prefix=prefixe,
-    )
+    step_nodes = {StepKind.ENCODE: cond.node_id, StepKind.DENOISE: lat.node_id,
+                  StepKind.DECODE: image.node_id}
+    if image.faces is not None:
+        step_nodes[StepKind.ANALYZE] = image.faces.node_id
+    return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe)

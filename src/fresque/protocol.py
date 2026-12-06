@@ -18,9 +18,17 @@ class StepKind(StrEnum):
     ENCODE = "encode"    # prompt → embeddings (safetensors)
     DENOISE = "denoise"  # embeddings → latents (safetensors)
     DECODE = "decode"    # latents → image (PNG)
+    ANALYZE = "analyze"  # image → analyse des visages (JSON), sur CPU, facultative
 
 
 STEP_ORDER = (StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE)
+# Étapes qui exécutent le modèle demandé (les autres n'en dépendent pas).
+MODEL_STEPS = frozenset(STEP_ORDER)
+
+
+def job_steps(request: GenerateRequest) -> tuple[StepKind, ...]:
+    """Étapes d'une génération : encode → denoise → decode, puis l'analyse si demandée."""
+    return STEP_ORDER + ((StepKind.ANALYZE,) if request.analyze_faces else ())
 
 
 class State(StrEnum):
@@ -48,6 +56,10 @@ class GenerateRequest(BaseModel):
     prefix: str = Field("fresque", min_length=1, max_length=60, pattern=r"^[\w .\-]+$")
     # Images de référence (identifiants d'images envoyées) : édition, multi-référence.
     images: list[str] = Field(default_factory=list, max_length=4)
+    # Analyse des visages de l'image produite ; avec `face_reference` (image envoyée),
+    # ressemblance avec le visage de cette référence.
+    analyze_faces: bool = False
+    face_reference: str | None = None
 
 
 class TaskView(BaseModel):
@@ -57,6 +69,7 @@ class TaskView(BaseModel):
     attempts: int = 0
     duration_s: float | None = None  # temps d'exécution déclaré par le worker
     progress: float | None = None  # 0 → 1 pendant l'exécution
+    preview_url: str | None = None  # aperçu de l'image pendant le débruitage
 
 
 class JobView(BaseModel):
@@ -69,6 +82,7 @@ class JobView(BaseModel):
     error: str | None = None
     image_url: str | None = None
     file: str | None = None  # chemin de l'image enregistrée, relatif au dossier des images
+    analysis: dict | None = None  # résultat de l'analyse des visages
 
 
 class WorkerRegistration(BaseModel):

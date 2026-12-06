@@ -20,6 +20,7 @@ from typing import Protocol
 from fresque.protocol import (
     API_PREFIX,
     META_HEADER,
+    MODEL_STEPS,
     Heartbeat,
     StepKind,
     TaskAssignment,
@@ -197,6 +198,7 @@ class Worker:
         models_provider=None,
         gate: EngineGate | None = None,
         leader: Worker | None = None,
+        analyzer_factory=None,
     ):
         """`estimates_file` : durées mesurées, conservées d'un démarrage à l'autre pour
         que le coordinateur répartisse correctement dès la première tâche.
@@ -206,13 +208,18 @@ class Worker:
         machine, relu régulièrement (un fichier déposé apparaît sans redémarrage).
 
         `gate`, `leader` : voie secondaire d'une machine (voir `encoder_lane`), qui
-        partage le moteur et suit la pause du worker principal."""
+        partage le moteur et suit la pause du worker principal.
+
+        `analyzer_factory()` : crée l'analyseur de visages (étape « analyze »), au
+        premier besoin."""
         import httpx
 
         self.base = coordinator_url.rstrip("/")
         self.reg = registration
         self.gate = gate or EngineGate(engine, registration.model)
         self.leader = leader
+        self.analyzer_factory = analyzer_factory or (leader.analyzer_factory if leader else None)
+        self._analyzer = None
         self.engine_factory = engine_factory
         self.models_provider = models_provider
         self._models_checked = 0.0
@@ -258,10 +265,11 @@ class Worker:
     def encoder_lane(self, *, suffix: str = ".encodage", client=None,
                      estimates_file=None) -> Worker:
         """Voie d'encodage de cette machine : un second worker, enregistré à part, qui
-        encode les prompts sur le CPU pendant que ce worker débruite sur le GPU. Ce
-        worker abandonne alors le rôle d'encodage."""
+        encode les prompts sur le CPU pendant que ce worker débruite sur le GPU. Elle
+        prend aussi l'analyse des visages (CPU). Ce worker abandonne ces rôles."""
+        cpu_roles = [r for r in (StepKind.ENCODE, StepKind.ANALYZE) if r in self.reg.roles]
         reg = self.reg.model_copy(update={
-            "name": self.reg.name + suffix, "roles": [StepKind.ENCODE], "estimates": {},
+            "name": self.reg.name + suffix, "roles": cpu_roles, "estimates": {},
         })
         lane = Worker(
             self.base, reg, None, heartbeat_s=self.heartbeat_s,
@@ -269,7 +277,7 @@ class Worker:
             engine_factory=self.engine_factory, models_provider=self.models_provider,
             gate=self.gate, leader=self,
         )
-        self.reg.roles = [r for r in self.reg.roles if r != StepKind.ENCODE]
+        self.reg.roles = [r for r in self.reg.roles if r not in cpu_roles]
         return lane
 
     # Communication
@@ -413,6 +421,8 @@ class Worker:
 
     def _run_task(self, task: TaskAssignment) -> bytes:
         """Exécute une tâche avec le bon modèle ; sur le GPU, une étape à la fois."""
+        if task.kind not in MODEL_STEPS:  # analyse : sans modèle de génération ni GPU
+            return self.execute(task)
         model = task.request.model
         while True:
             if self.gate.model != model:
@@ -434,6 +444,8 @@ class Worker:
         from fresque.pipelines.flux2_klein import StageTimings
 
         req = task.request
+        if task.kind == StepKind.ANALYZE:
+            return self._analyze(task)
         timings = StageTimings()
         if task.kind == StepKind.ENCODE:
             return tensor_to_bytes(self.engine.encode(req.prompt, timings))
@@ -443,17 +455,17 @@ class Worker:
             latents = self.engine.denoise(
                 embeds, width=req.width, height=req.height, steps=req.steps,
                 guidance=req.guidance, seed=req.seed, timings=timings,
-                progress=lambda f: self._report_progress(task.task_id, f), **kwargs,
+                progress=lambda f, preview=None: self._report_progress(
+                    task.task_id, f, preview),
+                **kwargs,
             )
             return tensor_to_bytes(latents)
         latents = bytes_to_tensor(self._input(task))
         image = self.engine.decode(latents, timings)
         return self._png(image, task)
 
-    def _reference(self, image_id: str):
-        """Image de référence envoyée à l'application (gardée en cache local)."""
-        from PIL import Image
-
+    def _upload(self, image_id: str) -> bytes:
+        """Image envoyée à l'application (gardée en cache local)."""
         with self._blobs_lock:
             data = self.local_blobs.get(f"upload:{image_id}")
         if data is None:
@@ -461,13 +473,37 @@ class Worker:
             r.raise_for_status()
             data = r.content
             self._remember(f"upload:{image_id}", data)
-        return Image.open(io.BytesIO(data)).convert("RGB")
+        return data
 
-    def _report_progress(self, task_id: str, fraction: float) -> None:
-        """Progression de l'étape en cours, pour l'éditeur ; un échec est sans gravité."""
+    def _reference(self, image_id: str):
+        """Image de référence, pour le débruitage."""
+        from PIL import Image
+
+        return Image.open(io.BytesIO(self._upload(image_id))).convert("RGB")
+
+    def _analyze(self, task: TaskAssignment) -> bytes:
+        """Analyse des visages de l'image produite (PNG reçu), sur CPU."""
+        if self._analyzer is None:
+            if self.analyzer_factory is None:
+                from pathlib import Path
+
+                from fresque.faces import FaceAnalyzer
+
+                self.analyzer_factory = lambda: FaceAnalyzer(Path("models") / "faces")
+            self._analyzer = self.analyzer_factory()
+        ref = task.request.face_reference
+        result = self._analyzer.analyze(self._input(task), self._upload(ref) if ref else None)
+        return json.dumps(result).encode()
+
+    def _report_progress(self, task_id: str, fraction: float,
+                         preview: bytes | None = None) -> None:
+        """Progression de l'étape en cours, avec un aperçu JPEG éventuel, pour
+        l'éditeur ; un échec est sans gravité."""
         try:
             self.http.post(self._url(f"/tasks/{task_id}/progress"),
                            params={"worker": self.reg.name, "value": round(fraction, 3)},
+                           content=preview or b"",
+                           headers={"Content-Type": "image/jpeg"} if preview else None,
                            timeout=2.0)
         except Exception as exc:
             log.debug("progression non transmise : %s", exc)

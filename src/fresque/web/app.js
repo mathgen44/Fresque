@@ -12,6 +12,7 @@
     "Génération": ["#2f3f52", "#262e38"],
     "Sorties": ["#2f4a40", "#25332d"],
     "Entrées": ["#3a4a2f", "#2b3326"],
+    "Analyse": ["#4a3a2f", "#332a25"],
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -99,6 +100,7 @@
         this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, minWidth));
         if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
         if (isUploadNode(spec)) this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 300)];
+        if (spec.step === "analyze") this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 110)];
       }
       FresqueNode.title = spec.title;
       FresqueNode.desc = spec.description;
@@ -280,14 +282,76 @@
     return previewCache.get(id);
   }
 
+  /** Aperçu du débruitage en cours (image JPEG renouvelée à chaque étape). */
+  function previewImageOf(node) {
+    const url = node.fstatus && node.fstatus.state === "running" && node.fstatus.preview;
+    if (!url) return null;
+    const current = node.fpreview;
+    const next = node.fnextPreview;
+    if (!current || (current.dataset.url !== url && (!next || next.dataset.url !== url))) {
+      const img = new Image();
+      img.dataset.url = url;
+      // L'ancien aperçu reste affiché tant que le nouveau n'est pas chargé.
+      img.onload = () => {
+        node.fpreview = img;
+        if (node.fnextPreview === img) node.fnextPreview = null;
+        canvas.setDirty(true, true);
+      };
+      img.src = url;
+      if (!current) node.fpreview = img;
+      else node.fnextPreview = img;
+    }
+    return node.fpreview;
+  }
+
+  /** Résumé d'une analyse des visages. */
+  function describeAnalysis(a) {
+    const n = a.faces.length;
+    let text = n === 0 ? "aucun visage" : n === 1 ? "1 visage" : `${n} visages`;
+    if (a.reference_faces === 0) text += " · aucun visage dans la référence";
+    else if (a.similarity !== undefined && a.similarity !== null) {
+      const score = a.similarity.toFixed(2).replace(".", ",");
+      text += ` · ressemblance ${score} ${a.same_person ? "✓ même personne" : "✗ différente"}`;
+    }
+    return text;
+  }
+
+  function drawAnalyses(node, ctx) {
+    const list = (node.fstatus && node.fstatus.analyses) || [];
+    ctx.font = "12px system-ui, sans-serif";
+    let y = 20;
+    if (!list.length) {
+      ctx.fillStyle = "#8a909c";
+      const msg = node.fstatus && node.fstatus.error ? node.fstatus.error
+        : "le résultat de l'analyse apparaîtra ici";
+      wrapText(ctx, msg, 8, y, node.size[0] - 16, 16);
+      return;
+    }
+    const shown = list.slice(-5);
+    if (list.length > shown.length) {
+      ctx.fillStyle = "#8a909c";
+      ctx.fillText(`… ${list.length - shown.length} de plus`, 8, y);
+      y += 18;
+    }
+    for (const a of shown) {
+      ctx.fillStyle = a.same_person === true ? "#81c784" : a.same_person === false ? "#e57373" : "#e6e6e6";
+      wrapText(ctx, describeAnalysis(a), 8, y, node.size[0] - 16, 16);
+      y += 18;
+    }
+  }
+
   function drawImages(ctx) {
     const upload = isUploadNode(this.fspec);
+    if (this.fspec.step === "analyze") return drawAnalyses(this, ctx);
     if (!this.fspec.terminal && !upload) return;
     const top = (this.widgets ? this.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 16;
     const areaW = this.size[0] - 16;
     const areaH = this.size[1] - top - 8;
     if (areaH < 40) return;
-    const img = upload ? uploadImageOf(this) : this.fimages[this.fimages.length - 1];
+    const preview = upload ? null : previewImageOf(this);
+    const img = upload ? uploadImageOf(this)
+      : preview && preview.complete && preview.naturalWidth ? preview
+      : this.fimages[this.fimages.length - 1];
     if (!img || !img.complete || !img.naturalWidth) {
       ctx.fillStyle = "#8a909c";
       ctx.font = "12px system-ui, sans-serif";
@@ -300,7 +364,14 @@
     const w = img.naturalWidth * scale;
     const h = img.naturalHeight * scale;
     ctx.drawImage(img, 8 + (areaW - w) / 2, top, w, h);
-    if (!upload && this.fimages.length > 1) {
+    if (img === preview) {
+      ctx.fillStyle = "rgba(20,22,26,.85)";
+      roundRect(ctx, 12, top + h - 22, 120, 18, 9);
+      ctx.fill();
+      ctx.fillStyle = "#e6e6e6";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.fillText("aperçu du débruitage", 20, top + h - 9);
+    } else if (!upload && this.fimages.length > 1) {
       ctx.fillStyle = "rgba(20,22,26,.85)";
       roundRect(ctx, 12, top + 4, 64, 18, 9);
       ctx.fill();
@@ -759,7 +830,7 @@
   // --- Exécution et suivi -------------------------------------------------------------------
 
   function clearStatuses() {
-    for (const node of graph._nodes) { node.fstatus = null; node.fimages = []; }
+    for (const node of graph._nodes) { node.fstatus = null; node.fimages = []; node.fpreview = null; }
   }
 
   /** Tire une nouvelle valeur pour les widgets dont la case « aléatoire » est cochée. */

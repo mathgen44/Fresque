@@ -21,6 +21,7 @@ inference = [
     "transformers",
     "accelerate",
     "safetensors",
+    "opencv-python-headless[cu128,inference,quant,server]>=5.1.0.95",
 ]
 quant = [
     "torchao>=0.18",

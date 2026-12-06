@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import logging
 import platform
@@ -206,7 +207,11 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     roles = [StepKind(r) for r in args.roles.split(",")]
     # Seuls les composants des rôles tenus sont chargés et planifiés (le VAE reste
     # toujours présent en RAM : le débruitage utilise ses statistiques).
-    components = tuple(ROLE_COMPONENTS[r] for r in StepKind if r in roles)
+    components = tuple(ROLE_COMPONENTS[r] for r in StepKind
+                       if r in roles and r in ROLE_COMPONENTS)
+    if StepKind.ANALYZE in roles and importlib.util.find_spec("cv2") is None:
+        print("[!] OpenCV absent : pas d'analyse des visages sur ce worker", file=sys.stderr)
+        roles.remove(StepKind.ANALYZE)
     cfg, profile, plan, engine = build_engine(args, components)
     reg = WorkerRegistration(
         name=args.name or platform.node(),
@@ -233,11 +238,13 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         # Un autre modèle demandé : chargé à la demande, avec son propre plan.
         engine_factory=lambda model: build_engine(args, components, model=model)[3],
         models_provider=available_models,
+        analyzer_factory=lambda: _face_analyzer(cfg),
     )
     print(f"Worker {reg.name} → {worker.base} (rôles : {args.roles}"
           f"{', poste partagé' if args.shared else ''})")
     workers = [worker]
-    if StepKind.ENCODE in roles and len(roles) > 1 and not args.no_encode_lane:
+    gpu_roles = {StepKind.DENOISE, StepKind.DECODE} & set(roles)
+    if StepKind.ENCODE in roles and gpu_roles and not args.no_encode_lane:
         lane = worker.encoder_lane(
             estimates_file=cfg.cache_path / "workers" / f"{reg.name}.encodage.json")
         where = "sur le CPU, en parallèle du GPU" if getattr(
@@ -245,6 +252,12 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         print(f"Voie d'encodage {lane.reg.name} ({where} pour ce modèle)")
         workers.append(lane)
     return workers
+
+
+def _face_analyzer(cfg):
+    from fresque.faces import FaceAnalyzer
+
+    return FaceAnalyzer(cfg.models_path / "faces")
 
 
 def _run_workers(workers) -> None:
@@ -402,8 +415,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_worker_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
-        p.add_argument("--roles", default="encode,denoise,decode",
-                       help="étapes acceptées, parmi encode,denoise,decode")
+        p.add_argument("--roles", default="encode,denoise,decode,analyze",
+                       help="étapes acceptées, parmi encode,denoise,decode,analyze"
+                       " (analyse des visages)")
         p.add_argument("--shared", action="store_true",
                        help="poste partagé : pause quand une autre application occupe le GPU")
         p.add_argument("--no-encode-lane", action="store_true",

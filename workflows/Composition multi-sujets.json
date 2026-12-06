@@ -1,0 +1,421 @@
+{
+ "fresque": {
+  "version": 1
+ },
+ "graph": {
+  "last_node_id": 8,
+  "last_link_id": 8,
+  "nodes": [
+   {
+    "id": 1,
+    "type": "Modèles/LoadModel",
+    "pos": [
+     0,
+     0
+    ],
+    "size": {
+     "0": 343,
+     "1": 58
+    },
+    "flags": {},
+    "order": 0,
+    "mode": 0,
+    "outputs": [
+     {
+      "name": "modele",
+      "type": "MODEL",
+      "links": [
+       1
+      ],
+      "label": "modèle"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "flux-2-klein-9b-fp8"
+    ],
+    "color": "#3d3550",
+    "bgcolor": "#2e2a38"
+   },
+   {
+    "id": 2,
+    "type": "Entrées/LoadImage",
+    "pos": [
+     0,
+     100
+    ],
+    "size": [
+     280,
+     300
+    ],
+    "flags": {},
+    "order": 1,
+    "mode": 0,
+    "outputs": [
+     {
+      "name": "image",
+      "type": "REFERENCE",
+      "links": [
+       2,
+       7
+      ],
+      "label": "référence"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "",
+     null
+    ],
+    "color": "#3a4a2f",
+    "bgcolor": "#2b3326"
+   },
+   {
+    "id": 3,
+    "type": "Entrées/LoadImage",
+    "pos": [
+     0,
+     440
+    ],
+    "size": [
+     280,
+     300
+    ],
+    "flags": {},
+    "order": 2,
+    "mode": 0,
+    "outputs": [
+     {
+      "name": "image",
+      "type": "REFERENCE",
+      "links": [
+       3
+      ],
+      "label": "référence"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "",
+     null
+    ],
+    "color": "#3a4a2f",
+    "bgcolor": "#2b3326"
+   },
+   {
+    "id": 4,
+    "type": "Génération/Composition",
+    "pos": [
+     320,
+     0
+    ],
+    "size": {
+     "0": 360,
+     "1": 324
+    },
+    "flags": {},
+    "order": 3,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "modele",
+      "type": "MODEL",
+      "link": 1,
+      "label": "modèle"
+     },
+     {
+      "name": "sujet_1",
+      "type": "REFERENCE",
+      "link": 2,
+      "label": "sujet 1"
+     },
+     {
+      "name": "sujet_2",
+      "type": "REFERENCE",
+      "link": 3,
+      "label": "sujet 2"
+     },
+     {
+      "name": "sujet_3",
+      "type": "REFERENCE",
+      "link": null,
+      "label": "sujet 3"
+     },
+     {
+      "name": "sujet_4",
+      "type": "REFERENCE",
+      "link": null,
+      "label": "sujet 4"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "conditionnement",
+      "type": "CONDITIONING",
+      "links": [
+       4
+      ],
+      "label": "conditionnement"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "the woman sitting on a park bench in autumn, petting the dog next to her, natural light, photo",
+     "the woman",
+     "the golden retriever",
+     "",
+     ""
+    ],
+    "color": "#2f3f52",
+    "bgcolor": "#262e38"
+   },
+   {
+    "id": 5,
+    "type": "Génération/Denoise",
+    "pos": [
+     760,
+     0
+    ],
+    "size": {
+     "0": 240,
+     "1": 306
+    },
+    "flags": {},
+    "order": 4,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "conditionnement",
+      "type": "CONDITIONING",
+      "link": 4,
+      "label": "conditionnement"
+     },
+     {
+      "name": "reference_1",
+      "type": "REFERENCE",
+      "link": null,
+      "label": "référence 1"
+     },
+     {
+      "name": "reference_2",
+      "type": "REFERENCE",
+      "link": null,
+      "label": "référence 2"
+     },
+     {
+      "name": "reference_3",
+      "type": "REFERENCE",
+      "link": null,
+      "label": "référence 3"
+     },
+     {
+      "name": "reference_4",
+      "type": "REFERENCE",
+      "link": null,
+      "label": "référence 4"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "latent",
+      "type": "LATENT",
+      "links": [
+       5
+      ],
+      "label": "latents"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     1024,
+     1024,
+     4,
+     1,
+     0,
+     true,
+     1,
+     true
+    ],
+    "color": "#2f3f52",
+    "bgcolor": "#262e38"
+   },
+   {
+    "id": 6,
+    "type": "Génération/DecodeVAE",
+    "pos": [
+     1050,
+     0
+    ],
+    "size": {
+     "0": 240,
+     "1": 26
+    },
+    "flags": {},
+    "order": 5,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "latent",
+      "type": "LATENT",
+      "link": 5,
+      "label": "latents"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "image",
+      "type": "IMAGE",
+      "links": [
+       6
+      ],
+      "label": "image"
+     }
+    ],
+    "properties": {},
+    "color": "#2f3f52",
+    "bgcolor": "#262e38"
+   },
+   {
+    "id": 7,
+    "type": "Analyse/FaceAnalyze",
+    "pos": [
+     1050,
+     110
+    ],
+    "size": [
+     280,
+     110
+    ],
+    "flags": {},
+    "order": 6,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "image",
+      "type": "IMAGE",
+      "link": 6,
+      "label": "image"
+     },
+     {
+      "name": "reference",
+      "type": "REFERENCE",
+      "link": 7,
+      "label": "visage de référence"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "image",
+      "type": "IMAGE",
+      "links": [
+       8
+      ],
+      "label": "image"
+     }
+    ],
+    "properties": {},
+    "color": "#4a3a2f",
+    "bgcolor": "#332a25"
+   },
+   {
+    "id": 8,
+    "type": "Sorties/SaveImage",
+    "pos": [
+     1360,
+     0
+    ],
+    "size": {
+     "0": 300,
+     "1": 320
+    },
+    "flags": {},
+    "order": 7,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "image",
+      "type": "IMAGE",
+      "link": 8,
+      "label": "image"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "composition"
+    ],
+    "color": "#2f4a40",
+    "bgcolor": "#25332d"
+   }
+  ],
+  "links": [
+   [
+    1,
+    1,
+    0,
+    4,
+    0,
+    "MODEL"
+   ],
+   [
+    2,
+    2,
+    0,
+    4,
+    1,
+    "REFERENCE"
+   ],
+   [
+    3,
+    3,
+    0,
+    4,
+    2,
+    "REFERENCE"
+   ],
+   [
+    4,
+    4,
+    0,
+    5,
+    0,
+    "CONDITIONING"
+   ],
+   [
+    5,
+    5,
+    0,
+    6,
+    0,
+    "LATENT"
+   ],
+   [
+    6,
+    6,
+    0,
+    7,
+    0,
+    "IMAGE"
+   ],
+   [
+    7,
+    2,
+    0,
+    7,
+    1,
+    "REFERENCE"
+   ],
+   [
+    8,
+    7,
+    0,
+    8,
+    0,
+    "IMAGE"
+   ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+ }
+}

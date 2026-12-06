@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 from fresque.protocol import (
     API_PREFIX,
-    STEP_ORDER,
+    MODEL_STEPS,
     GenerateRequest,
     Heartbeat,
     JobView,
@@ -40,11 +40,13 @@ from fresque.protocol import (
     TaskView,
     WorkerRegistration,
     WorkerView,
+    job_steps,
     output_blob_id,
 )
 
 # Durées par défaut tant qu'un worker n'a rien mesuré (s).
-DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0}
+DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0,
+                     StepKind.ANALYZE: 0.3}
 # Coût d'un changement de machine entre deux étapes d'un job (envoi + téléchargement
 # des embeddings ~7,5 Mo ou des latents ~1 Mo sur le réseau local).
 TRANSFER_S = 0.2
@@ -63,6 +65,8 @@ class Task:
     leased_at: float | None = None
     duration_s: float | None = None
     progress: float | None = None  # 0 → 1, déclaré par le worker pendant l'étape
+    preview: bytes | None = None  # dernier aperçu (JPEG) envoyé pendant l'étape
+    preview_n: int = 0
     failed_on: set[str] = field(default_factory=set)  # workers qui ont échoué dessus
 
 
@@ -76,6 +80,7 @@ class Job:
     finished_at: float | None = None
     error: str | None = None
     file: str | None = None  # image enregistrée (chemin relatif au dossier des images)
+    analysis: dict | None = None  # analyse des visages (étape facultative)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -136,7 +141,7 @@ class Coordinator:
 
     def submit(self, request: GenerateRequest) -> Job:
         job_id = uuid.uuid4().hex[:12]
-        tasks = [Task(f"{job_id}-{k.value}", job_id, k) for k in STEP_ORDER]
+        tasks = [Task(f"{job_id}-{k.value}", job_id, k) for k in job_steps(request)]
         job = Job(job_id, request, tasks, created_at=self.clock())
         self.jobs[job_id] = job
         for t in tasks:
@@ -157,7 +162,9 @@ class Coordinator:
             request=job.request,
             tasks=[
                 TaskView(kind=t.kind, state=t.state, worker=t.worker, attempts=t.attempts,
-                         duration_s=t.duration_s, progress=t.progress)
+                         duration_s=t.duration_s, progress=t.progress,
+                         preview_url=f"{API_PREFIX}/tasks/{t.id}/preview?n={t.preview_n}"
+                         if t.preview is not None and t.state == State.RUNNING else None)
                 for t in job.tasks
             ],
             created_at=job.created_at,
@@ -165,13 +172,24 @@ class Coordinator:
             error=job.error,
             image_url=f"{API_PREFIX}/jobs/{job.id}/image" if job.state == State.DONE else None,
             file=job.file,
+            analysis=job.analysis,
         )
 
     def image(self, job_id: str) -> bytes:
         job = self.job(job_id)
         if job.state != State.DONE:
             raise CoordinatorError(409, f"job {job_id} pas terminé ({job.state})")
-        return self.blobs[job.tasks[-1].output_blob]
+        return self.blobs[self._decode_task(job).output_blob]
+
+    @staticmethod
+    def _decode_task(job: Job) -> Task:
+        return next(t for t in job.tasks if t.kind == StepKind.DECODE)
+
+    def preview(self, task_id: str) -> bytes:
+        task = self.tasks.get(task_id)
+        if task is None or task.preview is None:
+            raise CoordinatorError(404, f"aucun aperçu pour {task_id}")
+        return task.preview
 
     # --- Workers ----------------------------------------------------------------
 
@@ -262,27 +280,42 @@ class Coordinator:
             raise CoordinatorError(409, f"la tâche {task_id} n'est pas attribuée à {name}")
         return w, task
 
-    def progress(self, name: str, task_id: str, value: float) -> None:
+    def progress(self, name: str, task_id: str, value: float,
+                 preview: bytes | None = None) -> None:
         _, task = self._running_task(name, task_id)
         task.progress = max(0.0, min(1.0, value))
+        if preview:
+            task.preview, task.preview_n = preview, task.preview_n + 1
 
     def complete(self, name: str, task_id: str, data: bytes, duration_s: float | None) -> None:
         w, task = self._running_task(name, task_id)
         job = self.jobs[task.job_id]
-        task.state, task.duration_s = State.DONE, duration_s
+        if task.kind == StepKind.ANALYZE:
+            import json
+
+            try:
+                analysis = json.loads(data)
+            except ValueError as exc:
+                raise CoordinatorError(400, f"analyse illisible : {exc}") from None
+        task.state, task.duration_s, task.preview = State.DONE, duration_s, None
         task.output_blob = output_blob_id(task.id)
         self.blobs[task.output_blob] = data
         w.busy_with, w.completed = None, w.completed + 1
-        index = STEP_ORDER.index(task.kind)
+        if task.kind == StepKind.DECODE:
+            self._save_image(job, data)
+        elif task.kind == StepKind.ANALYZE:
+            job.analysis = analysis
+        index = job.tasks.index(task)
         if index + 1 < len(job.tasks):
             nxt = job.tasks[index + 1]
             nxt.input_blob = task.output_blob
             self.ready.append(nxt)
         else:
             job.state, job.finished_at = State.DONE, self.clock()
-            self._save_image(job, data)
-            for t in job.tasks[:-1]:  # les intermédiaires ne servent plus
-                self.blobs.pop(t.output_blob, None)
+            image = self._decode_task(job)
+            for t in job.tasks:  # les intermédiaires ne servent plus
+                if t is not image:
+                    self.blobs.pop(t.output_blob, None)
             job.finished.set()
         self._dispatch()
 
@@ -325,6 +358,7 @@ class Coordinator:
             self._fail_job(job, f"abandon après {task.attempts} essais ({reason})")
             return
         task.state, task.worker, task.leased_at, task.progress = State.QUEUED, None, None, None
+        task.preview = None
         job.error = reason  # dernier incident, informatif
         if task not in self.ready:
             self.ready.append(task)
@@ -414,10 +448,11 @@ class Coordinator:
         wanted = job.request.model
         steps = []
         for task in tasks:
+            uses_model = task.kind in MODEL_STEPS
             capable = [
                 n for n in avail
                 if task.kind in self.workers[n].reg.roles
-                and wanted in self.workers[n].models
+                and (not uses_model or wanted in self.workers[n].models)
             ]
             # Une tâche ratée va de préférence à un autre worker capable.
             capable = [n for n in capable if n not in task.failed_on] or capable
@@ -426,18 +461,21 @@ class Coordinator:
             if not capable:
                 break
 
-            def finish(n, task=task, prev_end=prev_end, prev_worker=prev_worker):
+            def finish(n, task=task, prev_end=prev_end, prev_worker=prev_worker,
+                       uses_model=uses_model):
                 move = TRANSFER_S if self._remote(prev_worker, n) else 0.0
                 start = max(avail[n], prev_end)
                 # Changer de modèle coûte un rechargement : on l'évite tant que possible.
-                switch = self.workers[n].reg.switch_s if models[n] != wanted else 0.0
+                switch = self.workers[n].reg.switch_s \
+                    if uses_model and models[n] != wanted else 0.0
                 return start + move + switch + self.workers[n].estimate(task.kind), start
 
             # Fin prévue la plus tôt ; à égalité, un worker déjà en attente.
             best = min(capable, key=lambda n: (finish(n)[0], not self.workers[n].waiting))
             end, start = finish(best)
             avail[best] = end
-            models[best] = wanted
+            if uses_model:
+                models[best] = wanted
             steps.append((task, best, start))
             prev_end, prev_worker = end, best
         return prev_end, avail, steps, models
@@ -591,9 +629,20 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
     def fail(task_id: str, failure: TaskFailure, worker: str = Query(...)):
         coord.fail(worker, task_id, failure)
 
-    @app.post(f"{API_PREFIX}/tasks/{{task_id}}/progress", status_code=204, tags=["workers"])
-    def progress(task_id: str, value: float = Query(..., ge=0, le=1), worker: str = Query(...)):
-        coord.progress(worker, task_id, value)
+    @app.post(f"{API_PREFIX}/tasks/{{task_id}}/progress", status_code=204, tags=["workers"],
+              summary="Avancement d'une étape (corps facultatif : aperçu JPEG)")
+    async def progress(task_id: str, request: Request,
+                       value: float = Query(..., ge=0, le=1), worker: str = Query(...)):
+        preview = await request.body()
+        if len(preview) > 2 * 2**20:
+            raise HTTPException(413, "aperçu trop lourd")
+        coord.progress(worker, task_id, value, preview or None)
+
+    @app.get(f"{API_PREFIX}/tasks/{{task_id}}/preview", tags=["jobs"], response_class=Response,
+             responses={200: {"content": {"image/jpeg": {}}}})
+    def get_preview(task_id: str):
+        return Response(coord.preview(task_id), media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store"})
 
     _add_editor_routes(app, coord, workflows_dir, inputs_dir)
     return app

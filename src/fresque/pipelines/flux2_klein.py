@@ -43,6 +43,44 @@ QUANTIZABLE = ("text_encoder", "transformer")
 DEFAULT_STEPS = 4
 DEFAULT_GUIDANCE = 1.0
 MAX_SEQUENCE_LENGTH = 512
+
+# Mémoire du débruitage, mesurée (RTX 5070 Ti, Klein 4B et 9B) : linéaire en nombre de
+# jetons (image produite + références + texte), ~93 octets par jeton et par unité de
+# largeur du transformer, et l'allocateur en réserve ~1,5 fois plus. Une référence à
+# 1 Mpx ajoute ~4 000 jetons : deux références sur Klein 9B débordent d'une carte de
+# 16 Go (débruitage 64 s au lieu de 10 s à 0,5 Mpx).
+ACTIVATION_BYTES_PER_TOKEN_PER_DIM = 93
+RESERVE_RATIO = 1.6
+REFERENCE_MARGIN_MIB = 512
+MAX_REFERENCE_PIXELS = 1024 * 1024  # plafond du pipeline
+MIN_REFERENCE_PIXELS = 384 * 384  # en dessous, le détail des références se perd
+
+
+def fit_references(sizes: list[tuple[int, int]], *, available_bytes: float, width: int,
+                   height: int, inner_dim: int) -> list[tuple[int, int]]:
+    """Tailles des références pour que le débruitage tienne dans `available_bytes`.
+
+    Chaque référence garde ses proportions ; toutes sont réduites du même facteur,
+    sans descendre sous MIN_REFERENCE_PIXELS (au-delà, mieux vaut un débruitage lent
+    que des références illisibles)."""
+    natural = []
+    for w, h in sizes:
+        if w * h > MAX_REFERENCE_PIXELS:
+            k = (MAX_REFERENCE_PIXELS / (w * h)) ** 0.5
+            w, h = w * k, h * k
+        natural.append((w, h))
+    per_token = ACTIVATION_BYTES_PER_TOKEN_PER_DIM * inner_dim * RESERVE_RATIO
+    budget = max(0.0, available_bytes - REFERENCE_MARGIN_MIB * 2**20) / per_token
+    ref_budget = budget - width * height / 256 - MAX_SEQUENCE_LENGTH
+    wanted = sum(w * h for w, h in natural) / 256
+    scale = 1.0 if wanted <= ref_budget else max(0.0, ref_budget) / wanted
+    out = []
+    for w, h in natural:
+        k = scale ** 0.5
+        if w * h * scale < MIN_REFERENCE_PIXELS:
+            k = min(1.0, (MIN_REFERENCE_PIXELS / (w * h)) ** 0.5)
+        out.append((max(16, int(w * k) // 16 * 16), max(16, int(h * k) // 16 * 16)))
+    return out
 TEXT_ENCODER_LAYERS = (9, 18, 27)
 
 
@@ -112,6 +150,37 @@ class GenerationResult:
     ram_peak_mib: int = 0
 
 
+
+
+_PREVIEW_FACTORS = None
+
+
+def latent_preview(latents, width: int, height: int, max_side: int = 256) -> bytes:
+    """Aperçu JPEG des latents empaquetés (1, jetons, 128) en cours de débruitage :
+    projection linéaire vers RGB (un pixel par jeton, soit 1/16 de la taille), agrandie.
+    Bien plus rapide qu'un décodage par le VAE."""
+    import io
+    import json
+
+    import torch
+    from PIL import Image
+
+    global _PREVIEW_FACTORS
+    if _PREVIEW_FACTORS is None:
+        data = json.loads((Path(__file__).with_name("flux2_preview.json")).read_text("utf-8"))
+        _PREVIEW_FACTORS = (torch.tensor(data["weights"]), torch.tensor(data["bias"]))
+    weights, bias = _PREVIEW_FACTORS
+    h, w = height // 16, width // 16
+    tokens = latents[0, : h * w].float()
+    rgb = tokens @ weights.to(tokens.device) + bias.to(tokens.device)
+    pixels = ((rgb.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).reshape(h, w, 3).cpu()
+    image = Image.fromarray(pixels.numpy())
+    scale = max_side / max(h, w)
+    image = image.resize((max(1, round(w * scale)), max(1, round(h * scale))),
+                         Image.Resampling.BILINEAR)
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG", quality=80)
+    return buf.getvalue()
 
 
 def _pipeline_class():
@@ -274,6 +343,32 @@ class Flux2Klein:
         if self.residency:
             self.residency.release_all()
 
+    def _fit_references(self, images, width: int, height: int):
+        """Réduit les références si le débruitage risque de dépasser la VRAM libre
+        (sous Windows, un dépassement ne fait pas d'erreur : il déborde en RAM
+        partagée et le débruitage devient 5 à 6 fois plus lent)."""
+        import logging
+
+        import torch
+
+        if self.residency is None or not torch.cuda.is_available():
+            return images
+        free, _ = torch.cuda.mem_get_info()
+        available = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        cfg = self.pipe.transformer.config
+        sizes = fit_references([im.size for im in images], available_bytes=available,
+                               width=width, height=height,
+                               inner_dim=cfg.num_attention_heads * cfg.attention_head_dim)
+        out = []
+        for im, size in zip(images, sizes, strict=True):
+            if size[0] * size[1] < im.size[0] * im.size[1] * 0.95:
+                logging.getLogger("fresque.engine").info(
+                    "référence réduite %s → %s (VRAM libre : %d Mio)", im.size, size,
+                    available >> 20)
+                im = im.resize(size, resample=3)  # bicubique
+            out.append(im)
+        return out
+
     @staticmethod
     def _sync() -> None:
         import torch
@@ -319,7 +414,8 @@ class Flux2Klein:
 
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings,
                 progress=None, images=None):
-        """`progress(fraction)` est appelé après chaque étape de débruitage.
+        """`progress(fraction, aperçu)` est appelé après chaque étape de débruitage,
+        avec un aperçu JPEG de l'image en cours (voir `latent_preview`).
         `images` : images de référence (PIL), encodées par le VAE et ajoutées à la
         séquence du transformer (édition d'image, multi-référence)."""
         import torch
@@ -332,24 +428,52 @@ class Flux2Klein:
         self._ensure("transformer")
         if images:
             self._ensure("vae")  # encodage des références
+            images = self._fit_references(images, width, height)
         # Les embeddings peuvent venir d'un autre worker (reçus en RAM).
         embeds = embeds.to(self.device, torch.bfloat16)
         # Générateur CPU : même graine → même image, quelle que soit la machine.
         generator = torch.Generator("cpu").manual_seed(seed)
 
+        # Aperçu : l'image *prédite* x0 = x_t − σ·v, que le planificateur (Euler, flow
+        # matching) calcule implicitement. Les latents x_t eux-mêmes restent dominés par
+        # le bruit jusqu'à la dernière des 4 étapes.
+        scheduler = self.pipe.scheduler
+        predicted = {}
+        original_step = scheduler.step
+
+        def step_and_predict(model_output, timestep, sample, *args, **kwargs):
+            out = original_step(model_output, timestep, sample, *args, **kwargs)
+            if progress is not None:
+                sigma = scheduler.sigmas[scheduler.step_index - 1]
+                predicted["x0"] = sample - sigma * model_output
+            return out
+
         def on_step(_pipe, index, _timestep, tensors):
             if progress is not None:
-                progress((index + 1) / steps)
+                preview = None
+                if index + 1 < steps:  # la dernière étape : l'image arrive juste après
+                    try:
+                        x0 = predicted.pop("x0", None)
+                        preview = latent_preview(
+                            x0 if x0 is not None else tensors["latents"], width, height)
+                    except Exception:  # un aperçu raté ne doit pas faire échouer l'étape
+                        preview = None
+                progress((index + 1) / steps, preview)
             return tensors
 
-        latents = self.pipe(
-            prompt=None, prompt_embeds=embeds,
-            width=width, height=height,
-            num_inference_steps=steps, guidance_scale=guidance,
-            generator=generator, output_type="latent",
-            callback_on_step_end=on_step,
-            image=list(images) if images else None,
-        ).images
+        scheduler.step = step_and_predict
+        try:
+            latents = self.pipe(
+                prompt=None, prompt_embeds=embeds,
+                width=width, height=height,
+                num_inference_steps=steps, guidance_scale=guidance,
+                generator=generator, output_type="latent",
+                callback_on_step_end=on_step,
+                callback_on_step_end_tensor_inputs=["latents"],
+                image=list(images) if images else None,
+            ).images
+        finally:
+            del scheduler.step  # retour à la méthode de la classe
         self._sync()
         timings.denoise_s = time.perf_counter() - t0
         return latents
