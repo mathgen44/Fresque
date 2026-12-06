@@ -589,7 +589,7 @@ class Coordinator:
 
 
 def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outputs_dir=None,
-               inputs_dir=None, settings_file=None):
+               inputs_dir=None, settings_file=None, update_root=None):
     """Application HTTP : API du coordinateur, de l'éditeur, et page web de l'éditeur.
     `workflows_dir` : dossier des workflows enregistrés (défaut : ./workflows).
     `outputs_dir` : dossier où les images sont enregistrées (défaut : aucun).
@@ -723,7 +723,54 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
                         headers={"Cache-Control": "no-store"})
 
     _add_editor_routes(app, coord, workflows_dir, inputs_dir)
+    _add_update_routes(app, update_root)
     return app
+
+
+def _add_update_routes(app, root, exit_after_s: float = 1.0, exit=None):
+    """Mise à jour depuis GitHub : état (`GET`), et demande (`POST`) qui arrête
+    l'application pour que le lanceur installe puis relance. `root` : dossier de
+    l'installation ; None désactive la vérification (`update.check: false`)."""
+    import os
+    import threading
+
+    from fastapi import HTTPException
+
+    from fresque import __version__
+    from fresque.update import RESTART_CODE, UpdateError, Updater
+
+    updater = root if isinstance(root, Updater) or root is None else Updater(root)
+    exit = exit or os._exit
+
+    @app.get(f"{API_PREFIX}/update", tags=["application"],
+             summary="Nouvelle version disponible sur GitHub ?")
+    def update_status(force: bool = False):
+        if updater is None:
+            return {"current": __version__, "available": False, "disabled": True}
+        status = dict(updater.check(force=force))
+        # Installation en un clic : seulement si un lanceur relance l'application.
+        status["launcher"] = os.environ.get("FRESQUE_LAUNCHER") == "1"
+        return status
+
+    @app.post(f"{API_PREFIX}/update", status_code=202, tags=["application"],
+              summary="Installer la dernière version (arrête puis relance l'application)")
+    def update_apply():
+        if updater is None:
+            raise HTTPException(409, "vérification des mises à jour désactivée")
+        status = updater.check()
+        if not status.get("available"):
+            raise HTTPException(409, "aucune nouvelle version")
+        if os.environ.get("FRESQUE_LAUNCHER") != "1":
+            raise HTTPException(409, "lancer Fresque avec Fresque.bat pour une mise à jour "
+                                     "automatique, ou utiliser « fresque update --apply »")
+        try:
+            updater.request(status["tag"])
+        except UpdateError as exc:
+            raise HTTPException(409, str(exc)) from None
+        log = logging.getLogger("fresque")
+        log.info("mise à jour vers %s demandée : arrêt puis relance", status["tag"])
+        threading.Timer(exit_after_s, exit, args=(RESTART_CODE,)).start()
+        return {"tag": status["tag"], "restarting": True}
 
 
 def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):

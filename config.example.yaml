@@ -27,6 +27,10 @@ workflows:
   # Graphes de l'éditeur, enregistrés en JSON (un fichier par workflow).
   path: ./workflows
 
+update:
+  # Chercher une nouvelle version sur GitHub (l'éditeur propose de l'installer).
+  check: true
+
 cache:
   # Embeddings de prompt déjà calculés (réutilisés si le même prompt revient).
   path: ./cache

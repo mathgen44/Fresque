@@ -29,12 +29,27 @@ if not defined FRESQUE_TORCH (
     if errorlevel 1 (set "FRESQUE_TORCH=cpu") else (set "FRESQUE_TORCH=cu132")
 )
 
-if "%~1"=="" (
-    rem Double-clic : l'application complete, en poste partage (pause pendant les jeux).
-    uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque serve --shared --open
-    pause
-    exit /b 0
-)
+set "EXTRAS=--extra %FRESQUE_TORCH% --extra inference --extra quant --extra server"
+if "%~1"=="" goto app
+uv run %EXTRAS% fresque %*
+exit /b
 
-uv run --extra %FRESQUE_TORCH% --extra inference --extra quant --extra server fresque %*
-exit /b %errorlevel%
+:app
+
+rem Double-clic : l'application complete, en poste partage (pause pendant les jeux).
+rem Elle s'arrete avec le code 3 quand l'editeur demande une mise a jour : celle-ci est
+rem installee, puis l'application relancee. La boucle est lue en une seule fois par cmd
+rem (une mise a jour peut modifier ce fichier pendant qu'il s'execute).
+setlocal EnableDelayedExpansion
+set "FRESQUE_LAUNCHER=1"
+set "OPEN=--open"
+for /l %%i in (0,0,1) do (
+    uv run %EXTRAS% fresque serve --shared !OPEN!
+    if "!errorlevel!"=="3" (
+        uv run %EXTRAS% python -m fresque.update --apply --if-pending
+        set "OPEN="
+    ) else (
+        pause
+        exit /b 0
+    )
+)

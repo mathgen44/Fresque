@@ -26,7 +26,9 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXTRAS = ["cu132", "inference", "quant", "server"]
+PORTABLE = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+    "tool"]["fresque"]["portable"]
+EXTRAS = PORTABLE["extras"]
 SEVEN_ZIP = [r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe"]
 # Fichiers du dépôt copiés à côté du lanceur.
 DOCS = ["README.md", "README.fr.md", "LICENSE", "config.example.yaml"]
@@ -45,13 +47,26 @@ set "PYTHONNOUSERSITE=1"
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "HF_HOME=%~dp0models\huggingface"
-if "%~1"=="" (
-    "%~dp0python\python.exe" -m fresque.cli serve --shared --open
-    pause
-    exit /b 0
-)
+if "%~1"=="" goto app
 "%~dp0python\python.exe" -m fresque.cli %*
-exit /b %errorlevel%
+exit /b
+
+:app
+rem L'application s'arrete avec le code 3 quand l'editeur demande une mise a jour :
+rem celle-ci est installee (application arretee), puis l'application relancee.
+setlocal EnableDelayedExpansion
+set "FRESQUE_LAUNCHER=1"
+set "OPEN=--open"
+for /l %%i in (0,0,1) do (
+    "%~dp0python\python.exe" -m fresque.cli serve --shared !OPEN!
+    if "!errorlevel!"=="3" (
+        "%~dp0python\python.exe" -m fresque.update --apply --if-pending
+        set "OPEN="
+    ) else (
+        pause
+        exit /b 0
+    )
+)
 """
 
 README_TXT = """Fresque {version} — version portable pour Windows
@@ -124,10 +139,16 @@ def main() -> int:
     env = {**os.environ, "UV_PYTHON_DOWNLOADS": "never"}
     run("uv", "pip", "install", "--python", python, "--compile-bytecode",
         "--index-strategy", "unsafe-best-match",
-        "--extra-index-url", "https://download.pytorch.org/whl/cu132",
+        "--extra-index-url", PORTABLE["torch-index"],
         "-r", reqs, env=env)
     run("uv", "pip", "install", "--python", python, "--no-deps", "--compile-bytecode",
         "--reinstall-package", "fresque", ROOT, env=env)
+
+    # uv, pour les mises à jour depuis l'éditeur (dépendances qui changent).
+    uv = shutil.which("uv")
+    if not uv:
+        raise SystemExit("uv introuvable")
+    shutil.copy2(uv, dist / "uv.exe")
 
     # 3. Lanceur, documentation, exemples, dossiers vides.
     (dist / "Fresque.bat").write_text(LAUNCHER.replace("\n", "\r\n"), encoding="ascii")

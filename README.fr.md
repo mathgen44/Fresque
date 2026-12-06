@@ -39,6 +39,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Encodage en parallèle** : pendant que le GPU débruite, le CPU encode le prompt suivant.
 - **Poste partagé** : quand un jeu ou une autre application a besoin du GPU, Fresque se met en pause et libère la VRAM, puis reprend.
 - **Plusieurs machines** : d'autres PC du réseau peuvent rejoindre l'application comme workers. Le planificateur prévoit toute la file d'attente et confie chaque job à la machine qui le finira le plus tôt. Chaque machine peut être activée ou désactivée depuis l'éditeur.
+- **Mises à jour depuis GitHub** en un clic dans l'éditeur, pour la version portable comme pour un clone git.
 - **API HTTP**, documentée sur `/docs` (OpenAPI).
 
 ## Captures d'écran
@@ -96,6 +97,16 @@ uv run fresque serve
 ```
 
 `uv run fresque hw` affiche le matériel détecté et signale un PyTorch incompatible avec le GPU.
+
+## Mise à jour
+
+Quand une nouvelle version est publiée sur GitHub, un bouton vert **⬆ Fresque x.y.z** apparaît en haut de l'éditeur. Un clic, une confirmation : Fresque s'arrête, installe la mise à jour et redémarre tout seul ; la page se recharge à son retour. Les générations en cours sont interrompues.
+
+- **Version portable** : seul le code de Fresque est téléchargé (quelques Mo). Les dépendances sont synchronisées sur la nouvelle version : PyTorch n'est retéléchargé que s'il change. Les modèles, images, LoRA, réglages et workflows sont conservés ; les nouveaux exemples de workflows sont ajoutés sans écraser les vôtres.
+- **Clone git** : `git pull` sur la branche `main`, puis `uv run` installe les nouvelles dépendances au redémarrage. La mise à jour est refusée si des fichiers suivis ont été modifiés localement.
+- La mise à jour en un clic suppose que Fresque a été lancé par `Fresque.bat` / `fresque.bat`. En ligne de commande : `fresque update` vérifie, `fresque update --apply` installe.
+- La vérification interroge l'API GitHub au plus toutes les 6 heures. Pour la désactiver : `update: {check: false}` dans `config.local.yaml`.
+- Les autres machines qui ont rejoint l'application comme workers se mettent à jour séparément.
 
 ## Modèles et LoRA
 

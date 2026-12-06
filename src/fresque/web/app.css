@@ -52,6 +52,8 @@ button:hover, select:hover { border-color: #4a505b; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #0d1726; font-weight: 600; }
 button.primary:hover { filter: brightness(1.08); }
 button:disabled { opacity: .5; cursor: default; }
+button.update { border-color: var(--ok); color: var(--ok); }
+button.update:hover { background: rgba(92, 201, 138, .12); }
 
 #stage { position: relative; height: calc(100% - 44px - 34px); display: flex; }
 

@@ -38,6 +38,7 @@ class Config:
     workflows_path: Path = Path("./workflows")
     inputs_path: Path = Path("./inputs")  # images envoyées (références)
     workers: list[WorkerEntry] = field(default_factory=list)
+    update_check: bool = True  # chercher une nouvelle version sur GitHub
 
 
 def _apply_env(raw: dict[str, Any], environ: dict[str, str]) -> None:
@@ -78,6 +79,7 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
     raw["cache"] = {"path": "./cache", **(raw.get("cache") or {})}
     raw["workflows"] = {"path": "./workflows", **(raw.get("workflows") or {})}
     raw["inputs"] = {"path": "./inputs", **(raw.get("inputs") or {})}
+    raw["update"] = {"check": True, **(raw.get("update") or {})}
     _apply_env(raw, environ)
 
     return Config(
@@ -89,4 +91,5 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
         workflows_path=Path(raw["workflows"]["path"]),
         inputs_path=Path(raw["inputs"]["path"]),
         workers=[WorkerEntry(**w) for w in raw.get("workers") or []],
+        update_check=bool(raw["update"]["check"]),
     )

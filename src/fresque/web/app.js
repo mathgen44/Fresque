@@ -1464,6 +1464,63 @@
     }
   }
 
+  // --- Mise à jour depuis GitHub ------------------------------------------------------------
+
+  let updateInfo = null;
+
+  async function checkUpdate() {
+    try {
+      updateInfo = await api("/update");
+    } catch (_) {
+      return;
+    }
+    const btn = $("#btn-update");
+    btn.hidden = !updateInfo.available;
+    if (!updateInfo.available) return;
+    btn.textContent = `⬆ Fresque ${updateInfo.latest}`;
+    btn.title = `Nouvelle version ${updateInfo.latest} (installée : ${updateInfo.current})`;
+  }
+
+  async function installUpdate() {
+    const u = updateInfo;
+    if (!u || !u.available) return;
+    if (!u.can_apply || !u.launcher) {
+      toast(u.can_apply ? "Mise à jour automatique : lancer Fresque avec Fresque.bat "
+        + "(ou « fresque update --apply »). Ouverture de la page de la version…"
+        : u.reason, true);
+      if (u.url) window.open(u.url, "_blank", "noopener");
+      return;
+    }
+    const notes = (u.notes || "").split("\n").filter((l) => l.trim()).slice(0, 12).join("\n");
+    if (!window.confirm(`Installer Fresque ${u.latest} (installée : ${u.current}) ?\n\n`
+      + "Fresque s'arrête, installe la mise à jour puis redémarre tout seul. Les "
+      + "générations en cours sont interrompues.\n\n" + notes)) return;
+    try {
+      await api("/update", { method: "POST" });
+    } catch (e) {
+      toast(`Mise à jour impossible : ${e.message}`, true);
+      return;
+    }
+    $("#btn-update").disabled = true;
+    $("#btn-update").textContent = "Mise à jour en cours…";
+    toast(`Installation de Fresque ${u.latest}… la page se rechargera toute seule`);
+    // Attendre l'arrêt, puis le retour de l'application dans sa nouvelle version.
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      try {
+        const st = await api("/update");
+        if (st.current !== u.current) {
+          clearInterval(timer);
+          location.reload();
+        }
+      } catch (_) { /* application arrêtée pendant l'installation */ }
+      if (Date.now() - started > 30 * 60 * 1000) {
+        clearInterval(timer);
+        toast("La mise à jour prend du temps : voir la fenêtre de Fresque", true);
+      }
+    }, 2000);
+  }
+
   function escapeHtml(text) {
     return String(text).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
       '"': "&quot;", "'": "&#39;" })[ch]);
@@ -1543,6 +1600,9 @@
     refreshGallery();
     refreshWorkers();
     setInterval(refreshWorkers, 1500);
+    $("#btn-update").onclick = installUpdate;
+    setTimeout(checkUpdate, 3000);
+    setInterval(checkUpdate, 3600 * 1000);
   }
 
   start().catch((e) => toast(`Démarrage impossible : ${e.message}`, true));

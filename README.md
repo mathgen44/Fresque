@@ -42,6 +42,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Parallel encoding**: while the GPU denoises, the CPU encodes the next prompt.
 - **Shared-PC mode**: when a game or another app needs the GPU, Fresque pauses and frees its VRAM, then resumes.
 - **Multiple machines**: other PCs on the network can join as workers. The scheduler plans the whole queue and gives each job to the machine that will finish it first. Each machine can be switched on or off from the editor.
+- **Updates from GitHub** in one click from the editor, for both the portable version and a git clone.
 - **HTTP API** with OpenAPI docs at `/docs`.
 
 ## Screenshots
@@ -99,6 +100,16 @@ uv run fresque serve
 ```
 
 `uv run fresque hw` shows the hardware Fresque detected and warns if PyTorch does not match your GPU.
+
+## Updating
+
+When a new version is published on GitHub, a green **⬆ Fresque x.y.z** button appears at the top of the editor. Click it and confirm: Fresque stops, installs the update and starts again by itself; the page reloads when it is back. Generations in progress are interrupted.
+
+- **Portable version**: only the Fresque code is downloaded (a few MB). The dependencies are synchronized with the new version, so PyTorch is downloaded again only when it changes. Your models, images, LoRAs, settings and workflows are kept; new example workflows are added without overwriting yours.
+- **Git clone**: `git pull` on the `main` branch, then `uv run` installs the new dependencies at restart. The update is refused if you changed tracked files locally.
+- One-click updates need Fresque to be started with `Fresque.bat` / `fresque.bat`. From a terminal: `fresque update` checks, `fresque update --apply` installs.
+- The check contacts the GitHub API at most every 6 hours. To turn it off, set `update: {check: false}` in `config.local.yaml`.
+- Other machines that joined as workers are updated separately.
 
 ## Models and LoRAs
 

@@ -192,7 +192,8 @@ def _cmd_coordinator(args: argparse.Namespace) -> int:
     print(f"Images enregistrées dans {cfg.outputs_path.resolve()}")
     uvicorn.run(create_app(workflows_dir=cfg.workflows_path, outputs_dir=cfg.outputs_path,
                            inputs_dir=cfg.inputs_path,
-                           settings_file=cfg.cache_path / "settings.json"),
+                           settings_file=cfg.cache_path / "settings.json",
+                           update_root=Path.cwd() if cfg.update_check else None),
                 host=host, port=port, log_level="warning",
                 # Plus long que l'intervalle des battements de cœur : sinon le serveur
                 # ferme la connexion au moment où le worker la réutilise (WinError 10053).
@@ -348,7 +349,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     print(f"Images enregistrées dans {cfg.outputs_path.resolve()}")
     uvicorn.run(create_app(workflows_dir=cfg.workflows_path, outputs_dir=cfg.outputs_path,
                            inputs_dir=cfg.inputs_path,
-                           settings_file=cfg.cache_path / "settings.json"),
+                           settings_file=cfg.cache_path / "settings.json",
+                           update_root=Path.cwd() if cfg.update_check else None),
                 host=host, port=port, log_level="warning",
                 # Plus long que l'intervalle des battements de cœur : sinon le serveur
                 # ferme la connexion au moment où le worker la réutilise (WinError 10053).
@@ -483,6 +485,12 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--coordinator", help="URL de l'application Fresque (ex. http://pc:8420)")
     add_worker_args(wk)
     wk.set_defaults(func=_cmd_worker)
+
+    up = sub.add_parser("update", help="cherche une nouvelle version sur GitHub (--apply : "
+                                       "l'installer)")
+    up.add_argument("--apply", action="store_true", help="installer la mise à jour")
+    up.set_defaults(func=lambda a: __import__("fresque.update").update.main(
+        ["--apply"] if a.apply else []))
 
     sb = sub.add_parser("submit", help="envoie des demandes au coordinateur")
     sb.add_argument("prompt", nargs="+", help="un ou plusieurs prompts (utilisés à tour de rôle)")

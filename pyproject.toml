@@ -73,6 +73,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/fresque"]
 
+[tool.fresque.portable]
+# Version portable Windows : extras installés et dépôt de PyTorch. Lu par
+# scripts/build_portable.py et par la mise à jour de la version portable.
+extras = ["cu132", "inference", "quant", "server"]
+torch-index = "https://download.pytorch.org/whl/cu132"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
