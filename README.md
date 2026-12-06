@@ -66,7 +66,7 @@ Without an NVIDIA GPU, Fresque runs on the CPU, but that is very slow.
 
 ### Windows, portable version (simplest)
 
-1. Download `Fresque-<version>-windows-x64` from the [Releases](https://github.com/mathgen44/Fresque/releases) page and extract it anywhere (the archive is split into parts: open the `.7z.001` file with [7-Zip](https://www.7-zip.org/)).
+1. Download `Fresque-<version>-windows-x64` from the [Releases](https://github.com/mathgen44/Fresque/releases) page and extract it anywhere (Windows 11 opens `.7z` files directly; otherwise use [7-Zip](https://www.7-zip.org/)).
 2. Double-click **`Fresque.bat`**. The editor opens in your browser.
 
 Everything is inside the folder, including Python and PyTorch: nothing is installed on the PC. To uninstall, delete the folder. The same build runs with or without an NVIDIA GPU.

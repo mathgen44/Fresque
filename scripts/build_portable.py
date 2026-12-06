@@ -156,6 +156,9 @@ def main() -> int:
         for old in out.glob(f"{name}.7z*"):
             old.unlink()
         run(seven, "a", "-t7z", "-mx=5", "-mmt=on", f"-v{args.volume}", archive, dist)
+        parts = sorted(out.glob(f"{name}.7z.*"))
+        if len(parts) == 1:  # un seul volume : archive ordinaire
+            parts[0].rename(archive)
         for part in sorted(out.glob(f"{name}.7z*")):
             print(f"  {part.name} ({part.stat().st_size / 2**30:.2f} Go)")
     return 0

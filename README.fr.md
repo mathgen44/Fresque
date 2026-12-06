@@ -63,7 +63,7 @@ Sans GPU NVIDIA, Fresque fonctionne sur le CPU, mais très lentement.
 
 ### Windows, version portable (le plus simple)
 
-1. Télécharger `Fresque-<version>-windows-x64` sur la page [Releases](https://github.com/mathgen44/Fresque/releases) et l'extraire n'importe où (l'archive est en plusieurs parties : ouvrir le fichier `.7z.001` avec [7-Zip](https://www.7-zip.org/)).
+1. Télécharger `Fresque-<version>-windows-x64` sur la page [Releases](https://github.com/mathgen44/Fresque/releases) et l'extraire n'importe où (Windows 11 ouvre directement les fichiers `.7z` ; sinon, utiliser [7-Zip](https://www.7-zip.org/)).
 2. Double-cliquer sur **`Fresque.bat`**. L'éditeur s'ouvre dans le navigateur.
 
 Tout est dans le dossier, Python et PyTorch compris : rien n'est installé sur le PC. Pour désinstaller, supprimer le dossier. La même version fonctionne avec ou sans GPU NVIDIA.
