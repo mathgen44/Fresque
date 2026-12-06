@@ -187,6 +187,23 @@ class LoraManager:
             log.warning("%s : %d couches inconnues ignorées (ex. %s)", weights.name,
                         len(missing), missing[0])
 
+    def memory(self) -> list[dict]:
+        """LoRA en mémoire : copies en RAM (cache), et copies sur le GPU des LoRA actifs."""
+        from fresque.metrics import memory_item, tensors_memory
+
+        device, active = self._active or (None, ())
+        strengths = {p: s for p, s in active}
+        items = []
+        for path, weights in self._cache.items():
+            tensors = [t for a, b, _ in weights.layers.values() for t in (a, b)]
+            sizes = tensors_memory(tensors)
+            if path in strengths and device is not None and device.type == "cuda":
+                sizes["vram"] = sizes["ram"]  # copie sur le GPU, pour les crochets
+            detail = (f"actif ×{strengths[path]:g}".replace(".", ",") if path in strengths
+                      else "en cache")
+            items.append(memory_item(path.stem, "lora", detail, sizes))
+        return items
+
     def clear(self) -> None:
         for handle in self._handles:
             handle.remove()

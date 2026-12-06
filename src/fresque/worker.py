@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import logging
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -30,6 +31,8 @@ from fresque.protocol import (
 )
 
 log = logging.getLogger("fresque.worker")
+
+MEMORY_EVERY_S = 5.0  # détail de la mémoire (parcours des poids du modèle)
 
 ROLE_COMPONENTS = {
     StepKind.ENCODE: "text_encoder",
@@ -271,6 +274,8 @@ class Worker:
             from fresque.metrics import SystemSampler
 
             self._sampler = SystemSampler()
+        self._memory: dict | None = None
+        self._memory_at = -MEMORY_EVERY_S
 
     @property
     def engine(self):
@@ -390,11 +395,48 @@ class Worker:
             log.info("relecture des modèles et LoRA demandée depuis l'éditeur")
             self.heartbeat(rescanned=epoch)
 
+    def memory_report(self) -> dict:
+        """Ce qui occupe la VRAM et la RAM dans Fresque, sur cette machine (toutes les
+        voies partagent le même moteur)."""
+        from fresque.metrics import MIB, memory_item
+
+        engine = self.gate.engine
+        report = {"model": self.gate.model, "strategy": getattr(engine, "strategy", None),
+                  "items": []}
+        if engine is not None and hasattr(engine, "memory_report"):
+            report["items"] += engine.memory_report()
+        with self._blobs_lock:
+            blobs = sum(len(b) for b in self.local_blobs.values())
+            count = len(self.local_blobs)
+        if count:
+            report["items"].append(memory_item("intermédiaires", "cache",
+                                               f"{count} élément(s)", {"ram": blobs}))
+        torch = sys.modules.get("torch")  # sans l'importer s'il n'est pas déjà chargé
+        if torch is not None and torch.cuda.is_available():
+            report["torch_allocated_mib"] = torch.cuda.memory_allocated() // MIB
+            report["torch_reserved_mib"] = torch.cuda.memory_reserved() // MIB
+        try:
+            import psutil
+
+            report["process_ram_mib"] = psutil.Process().memory_info().rss // MIB
+        except Exception:
+            pass
+        return report
+
     def send_metrics(self) -> None:
         if self._sampler is None:
             return
-        r = self.http.post(self._url(f"/workers/{self.reg.name}/metrics"),
-                           json=self._sampler.sample())
+        sample = self._sampler.sample()
+        now = time.monotonic()
+        if now - self._memory_at >= MEMORY_EVERY_S:  # parcours des poids : pas à chaque fois
+            self._memory_at = now
+            try:
+                self._memory = self.memory_report()
+            except Exception as exc:  # moteur en cours de changement…
+                log.debug("détail mémoire indisponible : %s", exc)
+        if self._memory is not None:
+            sample["memory"] = self._memory
+        r = self.http.post(self._url(f"/workers/{self.reg.name}/metrics"), json=sample)
         if r.status_code != 404:  # inconnu : le battement de cœur réenregistre
             r.raise_for_status()
 

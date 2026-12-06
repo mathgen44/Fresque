@@ -238,6 +238,15 @@ Avec deux PC (5070 Ti + 3070), la même série passe de 3,3 à 2,4 s par image.
 
 Le panneau de droite liste les machines, chacune avec des jauges en direct pour le CPU, la RAM, le GPU (avec sa température) et la VRAM, et un graphique des deux dernières minutes (CPU en vert, GPU en bleu, VRAM en violet). Les valeurs portent sur toute la machine, pas seulement sur Fresque.
 
+**Détail de la mémoire**, sous le graphique, montre ce qui occupe la VRAM et la RAM dans Fresque, mis à jour toutes les 5 secondes :
+
+- chaque composant du modèle avec son format (par exemple le transformer en fp8dyn, ou l'encodeur de texte sur le processeur) ;
+- chaque LoRA, actif ou en cache ;
+- les prompts encodés et les résultats intermédiaires ;
+- la mémoire du calcul en cours, la réserve de PyTorch, et Python avec ses bibliothèques.
+
+La ligne **Autres** représente le reste de la machine : le contexte CUDA, les autres applications et le système.
+
 L'interrupteur à côté du nom d'une machine l'active ou la désactive. Une machine désactivée termine sa tâche en cours, puis ne reçoit plus de travail ; le réglage est conservé au redémarrage de l'application. Si toutes les machines sont désactivées, les lancements attendent qu'une machine soit réactivée.
 
 Le bouton **⟳ Modèles et LoRA** demande à chaque machine de relire ses dossiers de modèles et de LoRA, puis met à jour les listes des nœuds. Cela prend quelques secondes. Sans lui, les dossiers sont relus toutes les 30 secondes.

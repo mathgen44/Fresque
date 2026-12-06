@@ -335,6 +335,27 @@ class Flux2Klein:
         self._loras = None  # LoraManager, créé au premier LoRA demandé
         self.load_s = time.perf_counter() - t0
 
+    def memory_report(self) -> list[dict]:
+        """Mémoire occupée par le modèle, ses LoRA et le cache des prompts."""
+        from fresque.metrics import memory_item, module_memory, tensors_memory
+
+        items = []
+        for name in ("text_encoder", "transformer", "vae"):
+            module = getattr(self.pipe, name, None)
+            if module is None:
+                continue
+            fmt = self.formats.get(name, "bf16")
+            if name == "text_encoder" and self.text_encoder_on_cpu:
+                fmt = f"CPU {str(self.cpu_dtype)[6:]}"
+            items.append(memory_item(name, "model", fmt, module_memory(module)))
+        if self._loras is not None:
+            items += self._loras.memory()
+        cached = list(self.cache._memory.values())
+        if cached:
+            items.append(memory_item("prompts", "cache", f"{len(cached)} prompt(s)",
+                                     tensors_memory(cached)))
+        return items
+
     def _ensure(self, name: str) -> None:
         if self.residency:
             self.residency.ensure(name)

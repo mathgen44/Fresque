@@ -241,6 +241,15 @@ With two PCs (5070 Ti + 3070), the same batch goes from 3.3 to 2.4 s per image.
 
 The right-hand panel lists the machines, each with live gauges for CPU, RAM, GPU (with temperature) and VRAM, and a graph of the last two minutes (green CPU, blue GPU, purple VRAM). The values are for the whole machine, not only Fresque.
 
+**Détail de la mémoire** (memory details), under the graph, shows what takes up VRAM and RAM in Fresque, updated every 5 seconds:
+
+- each model component with its format (for example the transformer in fp8dyn, or the text encoder on the CPU);
+- each LoRA, active or cached;
+- the encoded prompts and intermediate results;
+- memory used by the generation in progress, PyTorch's reserve, and Python with its libraries.
+
+The **Autres** (other) row is the rest of the machine: the CUDA context, other applications and the system.
+
 The switch next to a machine's name turns it on or off. A machine that is switched off finishes its current task, then gets no new work; the setting is kept when the app restarts. If every machine is off, runs wait until one is turned back on.
 
 The **⟳ Modèles et LoRA** button asks every machine to read its model and LoRA folders again, then updates the lists in the nodes. It takes a few seconds. Without it, the folders are read again every 30 seconds.

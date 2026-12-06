@@ -51,6 +51,50 @@ class SystemSampler:
         return out
 
 
+def tensor_bytes(t) -> int:
+    """Taille réelle d'un tenseur, y compris les tenseurs quantifiés (torchao), dont les
+    données sont dans des tenseurs internes (`__tensor_flatten__`)."""
+    flatten = getattr(t, "__tensor_flatten__", None)
+    if flatten is not None:
+        try:
+            names, _ = flatten()
+            return sum(tensor_bytes(getattr(t, n)) for n in names)
+        except Exception:
+            pass
+    return t.numel() * t.element_size()
+
+
+def where(t) -> str:
+    """« vram » ou « ram ». Les poids chargés par blocs (accelerate) ont le device
+    « meta » : leur copie réelle est en RAM."""
+    return "vram" if t.device.type == "cuda" else "ram"
+
+
+def module_memory(module) -> dict[str, int]:
+    """Octets des paramètres et tampons d'un module, en VRAM et en RAM."""
+    out = {"vram": 0, "ram": 0}
+    seen = set()
+    for t in [*module.parameters(), *module.buffers()]:
+        if id(t) in seen:
+            continue
+        seen.add(id(t))
+        out[where(t)] += tensor_bytes(t)
+    return out
+
+
+def tensors_memory(tensors) -> dict[str, int]:
+    out = {"vram": 0, "ram": 0}
+    for t in tensors:
+        out[where(t)] += tensor_bytes(t)
+    return out
+
+
+def memory_item(name: str, kind: str, detail: str, sizes: dict[str, int]) -> dict:
+    return {"name": name, "kind": kind, "detail": detail,
+            "vram_mib": round(sizes.get("vram", 0) / MIB),
+            "ram_mib": round(sizes.get("ram", 0) / MIB)}
+
+
 def peak_ram_mib() -> int:
     """Pic de mémoire résidente du processus depuis son démarrage."""
     if sys.platform == "win32":

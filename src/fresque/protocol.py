@@ -127,6 +127,25 @@ class HeartbeatReply(BaseModel):
     rescan: int | None = None
 
 
+class MemoryItem(BaseModel):
+    """Ce qui occupe la mémoire dans Fresque : composant du modèle, LoRA, cache."""
+
+    name: str
+    kind: str  # model | lora | cache
+    detail: str = ""  # format (fp8dyn, int8wo…), force d'un LoRA, nombre d'éléments
+    vram_mib: int = 0
+    ram_mib: int = 0
+
+
+class MemoryReport(BaseModel):
+    model: str | None = None  # modèle chargé
+    strategy: str | None = None  # gpu | offload | sequential | cpu
+    items: list[MemoryItem] = Field(default_factory=list)
+    torch_allocated_mib: int | None = None  # VRAM occupée par les tenseurs de Fresque
+    torch_reserved_mib: int | None = None  # VRAM gardée par PyTorch (dont réserve libre)
+    process_ram_mib: int | None = None  # RAM du processus Fresque
+
+
 class Metrics(BaseModel):
     """Charge de la machine d'un worker (toute la machine), envoyée en continu."""
 
@@ -137,6 +156,7 @@ class Metrics(BaseModel):
     vram_used_mib: int | None = None
     vram_total_mib: int | None = None
     gpu_temp: float | None = None  # °C
+    memory: MemoryReport | None = None  # détail de la mémoire utilisée par Fresque
 
 
 class WorkerView(WorkerRegistration):

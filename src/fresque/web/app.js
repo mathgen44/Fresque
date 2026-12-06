@@ -1434,6 +1434,10 @@
       </div>
       <div class="gauges"></div>
       <canvas class="spark" height="34"></canvas>
+      <details class="memory" hidden>
+        <summary>Détail de la mémoire</summary>
+        <table></table>
+      </details>
       <div class="worker-lines"></div>`;
     li.querySelector("input").addEventListener("change", (e) => toggleMachine(key, e.target));
     machineEls.set(key, li);
@@ -1482,6 +1486,56 @@
         `${gb(m.vram_used_mib)} / ${gb(m.vram_total_mib)} Go`, "vram");
     }
     el.innerHTML = html;
+  }
+
+  const COMPONENT_NAMES = {
+    text_encoder: "Encodeur de texte", transformer: "Transformer (débruitage)",
+    vae: "VAE (décodage)", prompts: "Prompts encodés", "intermédiaires": "Résultats intermédiaires",
+  };
+  const STRATEGY_TEXT = {
+    gpu: "modèles gardés sur le GPU", offload: "modèles chargés sur le GPU à la demande",
+    sequential: "chargement par blocs (VRAM insuffisante, lent)", cpu: "calcul sur le processeur",
+  };
+
+  function size(mib) {
+    if (!mib) return "—";
+    return mib >= 1024 ? `${(mib / 1024).toFixed(1).replace(".", ",")} Go` : `${Math.round(mib)} Mo`;
+  }
+
+  /** Ce qui occupe la VRAM et la RAM : composants du modèle, LoRA, caches, puis le reste
+   *  (réserve de PyTorch, calcul en cours, autres applications). */
+  function renderMemory(el, m) {
+    const mem = m && m.memory;
+    el.hidden = !mem;
+    if (!mem) return;
+    const rows = [];
+    const row = (label, detail, vram, ram, cls = "") => rows.push(
+      `<tr class="${cls}"><td>${escapeHtml(label)}${detail ? ` <span class="muted">${escapeHtml(detail)}</span>` : ""}</td>`
+      + `<td>${size(vram)}</td><td>${size(ram)}</td></tr>`);
+    let vram = 0, ram = 0;
+    for (const it of mem.items) {
+      const label = it.kind === "lora" ? `LoRA ${it.name}` : COMPONENT_NAMES[it.name] || it.name;
+      row(label, it.detail, it.vram_mib, it.ram_mib);
+      vram += it.vram_mib;
+      ram += it.ram_mib;
+    }
+    if (mem.torch_allocated_mib != null) {
+      row("Calcul en cours", "images, activations", Math.max(0, mem.torch_allocated_mib - vram), 0);
+      row("Réserve de PyTorch", "libérée au besoin",
+        Math.max(0, mem.torch_reserved_mib - mem.torch_allocated_mib), 0);
+    }
+    const ours = { vram: mem.torch_reserved_mib ?? vram, ram: mem.process_ram_mib ?? ram };
+    if (mem.process_ram_mib != null) row("Python et bibliothèques", "", 0, Math.max(0, mem.process_ram_mib - ram));
+    row("Total Fresque", "", ours.vram, ours.ram, "total");
+    if (m.vram_used_mib != null || m.ram_used_mib != null) {
+      row("Autres", "contexte CUDA, autres applications, système",
+        m.vram_used_mib != null ? Math.max(0, m.vram_used_mib - ours.vram) : 0,
+        Math.max(0, m.ram_used_mib - ours.ram), "other");
+    }
+    const strategy = STRATEGY_TEXT[mem.strategy] || mem.strategy || "";
+    el.querySelector("summary").textContent = `Détail de la mémoire${strategy ? ` · ${strategy}` : ""}`;
+    el.querySelector("table").innerHTML =
+      `<thead><tr><th></th><th>VRAM</th><th>RAM</th></tr></thead><tbody>${rows.join("")}</tbody>`;
   }
 
   const SPARK = [["cpu", 0, "#5cc98a"], ["gpu", 2, "#6aa9ff"], ["vram", 3, "#b39ddb"]];
@@ -1613,6 +1667,7 @@
       if (!input.disabled) input.checked = m.enabled;
       renderGauges(li.querySelector(".gauges"), m.main.alive ? m.main.metrics : null);
       drawSpark(li.querySelector(".spark"), m.main.history || []);
+      renderMemory(li.querySelector(".memory"), m.main.alive ? m.main.metrics : null);
       li.querySelector(".worker-lines").innerHTML = m.list.map((w) => {
         const st = workerState(w);
         const text = st === "paused" ? (w.pause_reason || "en pause") : STATE_TEXT[st];
