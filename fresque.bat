@@ -3,8 +3,8 @@ rem Lanceur Fresque pour Windows.
 rem   fresque.bat                lance l'application (coordinateur + worker local)
 rem   fresque.bat hw
 rem   fresque.bat generate "un chat sur une fresque murale" --runs 3
-rem Variante PyTorch : detectee automatiquement (cu128 si GPU NVIDIA, sinon cpu),
-rem forcable avec la variable d'environnement FRESQUE_TORCH=cu128|cpu.
+rem Variante PyTorch : detectee automatiquement (cu132 si GPU NVIDIA, sinon cpu),
+rem forcable avec la variable d'environnement FRESQUE_TORCH=cu132|cpu.
 
 setlocal
 cd /d "%~dp0"
@@ -26,7 +26,7 @@ if errorlevel 1 (
 
 if not defined FRESQUE_TORCH (
     where nvidia-smi >nul 2>nul
-    if errorlevel 1 (set "FRESQUE_TORCH=cpu") else (set "FRESQUE_TORCH=cu128")
+    if errorlevel 1 (set "FRESQUE_TORCH=cpu") else (set "FRESQUE_TORCH=cu132")
 )
 
 if "%~1"=="" (

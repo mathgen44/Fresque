@@ -1,6 +1,6 @@
 [project]
 name = "fresque"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local, hardware-aware image generation with a node editor (FLUX.2 Klein)"
 readme = "README.md"
 license = "MIT"
@@ -13,10 +13,10 @@ dependencies = [
 
 [project.optional-dependencies]
 # PyTorch : choisir UNE variante selon la machine (voir README).
-#   cu128 : GPU NVIDIA Ampere → Blackwell (sm_80 à sm_120), pilote ≥ 570
+#   cu132 : GPU NVIDIA Turing → Blackwell (sm_75 à sm_120), pilote ≥ 580 (CUDA 13)
 #   cpu   : machine sans GPU NVIDIA
-cu128 = ["torch>=2.9"]
-cpu = ["torch>=2.9"]
+cu132 = ["torch>=2.15"]
+cpu = ["torch>=2.15"]
 inference = [
     "diffusers",
     "transformers",
@@ -45,17 +45,17 @@ dev = [
 [tool.uv]
 # Python géré par uv, jamais celui du système (qui peut traîner un vieux PyTorch).
 python-preference = "only-managed"
-conflicts = [[{ extra = "cu128" }, { extra = "cpu" }]]
+conflicts = [[{ extra = "cu132" }, { extra = "cpu" }]]
 
 [tool.uv.sources]
 torch = [
-    { index = "pytorch-cu128", extra = "cu128" },
+    { index = "pytorch-cu132", extra = "cu132" },
     { index = "pytorch-cpu", extra = "cpu" },
 ]
 
 [[tool.uv.index]]
-name = "pytorch-cu128"
-url = "https://download.pytorch.org/whl/cu128"
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [[tool.uv.index]]

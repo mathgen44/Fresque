@@ -257,6 +257,24 @@ def _cpu_model() -> str:
     return platform.processor() or "inconnu"
 
 
+# Pilote NVIDIA minimal par version majeure de CUDA (compatibilité mineure).
+MIN_DRIVER = {12: 525, 13: 580}
+
+
+def _driver_too_old(driver: str | None, cuda: str | None) -> str | None:
+    """Message si le pilote est trop ancien pour la version CUDA de PyTorch."""
+    try:
+        major = int((cuda or "").split(".")[0])
+        installed = int((driver or "").split(".")[0])
+    except ValueError:
+        return None
+    needed = MIN_DRIVER.get(major)
+    if needed and installed < needed:
+        return (f"Pilote NVIDIA {driver} trop ancien pour PyTorch CUDA {cuda} : "
+                f"installer le pilote {needed} ou plus récent.")
+    return None
+
+
 def detect(include_torch: bool = True) -> HardwareProfile:
     vm = psutil.virtual_memory()
     gpus = detect_gpus()
@@ -266,6 +284,9 @@ def detect(include_torch: bool = True) -> HardwareProfile:
     if torch_info:
         if gpus and not torch_info.cuda_available:
             warnings.append("PyTorch installé sans support CUDA utilisable.")
+            low = _driver_too_old(gpus[0].driver_version, torch_info.cuda_version)
+            if low:
+                warnings.append(low)
         for gpu in gpus:
             if torch_info.cuda_available:
                 gpu.torch_native = torch_supports(gpu, torch_info)

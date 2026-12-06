@@ -44,3 +44,9 @@ def test_detect_ne_plante_pas():
     profile = hp.detect(include_torch=False)
     assert profile.ram_total_mib > 0
     json.dumps(profile.to_dict())
+
+
+def test_pilote_trop_ancien_pour_cuda_13():
+    assert "580" in hp._driver_too_old("576.02", "13.2")
+    assert hp._driver_too_old("621.40", "13.2") is None
+    assert hp._driver_too_old(None, "13.2") is None

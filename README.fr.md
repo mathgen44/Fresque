@@ -53,7 +53,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 | | Minimum | Recommandé |
 |---|---|---|
 | Système | Windows 10/11 ou Linux | |
-| GPU | NVIDIA, 8 Go de VRAM, Ampere (RTX 30) ou plus récent, pilote ≥ 570 | 16 Go de VRAM, Ada / Blackwell (RTX 40 / 50) pour le FP8 natif |
+| GPU | NVIDIA, 8 Go de VRAM, Turing (RTX 20) ou plus récent, pilote ≥ 580 | 16 Go de VRAM, Ada / Blackwell (RTX 40 / 50) pour le FP8 natif |
 | RAM | 16 Go (Klein 4B) | 32 Go (Klein 9B avec l'encodeur sur le CPU) |
 | Disque | ~20 Go pour Klein 4B | ~20 Go de plus pour Klein 9B, plus le cache quantifié |
 
@@ -81,7 +81,7 @@ Au premier lancement, `fresque.bat` :
 
 - propose d'installer [uv](https://docs.astral.sh/uv/) s'il est absent (uv gère Python et les dépendances) ;
 - installe son propre Python et les dépendances dans `.venv/`, sans jamais toucher au Python du système ;
-- choisit PyTorch pour CUDA si `nvidia-smi` est présent, sinon la version CPU (pour imposer un choix : `FRESQUE_TORCH=cu128` ou `cpu`).
+- choisit PyTorch pour CUDA si `nvidia-smi` est présent, sinon la version CPU (pour imposer un choix : `FRESQUE_TORCH=cu132` ou `cpu`).
 
 Le modèle par défaut, FLUX.2 Klein 4B, est téléchargé depuis Hugging Face à la première génération (environ 16 Go).
 
@@ -90,7 +90,7 @@ Le modèle par défaut, FLUX.2 Klein 4B, est téléchargé depuis Hugging Face �
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/mathgen44/Fresque.git && cd Fresque
-uv sync --extra cu128 --extra inference --extra quant --extra server   # GPU NVIDIA
+uv sync --extra cu132 --extra inference --extra quant --extra server   # GPU NVIDIA
 # uv sync --extra cpu --extra inference --extra server                 # sans GPU NVIDIA
 uv run fresque serve
 ```
@@ -196,12 +196,12 @@ Un LoRA prévu pour l'autre modèle de base (4B ou 9B) est refusé avec un messa
 
 ## Performances
 
-Mesures sur une RTX 5070 Ti (16 Go) avec un Ryzen 7 9800X3D, en 1024×1024 et 4 étapes :
+Mesures sur une RTX 5070 Ti (16 Go) avec un Ryzen 7 9800X3D, en 1024×1024 et 4 étapes, PyTorch 2.15 (CUDA 13.2) :
 
 | Modèle | Configuration choisie par le planificateur | Temps par image |
 |---|---|---|
-| Klein 4B | Transformer FP8 + encodeur INT8 | 2,7 s |
-| Klein 9B | Transformer FP8, encodeur sur le CPU en BF16 | 5,4 s (prompts nouveaux en série : 6,3 s) |
+| Klein 4B | Transformer FP8 + encodeur INT8 | 1,9 s |
+| Klein 9B | Transformer FP8, encodeur sur le CPU en BF16 | 3,4 s (+3,1 s pour encoder un prompt nouveau, fait sur le CPU pendant que le GPU traite l'image précédente) |
 | Klein 9B + LoRA (rang 32) | idem | +0,5 s |
 | Klein 9B, essayage virtuel (2 références, 832×1216) | idem, références dimensionnées selon la VRAM libre | ~13 s |
 
@@ -254,7 +254,7 @@ Copier `config.example.yaml` en `config.local.yaml`, qui n'est pas suivi par git
 ## Développement
 
 ```bash
-uv sync --extra cu128 --extra inference --extra quant --extra server
+uv sync --extra cu132 --extra inference --extra quant --extra server
 uv run pytest
 uv run ruff check
 ```

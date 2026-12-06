@@ -7,7 +7,7 @@ décompresse n'importe où et se lance sans rien installer : ni Python, ni uv.
     uv run python scripts/build_portable.py --out C:/build           # dossier seul
     uv run python scripts/build_portable.py --out C:/build --archive  # + archive 7z
 
-Le PyTorch CUDA 12.8 fonctionne aussi sans GPU NVIDIA (sur le processeur, lentement) :
+Le PyTorch CUDA 13.2 fonctionne aussi sans GPU NVIDIA (sur le processeur, lentement) :
 une seule version portable suffit.
 
 Prérequis sur la machine de construction : uv, et 7-Zip pour `--archive`.
@@ -26,7 +26,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXTRAS = ["cu128", "inference", "quant", "server"]
+EXTRAS = ["cu132", "inference", "quant", "server"]
 SEVEN_ZIP = [r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe"]
 # Fichiers du dépôt copiés à côté du lanceur.
 DOCS = ["README.md", "README.fr.md", "LICENSE", "config.example.yaml"]
@@ -68,7 +68,7 @@ compris). Pour désinstaller, supprimer le dossier.
 - LoRA : models\\loras\\
 - Images produites : outputs\\
 - Configuration facultative : copier config.example.yaml en config.local.yaml.
-- GPU NVIDIA conseillé (pilote 570 ou plus récent) ; sans GPU, le calcul se fait
+- GPU NVIDIA conseillé (pilote 580 ou plus récent) ; sans GPU, le calcul se fait
   sur le processeur, très lentement.
 
 Documentation : README.fr.md (français), README.md (English)
@@ -124,7 +124,7 @@ def main() -> int:
     env = {**os.environ, "UV_PYTHON_DOWNLOADS": "never"}
     run("uv", "pip", "install", "--python", python, "--compile-bytecode",
         "--index-strategy", "unsafe-best-match",
-        "--extra-index-url", "https://download.pytorch.org/whl/cu128",
+        "--extra-index-url", "https://download.pytorch.org/whl/cu132",
         "-r", reqs, env=env)
     run("uv", "pip", "install", "--python", python, "--no-deps", "--compile-bytecode",
         "--reinstall-package", "fresque", ROOT, env=env)

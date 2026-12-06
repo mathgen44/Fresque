@@ -56,7 +56,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 | | Minimum | Recommended |
 |---|---|---|
 | OS | Windows 10/11 or Linux | |
-| GPU | NVIDIA, 8 GB VRAM, Ampere (RTX 30) or newer, driver ≥ 570 | 16 GB VRAM, Ada / Blackwell (RTX 40 / 50) for native FP8 |
+| GPU | NVIDIA, 8 GB VRAM, Turing (RTX 20) or newer, driver ≥ 580 | 16 GB VRAM, Ada / Blackwell (RTX 40 / 50) for native FP8 |
 | RAM | 16 GB (Klein 4B) | 32 GB (Klein 9B with the encoder on the CPU) |
 | Disk | ~20 GB for Klein 4B | +~20 GB for Klein 9B, plus the quantized cache |
 
@@ -84,7 +84,7 @@ On the first launch, `fresque.bat`:
 
 - offers to install [uv](https://docs.astral.sh/uv/) if it is missing (uv manages Python and the dependencies);
 - installs its own Python and dependencies in `.venv/` and never touches your system Python;
-- picks the CUDA build of PyTorch if `nvidia-smi` is found, otherwise the CPU build (force one with `FRESQUE_TORCH=cu128` or `cpu`).
+- picks the CUDA build of PyTorch if `nvidia-smi` is found, otherwise the CPU build (force one with `FRESQUE_TORCH=cu132` or `cpu`).
 
 The default model, FLUX.2 Klein 4B, is downloaded from Hugging Face on the first generation (about 16 GB).
 
@@ -93,7 +93,7 @@ The default model, FLUX.2 Klein 4B, is downloaded from Hugging Face on the first
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/mathgen44/Fresque.git && cd Fresque
-uv sync --extra cu128 --extra inference --extra quant --extra server   # NVIDIA GPU
+uv sync --extra cu132 --extra inference --extra quant --extra server   # NVIDIA GPU
 # uv sync --extra cpu --extra inference --extra server                 # no NVIDIA GPU
 uv run fresque serve
 ```
@@ -199,12 +199,12 @@ A LoRA made for the other base model (4B vs 9B) is rejected with a clear error.
 
 ## Performance
 
-Measured on an RTX 5070 Ti (16 GB) with a Ryzen 7 9800X3D, at 1024×1024 with 4 steps:
+Measured on an RTX 5070 Ti (16 GB) with a Ryzen 7 9800X3D, at 1024×1024 with 4 steps, PyTorch 2.15 (CUDA 13.2):
 
 | Model | Setup chosen by the planner | Time per image |
 |---|---|---|
-| Klein 4B | FP8 transformer + INT8 encoder | 2.7 s |
-| Klein 9B | FP8 transformer, encoder on the CPU in BF16 | 5.4 s (new prompts in a batch: 6.3 s) |
+| Klein 4B | FP8 transformer + INT8 encoder | 1.9 s |
+| Klein 9B | FP8 transformer, encoder on the CPU in BF16 | 3.4 s (+3.1 s to encode a new prompt, done on the CPU while the GPU works on the previous image) |
 | Klein 9B + LoRA (rank 32) | same | +0.5 s |
 | Klein 9B, virtual try-on (2 references, 832×1216) | same, references sized to the free VRAM | ~13 s |
 
@@ -257,7 +257,7 @@ Copy `config.example.yaml` to `config.local.yaml`, which is not tracked by git, 
 ## Development
 
 ```bash
-uv sync --extra cu128 --extra inference --extra quant --extra server
+uv sync --extra cu132 --extra inference --extra quant --extra server
 uv run pytest
 uv run ruff check
 ```
