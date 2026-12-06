@@ -480,9 +480,12 @@ def try_on(_id, modele: Model, personne: Reference, vetement: Reference, article
 
 
 @node("FaceAnalyze", title="Analyse des visages", category="Analyse",
-      description="Détecte les visages de l'image produite (CPU) ; avec une référence, "
+      description="Contrôle l'image générée : relier « image produite » à la sortie du "
+                  "Décodage VAE, et la sortie à Enregistrer l'image. Compte les visages (CPU) ; "
+                  "avec un visage de référence (Charger une image), "
                   "mesure la ressemblance (au-delà de 0,36 : probablement la même personne).",
-      inputs={"image": (IMAGE, "image"), "reference": (REFERENCE, "visage de référence", True)},
+      inputs={"image": (IMAGE, "image produite"),
+              "reference": (REFERENCE, "visage de référence", True)},
       outputs={"image": (IMAGE, "image")},
       step=StepKind.ANALYZE)
 def face_analyze(_id, image: Image, reference: Reference | None = None):

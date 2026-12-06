@@ -180,6 +180,20 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
 | Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
 
+### Analyse des visages
+
+Le nœud contrôle l'image **générée**, pas une photo chargée :
+
+1. Relier son entrée **image produite** à la sortie *image* du **Décodage VAE**, et sa sortie à **Enregistrer l'image**. L'image passe sans être modifiée.
+2. Facultatif : relier une photo (**Charger une image** ou **Lot d'images**) à **visage de référence**.
+
+Le résultat s'affiche dans le nœud : le nombre de visages et, avec une référence, un score de ressemblance de 0 à 1 (similarité SFace).
+
+- **Au-delà de 0,36** (seuil publié avec SFace) : probablement la même personne.
+- **Au-delà de 0,5** : bonne ressemblance.
+- Deux photos différentes d'une même personne donnent en général **0,4 à 0,7**. Un score de 1 n'est atteint que pour une image identique.
+- Un résultat entre 0,53 et 0,59 est donc bon. La capture de l'essayage virtuel atteint 0,95 parce que le visage y est presque recopié depuis la photo.
+
 ### Traitement par lot
 
 Ajouter un nœud **Lot d'images** et le relier là où l'on relierait une seule image : une référence du Débruitage, un sujet, la personne d'un essayage, ou le visage de référence de l'analyse des visages.

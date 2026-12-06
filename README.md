@@ -183,6 +183,20 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
 | Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
 
+### Face analysis
+
+The node checks the **generated** image, not a loaded photo:
+
+1. Connect its **image produite** (generated image) input to the *image* output of **Décodage VAE**, and its output to **Enregistrer l'image**. The image passes through unchanged.
+2. Optional: connect a photo (**Charger une image** or **Lot d'images**) to **visage de référence** (reference face).
+
+The result shows in the node: the number of faces and, with a reference, a similarity score from 0 to 1 (SFace similarity).
+
+- **Above 0.36** (the threshold published with SFace): probably the same person.
+- **Above 0.5**: good likeness.
+- Two different photos of the same person usually score **0.4 to 0.7**. A score of 1 only happens for an identical image.
+- A result between 0.53 and 0.59 is therefore good. The virtual try-on screenshot reaches 0.95 because the face there is almost copied from the photo.
+
 ### Batch processing
 
 Add a **Lot d'images** (image batch) node and connect it where you would connect a single image: a reference of the Débruitage node, a subject, the person of a try-on, or the reference face of the face analysis.

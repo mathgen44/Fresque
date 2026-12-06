@@ -101,7 +101,7 @@
         if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
         if (isUploadNode(spec)) this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 300)];
         if (isBatchNode(spec)) this.size = [Math.max(this.size[0], 300), Math.max(this.size[1], 320)];
-        if (spec.step === "analyze") this.size = [Math.max(this.size[0], 300), Math.max(this.size[1], 120)];
+        if (spec.step === "analyze") this.size = [Math.max(this.size[0], 320), Math.max(this.size[1], 170)];
       }
       FresqueNode.title = spec.title;
       FresqueNode.desc = spec.description;
@@ -452,8 +452,14 @@
     let text = n === 0 ? "aucun visage" : n === 1 ? "1 visage" : `${n} visages`;
     if (a.reference_faces === 0) text += " · aucun visage dans la référence";
     else if (a.similarity !== undefined && a.similarity !== null) {
-      const score = a.similarity.toFixed(2).replace(".", ",");
-      text += ` · ressemblance ${score} ${a.same_person ? "✓ même personne" : "✗ différente"}`;
+      // Similarité cosinus SFace : seuil publié 0,363. Deux photos différentes d'une même
+      // personne dépassent rarement 0,7 ; 1 n'est atteint que pour une image identique.
+      const s = a.similarity;
+      const score = s.toFixed(2).replace(".", ",");
+      const verdict = !a.same_person ? "✗ personne différente"
+        : s >= 0.5 ? "✓ même personne"
+        : "✓ même personne probable (ressemblance faible)";
+      text += ` · ressemblance ${score} ${verdict}`;
     }
     return text;
   }
@@ -466,8 +472,13 @@
     let y = slots * LiteGraph.NODE_SLOT_HEIGHT + 18;
     if (!list.length) {
       ctx.fillStyle = "#8a909c";
+      const linked = node.inputs && node.inputs[0] && node.inputs[0].link != null;
       const msg = node.fstatus && node.fstatus.error ? node.fstatus.error
-        : "le résultat de l'analyse apparaîtra ici";
+        : !linked ? "Relier « image produite » à la sortie image du Décodage VAE, et la "
+          + "sortie à Enregistrer l'image. Facultatif : une photo (Charger une image) "
+          + "en visage de référence, pour mesurer la ressemblance."
+        : "Le résultat de l'analyse apparaîtra ici. Ressemblance : de 0 à 1 ; deux photos "
+          + "d'une même personne donnent souvent 0,4 à 0,7 ; 1 seulement pour la même image.";
       wrapText(ctx, msg, 8, y, node.size[0] - 16, 16);
       return;
     }
@@ -479,9 +490,10 @@
     }
     for (const a of shown) {
       ctx.fillStyle = a.same_person === true ? "#81c784" : a.same_person === false ? "#e57373" : "#e6e6e6";
-      wrapText(ctx, describeAnalysis(a), 8, y, node.size[0] - 16, 16);
-      y += 18;
+      y = wrapText(ctx, describeAnalysis(a), 8, y, node.size[0] - 16, 16) + 4;
     }
+    // Agrandir le nœud si les résultats dépassent (prise en compte au dessin suivant).
+    if (y > node.size[1]) { node.size[1] = y; node.setDirtyCanvas(true, true); }
   }
 
   function drawImages(ctx) {
@@ -539,6 +551,7 @@
       }
     }
     if (line) ctx.fillText(line, x, y);
+    return y + lineHeight;  // ordonnée de la ligne suivante
   }
 
   function openImage() {
@@ -717,12 +730,24 @@
       if (node.fspec && node.widgets) {
         node.fspec.widgets.forEach((w, i) => { if (node.widgets[i]) node.fwidgets[w.name] = node.widgets[i]; });
       }
+      // Libellés des entrées et sorties : ceux de la version actuelle (ils peuvent avoir
+      // été renommés depuis l'enregistrement du workflow).
+      if (node.fspec) {
+        for (const [slots, specs] of [[node.inputs, node.fspec.inputs],
+          [node.outputs, node.fspec.outputs]]) {
+          for (const slot of slots || []) {
+            const port = specs.find((p) => p.name === slot.name);
+            if (port) slot.label = port.label;
+          }
+        }
+      }
       // Un workflow enregistré avant l'ajout d'un paramètre garde l'ancienne taille du
       // nœud : on l'agrandit pour que tous les paramètres tiennent dedans.
       if (node.fspec && node.computeSize) {
         const min = node.computeSize();
         node.size[0] = Math.max(node.size[0], min[0], contentWidth(node));
-        node.size[1] = Math.max(node.size[1] || 0, min[1]);
+        node.size[1] = Math.max(node.size[1] || 0, min[1],
+          node.fspec.step === "analyze" ? 170 : 0);
       }
     }
   }
