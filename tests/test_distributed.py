@@ -256,3 +256,52 @@ def test_la_voie_suit_la_pause_du_worker_principal():
         assert lane.paused
         names = {w["name"]: w["paused"] for w in client.get("/v1/workers").json()}
         assert names["pc.encodage"]
+
+
+def test_arret_d_un_job_en_attente_et_en_cours():
+    coord = Coordinator()
+    with TestClient(create_app(coord)) as client:
+        w = make_worker(client, "pc")
+        first = client.post("/v1/jobs", json={"prompt": "a", "steps": 4}).json()
+        second = client.post("/v1/jobs", json={"prompt": "b"}).json()
+        assert w.run_once()  # encodage du premier job
+
+        # Arrêt pendant le débruitage, à la première étape.
+        engine = w.engine
+        original = engine.denoise
+
+        def denoise(*args, progress=None, **kw):
+            client.post(f"/v1/jobs/{first['id']}/cancel")
+            return original(*args, progress=progress, **kw)
+
+        engine.denoise = denoise
+        assert w.run_once()
+        view = client.get(f"/v1/jobs/{first['id']}").json()
+        assert view["state"] == "cancelled"
+        assert engine.calls.count("decode") == 0
+        assert coord.workers["pc"].busy_with is None  # worker libéré
+
+        # Job en attente : arrêté sans être calculé ; plus rien à faire.
+        r = client.post("/v1/jobs/cancel").json()
+        assert r == {"cancelled": 1}
+        assert client.get(f"/v1/jobs/{second['id']}").json()["state"] == "cancelled"
+        engine.denoise = original
+        assert not w.run_once()
+        assert client.post(f"/v1/jobs/{second['id']}/cancel").json()["state"] == "cancelled"
+
+
+def test_arret_apres_le_calcul_resultat_ignore():
+    coord = Coordinator()
+    with TestClient(create_app(coord)) as client:
+        w = make_worker(client, "pc")
+        job = client.post("/v1/jobs", json={"prompt": "a"}).json()
+        original = w.engine.encode
+
+        def encode(prompt, timings):  # pas de progression pendant l'encodage
+            client.post(f"/v1/jobs/{job['id']}/cancel")
+            return original(prompt, timings)
+
+        w.engine.encode = encode
+        assert w.run_once()  # la fin est refusée (410) sans erreur
+        assert coord.workers["pc"].busy_with is None
+        assert not w.run_once()

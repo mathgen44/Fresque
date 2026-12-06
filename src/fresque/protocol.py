@@ -36,6 +36,7 @@ class State(StrEnum):
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
+    CANCELLED = "cancelled"  # arrêté depuis l'éditeur ou l'API
 
 
 def output_blob_id(task_id: str) -> str:

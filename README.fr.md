@@ -147,7 +147,7 @@ models:
 
 ## Utiliser l'éditeur
 
-Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Double-cliquer sur une image l'ouvre en grand.
+Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Pendant l'exécution, **■ Arrêter** l'interrompt : les images en attente sont abandonnées, et celle en cours de génération s'arrête à l'étape suivante (en général en moins d'une seconde). Les images déjà terminées sont conservées. Double-cliquer sur une image l'ouvre en grand.
 
 La chaîne de base est :
 

@@ -230,6 +230,8 @@ class Runs:
             state = State.DONE
         elif State.FAILED in states and not states & {State.QUEUED, State.RUNNING}:
             state = State.FAILED
+        elif State.CANCELLED in states and not states & {State.QUEUED, State.RUNNING}:
+            state = State.CANCELLED
         elif states & {State.RUNNING} or State.DONE in states:
             state = State.RUNNING
         else:
@@ -245,7 +247,7 @@ def _accumulate(st: NodeStatus, state: State, worker: str | None, progress: floa
         st.workers.insert(0, worker)
     elif worker and worker not in st.workers:
         st.workers.append(worker)
-    order = [State.FAILED, State.RUNNING, State.QUEUED, State.DONE]
+    order = [State.FAILED, State.RUNNING, State.QUEUED, State.CANCELLED, State.DONE]
     if st.state is None or order.index(state) < order.index(st.state):
         st.state = state
     st.progress = (st.progress or 0.0) + (progress or 0.0)

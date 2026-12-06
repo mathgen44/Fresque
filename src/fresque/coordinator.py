@@ -355,6 +355,13 @@ class Coordinator:
     def _running_task(self, name: str, task_id: str) -> tuple[WorkerState, Task]:
         w = self._worker(name)
         task = self.tasks.get(task_id)
+        if task is not None and task.state == State.CANCELLED and task.worker == name:
+            # Le worker apprend l'arrêt à son prochain message (progression, fin ou
+            # échec) : il est de nouveau libre, et abandonne la tâche (410).
+            if w.busy_with == task.id:
+                w.busy_with = None
+                self._dispatch()
+            raise CoordinatorError(410, f"tâche {task_id} arrêtée")
         if task is None or task.state != State.RUNNING or task.worker != name:
             raise CoordinatorError(409, f"la tâche {task_id} n'est pas attribuée à {name}")
         return w, task
@@ -432,6 +439,8 @@ class Coordinator:
             w = self.workers[task.worker]
             if w.busy_with == task.id:
                 w.busy_with = None
+        if task.state == State.CANCELLED:  # arrêtée : rien à relancer
+            return
         job = self.jobs[task.job_id]
         if task.attempts >= self.max_attempts:
             self._fail_job(job, f"abandon après {task.attempts} essais ({reason})")
@@ -441,6 +450,23 @@ class Coordinator:
         job.error = reason  # dernier incident, informatif
         if task not in self.ready:
             self.ready.append(task)
+
+    def cancel(self, job_id: str) -> bool:
+        """Arrête un job : ses tâches en attente sont retirées ; une tâche en cours est
+        abandonnée par son worker à sa prochaine étape. Renvoie False s'il était fini."""
+        job = self.job(job_id)
+        if job.state not in (State.QUEUED, State.RUNNING):
+            return False
+        job.state, job.finished_at = State.CANCELLED, self.clock()
+        job.error = "arrêté"
+        for t in job.tasks:
+            if t.state in (State.QUEUED, State.RUNNING):
+                t.state, t.preview = State.CANCELLED, None
+            if t in self.ready:
+                self.ready.remove(t)
+        job.finished.set()
+        self._dispatch()
+        return True
 
     def _fail_job(self, job: Job, error: str) -> None:
         job.state, job.error, job.finished_at = State.FAILED, error, self.clock()
@@ -669,6 +695,12 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
                 await asyncio.wait_for(job.finished.wait(), wait)
         return coord.view(job)
 
+    @app.post(f"{API_PREFIX}/jobs/{{job_id}}/cancel", response_model=JobView, tags=["jobs"],
+              summary="Arrêter un job (en attente ou en cours)")
+    def cancel_job(job_id: str):
+        coord.cancel(job_id)
+        return coord.view(coord.job(job_id))
+
     @app.get(f"{API_PREFIX}/jobs/{{job_id}}/image", tags=["jobs"],
              response_class=Response, responses={200: {"content": {"image/png": {}}}})
     def get_image(job_id: str):
@@ -841,6 +873,22 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
             return runs.view(runs.submit(workflow))
         except CompileError as exc:
             return JSONResponse({"detail": str(exc), "node": exc.node}, status_code=422)
+
+    @app.post(f"{API_PREFIX}/runs/{{run_id}}/cancel", response_model=RunView,
+              tags=["éditeur"], summary="Arrêter une exécution (toutes ses images)")
+    def cancel_run(run_id: str):
+        run = runs.get(run_id)
+        for job_ids in run.jobs.values():
+            for job_id in job_ids:
+                if job_id in coord.jobs:
+                    coord.cancel(job_id)
+        return runs.view(run)
+
+    @app.post(f"{API_PREFIX}/jobs/cancel", tags=["jobs"],
+              summary="Arrêter tous les jobs en attente ou en cours")
+    def cancel_all():
+        stopped = [j.id for j in list(coord.jobs.values()) if coord.cancel(j.id)]
+        return {"cancelled": len(stopped)}
 
     @app.get(f"{API_PREFIX}/runs/{{run_id}}", response_model=RunView, tags=["éditeur"])
     def get_run(run_id: str):

@@ -150,7 +150,7 @@ models:
 
 ## Using the editor
 
-Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. **▶ Lancer** (Ctrl+Enter) runs the workflow. Double-click an image to open it full size.
+Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. **▶ Lancer** (Ctrl+Enter) runs the workflow. While it runs, **■ Arrêter** stops it: images still waiting are dropped, and the one being generated stops at its next step (usually under a second). Images already finished are kept. Double-click an image to open it full size.
 
 The basic chain is:
 

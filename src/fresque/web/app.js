@@ -5,8 +5,11 @@
 
   const API = "/v1";
   const STORAGE_KEY = "fresque.brouillon";
-  const STATE_COLORS = { queued: "#8a909c", running: "#6aa9ff", done: "#5cc98a", failed: "#ef6a6a" };
-  const STATE_LABELS = { queued: "en file", running: "en cours", done: "terminé", failed: "échec" };
+  const STATE_COLORS = { queued: "#8a909c", running: "#6aa9ff", done: "#5cc98a", failed: "#ef6a6a",
+    cancelled: "#e3b341" };
+  const STATE_LABELS = { queued: "en file", running: "en cours", done: "terminé", failed: "échec",
+    cancelled: "arrêté" };
+  const FINISHED = ["done", "failed", "cancelled"];
   const CATEGORY_COLORS = {
     "Modèles": ["#3d3550", "#2e2a38"],
     "Génération": ["#2f3f52", "#262e38"],
@@ -1052,9 +1055,32 @@
     }
   }
 
+  /** Pendant une exécution : « Lancer » est désactivé, « Arrêter » visible. */
+  function setRunning(running) {
+    $("#btn-run").disabled = running;
+    const stop = $("#btn-stop");
+    stop.hidden = !running;
+    stop.disabled = false;
+    stop.textContent = "■ Arrêter";
+  }
+
+  async function stopRun() {
+    if (!currentRun) return;
+    const stop = $("#btn-stop");
+    stop.disabled = true;
+    stop.textContent = "Arrêt…";
+    try {
+      // Les images en attente sont retirées ; celle en cours s'arrête à l'étape suivante.
+      applyRun(await api(`/runs/${currentRun}/cancel`, { method: "POST" }));
+    } catch (e) {
+      toast(`Arrêt impossible : ${e.message}`, true);
+      stop.disabled = false;
+      stop.textContent = "■ Arrêter";
+    }
+  }
+
   async function run() {
-    const btn = $("#btn-run");
-    btn.disabled = true;
+    setRunning(true);
     clearStatuses();
     randomizeSeeds();
     try {
@@ -1067,7 +1093,7 @@
         toast("Aucune machine active : la génération attend qu'une machine soit activée", true);
       }
     } catch (e) {
-      btn.disabled = false;
+      setRunning(false);
       if (e.node) {
         const node = graph.getNodeById(Number(e.node));
         if (node) {
@@ -1088,15 +1114,16 @@
       try {
         const view = await api(`/runs/${currentRun}`);
         applyRun(view);
-        if (view.state === "done" || view.state === "failed") {
-          $("#btn-run").disabled = false;
+        if (FINISHED.includes(view.state)) {
+          setRunning(false);
           refreshGallery();
-          toast(view.state === "done" ? "Génération terminée" : "La génération a échoué", view.state === "failed");
+          toast({ done: "Génération terminée", failed: "La génération a échoué",
+            cancelled: "Génération arrêtée" }[view.state], view.state === "failed");
           return;
         }
       } catch (e) {
         toast(`Suivi interrompu : ${e.message}`, true);
-        $("#btn-run").disabled = false;
+        setRunning(false);
         return;
       }
       poll();
@@ -1712,13 +1739,17 @@
     $("#btn-save").onclick = () => save(false);
     $("#btn-save-as").onclick = () => save(true);
     $("#btn-run").onclick = run;
+    $("#btn-stop").onclick = stopRun;
     $("#open-select").onchange = (e) => { open(e.target.value); e.target.value = ""; };
     const wrap = $("#canvas-wrap");
     wrap.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
     wrap.addEventListener("drop", onDrop);
     document.addEventListener("paste", onPaste);
     document.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        if (!$("#btn-run").disabled) run();
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(false); }
       const typing = e.target.closest && e.target.closest("input, textarea, select");
       if (!typing && (e.ctrlKey || e.metaKey) && !e.altKey) {

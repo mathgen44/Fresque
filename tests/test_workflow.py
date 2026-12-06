@@ -195,3 +195,15 @@ def test_lora_choisi_par_defaut_quand_il_y_en_a():
     image = next(n for n in nodes.schema({"inputs": ["x.png"]})["nodes"]
                  if n["type"] == "LoadImage")["widgets"][0]
     assert image["default"] == ""  # image envoyée : pas de choix automatique
+
+
+def test_arret_d_une_execution(tmp_path):
+    with TestClient(create_app(Coordinator(), workflows_dir=tmp_path)) as client:
+        r = client.post("/v1/runs", json=basic(images=3))
+        assert r.status_code == 201, r.text
+        run = r.json()
+        assert run["state"] == "queued" and len(run["jobs"]) == 3
+        view = client.post(f"/v1/runs/{run['id']}/cancel").json()
+        assert view["state"] == "cancelled"
+        assert view["nodes"]["5"]["state"] == "cancelled"
+        assert client.get(f"/v1/runs/{run['id']}").json()["state"] == "cancelled"

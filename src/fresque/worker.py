@@ -38,6 +38,10 @@ ROLE_COMPONENTS = {
 }
 
 
+class TaskCancelled(Exception):
+    """La tâche a été arrêtée depuis l'éditeur : le calcul en cours est abandonné."""
+
+
 class Engine(Protocol):
     def encode(self, prompt: str, timings): ...
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings,
@@ -560,13 +564,16 @@ class Worker:
         """Progression de l'étape en cours, avec un aperçu JPEG éventuel, pour
         l'éditeur ; un échec est sans gravité."""
         try:
-            self.http.post(self._url(f"/tasks/{task_id}/progress"),
-                           params={"worker": self.reg.name, "value": round(fraction, 3)},
-                           content=preview or b"",
-                           headers={"Content-Type": "image/jpeg"} if preview else None,
-                           timeout=2.0)
+            r = self.http.post(self._url(f"/tasks/{task_id}/progress"),
+                               params={"worker": self.reg.name, "value": round(fraction, 3)},
+                               content=preview or b"",
+                               headers={"Content-Type": "image/jpeg"} if preview else None,
+                               timeout=2.0)
         except Exception as exc:
             log.debug("progression non transmise : %s", exc)
+            return
+        if r.status_code == 410:  # arrêtée : on sort du débruitage dès cette étape
+            raise TaskCancelled(task_id)
 
     def _png(self, image, task: TaskAssignment) -> bytes:
         from PIL.PngImagePlugin import PngInfo
@@ -609,6 +616,13 @@ class Worker:
         t0 = time.perf_counter()
         try:
             data = self._run_task(task)
+        except TaskCancelled:
+            log.info("%s %s arrêté", task.kind, task.job_id)
+            # Le coordinateur répond 410 et libère le worker.
+            self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
+                           params={"worker": self.reg.name},
+                           json=TaskFailure(error="arrêté", retryable=False).model_dump())
+            return True
         except Exception as exc:
             log.exception("échec de %s", task.task_id)
             from fresque.lora import LoraError
@@ -623,10 +637,14 @@ class Worker:
         duration = time.perf_counter() - t0
         self._learn(task.kind, duration)
         self._remember(output_blob_id(task.task_id), data)
-        self.http.post(
+        r = self.http.post(
             self._url(f"/tasks/{task.task_id}/complete"), params={"worker": self.reg.name},
             content=data, headers={META_HEADER: json.dumps({"duration_s": round(duration, 3)})},
-        ).raise_for_status()
+        )
+        if r.status_code == 410:  # arrêtée pendant le calcul : résultat inutile
+            log.info("%s %s arrêté (résultat ignoré)", task.kind, task.job_id)
+            return True
+        r.raise_for_status()
         log.info("%s %s en %.2f s", task.kind, task.job_id, duration)
         return True
 

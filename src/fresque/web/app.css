@@ -51,6 +51,9 @@ button, select {
 button:hover, select:hover { border-color: #4a505b; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #0d1726; font-weight: 600; }
 button.primary:hover { filter: brightness(1.08); }
+button.danger { background: var(--err); border-color: var(--err); color: #2a0d0d; font-weight: 600; }
+button.danger:hover:not(:disabled) { filter: brightness(1.08); }
+button[hidden] { display: none; }
 button:disabled { opacity: .5; cursor: default; }
 button.update { border-color: var(--ok); color: var(--ok); }
 button.update:hover { background: rgba(92, 201, 138, .12); }
