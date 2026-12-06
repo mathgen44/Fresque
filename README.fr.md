@@ -213,7 +213,7 @@ Une force de 0 désactive le LoRA sans retirer le nœud.
 
 Le LoRA est appliqué à la volée, sans modifier les poids du modèle :
 
-- cela fonctionne avec tous les formats quantifiés ;
+- cela fonctionne avec tous les formats quantifiés, et aussi quand la VRAM manque et que le modèle est chargé par blocs ;
 - changer de LoRA ou de force ne demande aucun rechargement ;
 - une image produite ensuite sans LoRA est identique, au pixel près, à celle du modèle d'origine.
 

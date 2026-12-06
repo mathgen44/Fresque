@@ -380,6 +380,7 @@ class Worker:
             models=self.reg.models if models_changed else None,
             loras=self.reg.loras if models_changed else None,
             switch_s=self.reg.switch_s,
+            plan=self.reg.plan or None,
             rescanned=rescanned,
         )
         r = self.http.post(self._url(f"/workers/{self.reg.name}/heartbeat"),
@@ -484,6 +485,9 @@ class Worker:
                 self._by_model[self.reg.model] = self.estimates
             self.estimates = dict(self._by_model.get(model, {}))
             self.reg.model = model
+        plan = getattr(self.gate.engine, "plan_text", None)
+        if plan:
+            self.reg.plan = plan  # infobulle de la machine : plan du modèle chargé
         if self.leader is not None:
             self.reg.switch_s = self.leader.reg.switch_s
 

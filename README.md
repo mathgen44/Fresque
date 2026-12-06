@@ -216,7 +216,7 @@ A strength of 0 turns the LoRA off without removing the node.
 
 The LoRA is applied on the fly, without changing the model weights:
 
-- it works with every quantized format;
+- it works with every quantized format, and also when VRAM runs short and the model is loaded block by block;
 - changing the LoRA or its strength costs no reload;
 - a later image without the LoRA is the same as the original model's, pixel for pixel.
 

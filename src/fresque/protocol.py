@@ -118,6 +118,7 @@ class Heartbeat(BaseModel):
     models: list[str] | None = None  # modèles présents (si la liste a changé)
     loras: list[str] | None = None  # LoRA présents (si la liste a changé)
     switch_s: float | None = None
+    plan: str | None = None  # plan matériel du modèle chargé (change avec le modèle)
     rescanned: int | None = None  # relecture des dossiers faite (numéro de la demande)
 
 

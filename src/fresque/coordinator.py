@@ -255,6 +255,8 @@ class Coordinator:
             w.reg.loras = hb.loras
         if hb.switch_s is not None:
             w.reg.switch_s = hb.switch_s
+        if hb.plan is not None:
+            w.reg.plan = hb.plan
         if hb.estimates:
             w.reg.estimates.update(hb.estimates)
         self._dispatch()

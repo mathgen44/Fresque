@@ -216,6 +216,10 @@ class LoraManager:
         wanted = tuple((Path(p), float(s)) for p, s in loras if float(s) != 0.0)
         # Le transformer peut changer de place (résidence VRAM) : à réappliquer.
         device = next(self.transformer.parameters()).device
+        if device.type == "meta":
+            # Chargement par blocs (VRAM insuffisante) : les poids du transformer sont
+            # chargés à la volée ; le LoRA reste en RAM et suit chaque bloc (crochet).
+            device = torch.device("cpu")
         if (device, wanted) == self._active or (not wanted and not self._active):
             return
         self.clear()

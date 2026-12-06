@@ -122,7 +122,9 @@ def test_worker_charge_un_autre_modele_a_la_demande(tmp_path):
 
     def factory(model):
         loaded.append(model)
-        return FakeEngine()
+        engine = FakeEngine()
+        engine.plan_text = f"plan de {model}"
+        return engine
 
     with TestClient(create_app(Coordinator())) as client:
         reg = WorkerRegistration(name="ali", roles=ALL, model=MODEL)
@@ -137,6 +139,8 @@ def test_worker_charge_un_autre_modele_a_la_demande(tmp_path):
         for _ in range(3):
             assert w.run_once()
         assert loaded == ["klein-9b"] and w.reg.model == "klein-9b"
+        w.heartbeat()  # l'infobulle de la machine suit le modèle chargé
+        assert client.get("/v1/workers").json()[0]["plan"] == "plan de klein-9b"
         assert client.get(f"/v1/jobs/{job['id']}").json()["state"] == "done"
         # Durées propres à chaque modèle.
         w._learn(StepKind.DENOISE, 9.0)

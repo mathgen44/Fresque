@@ -134,6 +134,7 @@ def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: s
     if engine.from_cache:
         quant += f" | depuis le cache : {', '.join(engine.from_cache)}"
     print(f"Chargement : {engine.load_s:.1f} s{quant} | VRAM réelle (Mio) : {engine.sizes_mib}")
+    engine.plan_text = plan.describe()  # suit le moteur : affiché pour le modèle chargé
     return cfg, profile, plan, engine
 
 

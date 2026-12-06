@@ -157,3 +157,21 @@ def test_seuls_les_workers_qui_ont_le_lora_debruitent():
         den = await c.lease("avec", 0.05)
         assert den.kind == StepKind.DENOISE
     asyncio.run(scenario())
+
+
+def test_lora_avec_chargement_par_blocs(tmp_path):
+    """VRAM insuffisante : poids chargés bloc par bloc (accelerate, device « meta »)."""
+    from accelerate import cpu_offload
+
+    path = save(tmp_path / "l.safetensors", diffusers_lora())
+    reference = tiny_transformer()
+    lora.LoraManager(reference).apply([(path, 1.0)])
+    expected = run(reference)
+
+    model = tiny_transformer()
+    cpu_offload(model, execution_device=torch.device("cpu"))
+    assert next(model.parameters()).device.type == "meta"
+    manager = lora.LoraManager(model)
+    manager.apply([(path, 1.0)])
+    assert torch.allclose(run(model), expected, atol=1e-5)
+    assert all(i["vram_mib"] == 0 for i in manager.memory())
