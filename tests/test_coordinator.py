@@ -298,3 +298,36 @@ def test_modele_different_ignore():
         c.submit(GenerateRequest(prompt="p"))
         assert await lease_now(c, "pc") is None
     run(scenario())
+
+
+def test_voie_d_encodage_prepare_le_job_suivant_pendant_le_debruitage():
+    async def scenario():
+        c, clock = make()
+        c.register(Reg(name="pc", roles=[StepKind.DENOISE, StepKind.DECODE], model=MODEL,
+                       host="pc", estimates={StepKind.DENOISE: 5.0, StepKind.DECODE: 0.5}))
+        c.register(Reg(name="pc.encodage", roles=[StepKind.ENCODE], model=MODEL, host="pc",
+                       estimates={StepKind.ENCODE: 3.0}))
+        jobs = [c.submit(GenerateRequest(prompt=f"p{i}")) for i in range(2)]
+        enc1 = await lease_now(c, "pc.encodage")
+        assert enc1.job_id == jobs[0].id
+        clock.t += 3
+        c.complete("pc.encodage", enc1.id, b"E", 3.0)
+        den1 = await lease_now(c, "pc")
+        assert (den1.job_id, den1.kind) == (jobs[0].id, StepKind.DENOISE)
+        # Le GPU débruite le premier job : la voie CPU encode déjà le second.
+        enc2 = await lease_now(c, "pc.encodage")
+        assert (enc2.job_id, enc2.kind) == (jobs[1].id, StepKind.ENCODE)
+    run(scenario())
+
+
+def test_transfert_gratuit_entre_voies_d_une_meme_machine():
+    c, _ = make()
+    c.register(Reg(name="pc", roles=ALL, model=MODEL, host="pc"))
+    c.register(Reg(name="pc.encodage", roles=[StepKind.ENCODE], model=MODEL, host="pc"))
+    c.register(Reg(name="ali", roles=ALL, model=MODEL, host="ali"))
+    c.register(Reg(name="vieux", roles=ALL, model=MODEL))  # sans machine déclarée
+    assert not c._remote("pc.encodage", "pc")
+    assert not c._remote(None, "pc")
+    assert c._remote("pc.encodage", "ali")
+    assert c._remote("vieux", "pc")
+    assert c._remote("parti", "pc")

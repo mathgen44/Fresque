@@ -427,7 +427,7 @@ class Coordinator:
                 break
 
             def finish(n, task=task, prev_end=prev_end, prev_worker=prev_worker):
-                move = TRANSFER_S if prev_worker and prev_worker != n else 0.0
+                move = TRANSFER_S if self._remote(prev_worker, n) else 0.0
                 start = max(avail[n], prev_end)
                 # Changer de modèle coûte un rechargement : on l'évite tant que possible.
                 switch = self.workers[n].reg.switch_s if models[n] != wanted else 0.0
@@ -441,6 +441,15 @@ class Coordinator:
             steps.append((task, best, start))
             prev_end, prev_worker = end, best
         return prev_end, avail, steps, models
+
+    def _remote(self, a: str | None, b: str) -> bool:
+        """Changer de worker entre deux étapes passe-t-il par le réseau ?"""
+        if a is None or a == b:
+            return False
+        wa, wb = self.workers.get(a), self.workers.get(b)
+        if wa is None or wb is None:
+            return True
+        return not wa.reg.host or wa.reg.host != wb.reg.host
 
     def _assign(self, task: Task, w: WorkerState, now: float) -> None:
         self.ready.remove(task)

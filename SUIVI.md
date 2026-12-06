@@ -71,7 +71,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Répartition des étapes entre les workers disponibles
 
 ### 3.3 Optimisations prévues
-- Travail à la chaîne : le CPU encode le prompt suivant pendant que le GPU débruite
+- Travail à la chaîne : le CPU encode le prompt suivant pendant que le GPU débruite — ✅ voie d'encodage
 - Cache des embeddings de prompt — ✅
 - Cache disque des poids quantifiés — ✅
 - First Block Cache / TeaCache
@@ -162,11 +162,10 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 - Modèles : FLUX.2 dev (encodeur Mistral), VAE au format d'origine, utilisation directe des poids FP8 sans requantification (Ada/Blackwell), téléchargement depuis l'éditeur.
 - Éditeur : aperçu des latents pendant le débruitage — peu utile avec Klein 4B (4 étapes, ~2,4 s) ; à reprendre avec un modèle à 20 étapes ou plus.
 - Graphe généralisé : aujourd'hui chaque chemin vers « Enregistrer l'image » devient un job encode → denoise → decode ; les nœuds de la Phase 4 (multi-référence, visages) demanderont un DAG de tâches quelconque.
-- Un worker n'exécute qu'une tâche à la fois : encoder sur CPU *et* débruiter sur GPU en parallèle sur la même machine ?
 - Persistance de la file (SQLite) pour survivre à un redémarrage de l'application ?
 - Pare-feu Windows : autoriser le port 8420 en entrée sur le PC pour qu'ALI rejoigne l'application.
 - Windows : quelle solution donne les meilleures performances, Python natif ou WSL2 ?
-- Travail à la chaîne : encoder le prompt suivant sur CPU pendant que le GPU débruite rendrait l'encodeur CPU rentable pour des séries de prompts différents (ALI : ~6,3 s/image au lieu de 8,4 s).
+- Voie d'encodage : quand le modèle courant encode sur le GPU, elle attend son tour et le coordinateur la croit parallèle (ses durées mesurées incluent l'attente) ; à affiner si cela fausse la répartition.
 - NVFP4 sur Blackwell : à réévaluer quand torchao le proposera sans dépendance supplémentaire sous Windows.
 - Comment gérer les licences des modèles (certains sont non commerciaux) dans la documentation ?
 - Windows : régler « CUDA – Sysmem Fallback Policy » sur *Prefer No Sysmem Fallback* dans le panneau NVIDIA pour obtenir une erreur de mémoire franche plutôt qu'un ralentissement silencieux ? (à documenter, voire à détecter)
@@ -182,6 +181,7 @@ Les workflows ne manipulent que des étapes logiques. Le planificateur décide o
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | Encodeur INT8 + transformer FP8 natif | 1024×1024 | 4 | **2,65 s** (débruitage 2,38 ; 1re : 3,7 s) | 10,3 Go | 8,4 Go | Plan automatique, tout résident sur GPU : un prompt nouveau ne coûte que l'encodage (0,8 s). Quantification au chargement : 4,9 s. |
 | 2026-12-05 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B | Encodeur INT8 + transformer FP8 natif, poids depuis le cache | 1024×1024 | 4 | 2,70 s (1re : 3,75 s) | 10,3 Go (réservé 12,2 Go) | 5,0 Go | Chargement 11,4 s (17,0 s avec quantification). Images identiques au pixel près au chemin sans cache. |
 | 2026-12-06 | Milieu (5070 Ti 16 Go) | **FLUX.2 Klein 9B** (fichiers ComfyUI FP8 / NVFP4) | Encodeur Qwen3-8B **CPU BF16** (9800X3D) + transformer FP8 natif, tuiles VAE 512 | 1024×1024 | 4 | **5,4 s** (débruitage 4,9 + VAE 0,5 ; prompt nouveau : +3,1 s) | 10,3 Go (réservé 11,3 Go) | 17 Go (31 Go au premier chargement) | Chargement 13 s depuis le cache (99 s la première fois). Encodeur INT8 sur GPU en offload : même temps sur un prompt nouveau (9,4 s), le plan CPU garde la VRAM libre. |
+| 2026-12-06 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 9B, **voie d'encodage** | Encodeur Qwen3-8B CPU BF16 + transformer FP8 natif, tuiles VAE 512 | 1024×1024 | 4 | **6,31 s** sur 8 prompts nouveaux (régime établi ~5,9 s), contre 8,91 s sans voie (−29 %) | — | — | Le CPU encode le prompt suivant (2,8 s) pendant que le GPU débruite (5,2 s, non ralenti). Klein 4B dans les mêmes conditions (encodeur CPU) : 3,55 s/image. |
 | 2026-12-06 | Milieu (5070 Ti 16 Go) | FLUX.2 Klein 4B + **références** | Encodeur INT8 + transformer FP8 natif | 1024×1024 | 4 | 7,0 s (1 référence) ; 14,1 s (2 références) | — | — | Chaque référence ≈ 4 000 jetons de plus dans le transformer. |
 | 2026-12-05 | Entrée (3070 8 Go, Linux) | FLUX.2 Klein 4B | Encodeur INT8 + transformer INT8, tuiles VAE 512 | 1024×1024 | 4 | **4,96 s** (débruitage 4,22 + VAE 0,73 ; 1re : 7,8 s) | 4,5 Go (réservé 5,4 Go) | 9,0 Go | Stratégie `offload` prévue par le planificateur et confirmée. Chargement 8,2 s depuis le cache (17,1 s avec quantification). Prompt nouveau : ~+3 s (va-et-vient encodeur / transformer). |
 | 2026-12-05 | Entrée (3070 8 Go, Linux) | FLUX.2 Klein 4B | Encodeur **CPU FP32** (5800X) + transformer INT8, tuiles VAE 512 | 1024×1024 | 4 | 4,98 s (prompt nouveau : 11,6 s) | 4,5 Go (réservé 5,4 Go) | 16,8 Go | Encodage CPU 6,3 s par prompt nouveau, contre +3,4 s en offload (8,4 s). Identique à chaud. Chargement 4,8 s. |
@@ -241,6 +241,7 @@ Simulation (32 jobs, durées mesurées) : PC seul 3,10 s/image ; PC + ALI 2,42�
 | 2026-12-06 | Priorité à l'usage local sur le PC (multi-machine en attente). Klein 9B installé sur le PC (fichiers ComfyUI copiés depuis ALI, restés sur D:). Encodeur sur CPU : format choisi par une mesure au démarrage — BF16 natif sur Zen 5 (2,46 TFLOPS contre 0,68 en FP32), FP32 ailleurs ; Qwen3-8B encode un prompt en 3,1 s sur le 9800X3D. |
 | 2026-12-06 | Phase 4 : édition d'image et multi-référence. Nœud « Charger une image » (entrée de type référence), jusqu'à 4 références facultatives sur le Débruitage, case « taille de la référence » (cadrage de la première image, 1 Mpx, multiple de 16). Images envoyées vérifiées et rangées dans `inputs/` sans doublon ; envoi par bouton, glisser-déposer, collage, ou depuis la galerie (retoucher un résultat). Pendant un débruitage avec références, l'encodeur libère la VRAM. Klein 4B sur 5070 Ti : 7 s avec une référence, 14 s avec deux (contre 2,7 s sans). |
 | 2026-12-06 | Confort de l'éditeur : galerie complète (paramètres lus dans les PNG, recherche dans les prompts, pages ; Réutiliser les paramètres — vérifié : l'image refaite est identique au pixel près, changement de modèle compris —, Retoucher, Ouvrir, Copier le prompt), annuler / rétablir (Ctrl+Z, Ctrl+Y, historique par onglet), onglets de workflows conservés dans le navigateur (reprise de l'ancien brouillon). |
+| 2026-12-06 | Voie d'encodage : quand le worker tient l'encodage et d'autres rôles, une seconde voie (`<nom>.encodage`, enregistrée à part) partage son moteur et encode le prompt suivant sur le CPU pendant que le GPU débruite. Moteur partagé : étapes simultanées, changement de modèle exclusif, une seule étape à la fois sur le GPU (encodeur sur GPU : la voie attend son tour). Résultats intermédiaires partagés en mémoire et transfert gratuit entre workers d'une même machine (`host`). La voie suit la pause du poste partagé. Désactivable par `--no-encode-lane`. Klein 9B sur la 5070 Ti, 8 prompts nouveaux : 8,91 → 6,31 s/image. |
 
 ---
 

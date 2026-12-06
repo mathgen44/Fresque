@@ -81,6 +81,8 @@ class WorkerRegistration(BaseModel):
     plan: str = ""  # description lisible du plan matériel
     hardware: dict = Field(default_factory=dict)
     shared: bool = False  # poste partagé (jeu, travail) : peut se mettre en pause
+    # Machine du worker : deux voies d'une même machine échangent sans passer par le réseau.
+    host: str = ""
     # Durée estimée de chaque étape (s), affinée par le worker au fil des exécutions.
     estimates: dict[StepKind, float] = Field(default_factory=dict)
 

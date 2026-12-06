@@ -166,3 +166,93 @@ def test_coordinateur_redemarre_le_worker_se_reenregistre():
         app.state.coordinator.workers.clear()  # simule un redémarrage
         w.heartbeat()
         assert "pc" in app.state.coordinator.workers
+
+
+# --- Voie d'encodage (encodeur sur CPU en parallèle du débruitage) ---------------------
+
+
+class CpuEncoderEngine(FakeEngine):
+    text_encoder_on_cpu = True
+
+
+def make_pair(client, engine=None, **kw):
+    reg = WorkerRegistration(name="pc", roles=ALL, model=MODEL, host="pc")
+    main = Worker("", reg, engine or CpuEncoderEngine(), lease_wait_s=0.2, client=client, **kw)
+    lane = main.encoder_lane(client=client)
+    for w in (main, lane):
+        w.base = ""
+        w.register()
+    return main, lane
+
+
+def test_voie_d_encodage_et_worker_principal():
+    with TestClient(create_app(Coordinator())) as client:
+        main, lane = make_pair(client)
+        assert main.reg.roles == [StepKind.DENOISE, StepKind.DECODE]
+        assert lane.reg.name == "pc.encodage" and lane.reg.roles == [StepKind.ENCODE]
+        assert lane.engine is main.engine
+        job = client.post("/v1/jobs", json={"prompt": "abc"}).json()
+        assert not main.run_once()  # l'encodage revient à la voie
+        assert lane.run_once()
+        assert main.run_once() and main.run_once()
+        view = client.get(f"/v1/jobs/{job['id']}").json()
+        assert view["state"] == "done"
+        assert [t["worker"] for t in view["tasks"]] == ["pc.encodage", "pc", "pc"]
+        assert main.engine.calls == ["encode", "denoise", "decode"]
+
+
+def _runs_while_gpu_busy(main, lane) -> bool:
+    """La voie termine-t-elle un encodage pendant qu'une étape occupe le GPU ?"""
+    import threading
+
+    done = threading.Event()
+    with main._exec_lock:
+        t = threading.Thread(target=lambda: lane.run_once() and done.set(), daemon=True)
+        t.start()
+        finished = done.wait(1.0)
+    t.join(2.0)
+    return finished
+
+
+def test_encodage_cpu_en_parallele_du_gpu():
+    with TestClient(create_app(Coordinator())) as client:
+        main, lane = make_pair(client)
+        client.post("/v1/jobs", json={"prompt": "abc"})
+        assert _runs_while_gpu_busy(main, lane)
+
+
+def test_encodeur_sur_gpu_attend_son_tour():
+    with TestClient(create_app(Coordinator())) as client:
+        main, lane = make_pair(client, engine=FakeEngine())
+        client.post("/v1/jobs", json={"prompt": "abc"})
+        assert not _runs_while_gpu_busy(main, lane)
+        assert main.engine.calls == ["encode"]  # fait dès que le GPU s'est libéré
+
+
+def test_changement_de_modele_par_la_voie_partage_le_moteur():
+    loaded = []
+
+    def factory(model):
+        loaded.append(model)
+        return CpuEncoderEngine()
+
+    with TestClient(create_app(Coordinator())) as client:
+        main, lane = make_pair(client, engine_factory=factory,
+                               models_provider=lambda: [MODEL, "klein-9b"])
+        job = client.post("/v1/jobs", json={"prompt": "x", "model": "klein-9b"}).json()
+        assert lane.run_once()
+        assert loaded == ["klein-9b"] and lane.reg.model == "klein-9b"
+        assert main.engine is lane.engine
+        assert main.run_once() and main.run_once()  # pas de second chargement
+        assert loaded == ["klein-9b"] and main.reg.model == "klein-9b"
+        assert client.get(f"/v1/jobs/{job['id']}").json()["state"] == "done"
+
+
+def test_la_voie_suit_la_pause_du_worker_principal():
+    with TestClient(create_app(Coordinator())) as client:
+        main, lane = make_pair(client)
+        main.paused = True
+        lane.heartbeat()
+        assert lane.paused
+        names = {w["name"]: w["paused"] for w in client.get("/v1/workers").json()}
+        assert names["pc.encodage"]

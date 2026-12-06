@@ -307,6 +307,11 @@ class Flux2Klein:
                 )
             embeds = embeds.to(torch.bfloat16)
             self.cache.put(key, embeds)
+        if self.text_encoder_on_cpu:
+            # Embeddings rendus en RAM, sans toucher au GPU : l'encodage peut tourner
+            # pendant un débruitage (voie d'encodage), qui les transfère lui-même.
+            timings.encode_s = time.perf_counter() - t0
+            return embeds.to(torch.bfloat16)
         embeds = embeds.to(self.device, torch.bfloat16)
         self._sync()
         timings.encode_s = time.perf_counter() - t0

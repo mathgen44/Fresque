@@ -195,7 +195,11 @@ def _coordinator_url(args: argparse.Namespace) -> str:
 
 
 def _make_worker(args: argparse.Namespace, coordinator_url: str):
-    """Charge le moteur selon les rôles et prépare le worker (sans le lancer)."""
+    """Charge le moteur selon les rôles et prépare le worker (sans le lancer).
+
+    Renvoie la liste des workers de la machine : le worker principal, et sa voie
+    d'encodage s'il tient aussi d'autres rôles (le prompt suivant s'encode sur le CPU
+    pendant que le GPU débruite)."""
     from fresque.protocol import StepKind, WorkerRegistration
     from fresque.worker import ROLE_COMPONENTS, GpuMonitor, Worker
 
@@ -215,6 +219,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
             "tier": profile.tier,
         },
         shared=args.shared,
+        host=platform.node(),
     )
     from fresque import catalog
 
@@ -231,7 +236,24 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     )
     print(f"Worker {reg.name} → {worker.base} (rôles : {args.roles}"
           f"{', poste partagé' if args.shared else ''})")
-    return worker
+    workers = [worker]
+    if StepKind.ENCODE in roles and len(roles) > 1 and not args.no_encode_lane:
+        lane = worker.encoder_lane(
+            estimates_file=cfg.cache_path / "workers" / f"{reg.name}.encodage.json")
+        where = "sur le CPU, en parallèle du GPU" if getattr(
+            engine, "text_encoder_on_cpu", False) else "sur le GPU, entre deux étapes"
+        print(f"Voie d'encodage {lane.reg.name} ({where} pour ce modèle)")
+        workers.append(lane)
+    return workers
+
+
+def _run_workers(workers) -> None:
+    """Lance les voies secondaires en arrière-plan et le worker principal ici."""
+    import threading
+
+    for lane in workers[1:]:
+        threading.Thread(target=lane.run, name=f"worker-{lane.reg.name}", daemon=True).start()
+    workers[0].run()
 
 
 def _setup_logging() -> None:
@@ -240,11 +262,12 @@ def _setup_logging() -> None:
 
 def _cmd_worker(args: argparse.Namespace) -> int:
     _setup_logging()
-    worker = _make_worker(args, _coordinator_url(args))
+    workers = _make_worker(args, _coordinator_url(args))
     try:
-        worker.run()
+        _run_workers(workers)
     except KeyboardInterrupt:
-        worker.stop()
+        for w in workers:
+            w.stop()
     return 0
 
 
@@ -266,7 +289,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         # worker local s'enregistre dès que ses modèles sont prêts.
         def local_worker():
             try:
-                _make_worker(args, f"http://127.0.0.1:{port}").run()
+                _run_workers(_make_worker(args, f"http://127.0.0.1:{port}"))
             except Exception:
                 logging.getLogger("fresque").exception("le worker local s'est arrêté")
 
@@ -383,6 +406,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="étapes acceptées, parmi encode,denoise,decode")
         p.add_argument("--shared", action="store_true",
                        help="poste partagé : pause quand une autre application occupe le GPU")
+        p.add_argument("--no-encode-lane", action="store_true",
+                       help="encoder les prompts dans le worker principal, sans voie séparée")
         _add_generation_args(p)  # --width/--height : résolution maximale prévue
         _add_engine_args(p)
 

@@ -8,6 +8,7 @@ quand une autre application l'occupe.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
@@ -126,6 +127,57 @@ class GpuMonitor:
         return self.paused
 
 
+# --- Moteur partagé entre les voies d'une machine ---------------------------------------
+
+
+class EngineGate:
+    """Moteur d'une machine, partagé par ses voies : le worker principal (GPU) et, si
+    l'encodeur de texte tourne sur le CPU, une voie d'encodage qui prépare le prompt
+    suivant pendant le débruitage.
+
+    `use()` : une étape s'exécute (plusieurs voies à la fois) ; `exclusive()` : le
+    modèle change, une fois toutes les étapes terminées. `gpu` : une seule étape à la
+    fois sur le GPU — le gestionnaire de résidence n'est pas fait pour deux fils."""
+
+    def __init__(self, engine, model: str):
+        self.engine = engine
+        self.model = model
+        self.gpu = threading.Lock()
+        self._cond = threading.Condition()
+        self._users = 0
+        self._switching = False
+
+    @contextlib.contextmanager
+    def use(self):
+        with self._cond:
+            self._cond.wait_for(lambda: not self._switching)
+            self._users += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._users -= 1
+                self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def exclusive(self):
+        with self._cond:
+            self._cond.wait_for(lambda: not self._switching)
+            self._switching = True
+            self._cond.wait_for(lambda: self._users == 0)
+        try:
+            with self.gpu:  # ni libération de VRAM en cours
+                yield
+        finally:
+            with self._cond:
+                self._switching = False
+                self._cond.notify_all()
+
+
+def encodes_on_cpu(engine) -> bool:
+    return bool(getattr(engine, "text_encoder_on_cpu", False))
+
+
 # --- Worker ---------------------------------------------------------------------------
 
 
@@ -143,18 +195,24 @@ class Worker:
         estimates_file=None,
         engine_factory=None,
         models_provider=None,
+        gate: EngineGate | None = None,
+        leader: Worker | None = None,
     ):
         """`estimates_file` : durées mesurées, conservées d'un démarrage à l'autre pour
         que le coordinateur répartisse correctement dès la première tâche.
 
         `engine_factory(modèle)` : charge un autre modèle à la demande (sinon le worker ne
         sert que le modèle de `engine`). `models_provider()` : modèles présents sur la
-        machine, relu régulièrement (un fichier déposé apparaît sans redémarrage)."""
+        machine, relu régulièrement (un fichier déposé apparaît sans redémarrage).
+
+        `gate`, `leader` : voie secondaire d'une machine (voir `encoder_lane`), qui
+        partage le moteur et suit la pause du worker principal."""
         import httpx
 
         self.base = coordinator_url.rstrip("/")
         self.reg = registration
-        self.engine = engine
+        self.gate = gate or EngineGate(engine, registration.model)
+        self.leader = leader
         self.engine_factory = engine_factory
         self.models_provider = models_provider
         self._models_checked = 0.0
@@ -177,13 +235,42 @@ class Worker:
         self.estimates: dict[StepKind, float] = (
             dict(registration.estimates) | self._by_model.get(registration.model, {})
         )
-        self.local_blobs: OrderedDict[str, bytes] = OrderedDict()  # derniers résultats
+        # Derniers résultats, partagés entre les voies d'une même machine.
+        self.local_blobs: OrderedDict[str, bytes] = (
+            leader.local_blobs if leader else OrderedDict()
+        )
+        self._blobs_lock = leader._blobs_lock if leader else threading.Lock()
         self.executing = False
         self.paused = False
         self._last_exec_end = 0.0
         self._release_pending = False
-        self._exec_lock = threading.Lock()  # exécution d'une tâche ↔ libération de la VRAM
+        self._exec_lock = self.gate.gpu  # étape sur le GPU ↔ libération de la VRAM
         self._stop = threading.Event()
+
+    @property
+    def engine(self):
+        return self.gate.engine
+
+    @engine.setter
+    def engine(self, value) -> None:
+        self.gate.engine = value
+
+    def encoder_lane(self, *, suffix: str = ".encodage", client=None,
+                     estimates_file=None) -> Worker:
+        """Voie d'encodage de cette machine : un second worker, enregistré à part, qui
+        encode les prompts sur le CPU pendant que ce worker débruite sur le GPU. Ce
+        worker abandonne alors le rôle d'encodage."""
+        reg = self.reg.model_copy(update={
+            "name": self.reg.name + suffix, "roles": [StepKind.ENCODE], "estimates": {},
+        })
+        lane = Worker(
+            self.base, reg, None, heartbeat_s=self.heartbeat_s,
+            lease_wait_s=self.lease_wait_s, client=client, estimates_file=estimates_file,
+            engine_factory=self.engine_factory, models_provider=self.models_provider,
+            gate=self.gate, leader=self,
+        )
+        self.reg.roles = [r for r in self.reg.roles if r != StepKind.ENCODE]
+        return lane
 
     # Communication
 
@@ -224,7 +311,10 @@ class Worker:
                 self._exec_lock.release()
 
     def heartbeat(self) -> None:
-        if self.monitor:
+        self._sync_model()
+        if self.leader is not None:
+            self.paused = self.leader.paused  # même machine : même pause
+        elif self.monitor:
             # Mesure globale (pilote sans détail par processus) : elle inclut notre propre
             # calcul, donc seulement au repos, et pas juste après une tâche.
             settled = time.monotonic() - self._last_exec_end > 5.0
@@ -273,46 +363,77 @@ class Worker:
         return TaskAssignment.model_validate(r.json())
 
     def _input(self, task: TaskAssignment) -> bytes:
-        if task.input_blob in self.local_blobs:
-            return self.local_blobs[task.input_blob]
+        with self._blobs_lock:
+            data = self.local_blobs.get(task.input_blob)
+        if data is not None:
+            return data
         r = self.http.get(f"{self.base}{task.input_url}")
         r.raise_for_status()
         return r.content
 
     # Exécution
 
+    def _sync_model(self) -> None:
+        """Suit le modèle chargé par le moteur (une autre voie a pu en changer)."""
+        model = self.gate.model
+        if self.reg.model != model:
+            if self.estimates:
+                self._by_model[self.reg.model] = self.estimates
+            self.estimates = dict(self._by_model.get(model, {}))
+            self.reg.model = model
+        if self.leader is not None:
+            self.reg.switch_s = self.leader.reg.switch_s
+
     def _switch_model(self, model: str) -> None:
-        """Décharge le modèle courant et charge `model`."""
+        """Décharge le modèle courant et charge `model` (toutes voies arrêtées)."""
         import gc
 
         if self.engine_factory is None:
             raise RuntimeError(f"ce worker ne sert que {self.reg.model}")
-        log.info("changement de modèle : %s → %s", self.reg.model, model)
-        t0 = time.perf_counter()
-        self.engine = None
-        gc.collect()
-        try:
-            import torch
+        owner = self.leader or self
+        with self.gate.exclusive():
+            if self.gate.model != model:  # pas déjà fait par une autre voie
+                log.info("changement de modèle : %s → %s", self.gate.model, model)
+                t0 = time.perf_counter()
+                self.engine = None
+                gc.collect()
+                try:
+                    import torch
 
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except ImportError:
-            pass
-        self.engine = self.engine_factory(model)
-        if self.estimates:
-            self._by_model[self.reg.model] = self.estimates
-        self.estimates = dict(self._by_model.get(model, {}))
-        self.reg.model = model
-        elapsed = time.perf_counter() - t0
-        self.reg.switch_s = round(0.5 * self.reg.switch_s + 0.5 * elapsed, 1)
-        log.info("%s chargé en %.1f s", model, elapsed)
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except ImportError:
+                    pass
+                self.engine = self.engine_factory(model)
+                self.gate.model = model
+                elapsed = time.perf_counter() - t0
+                owner.reg.switch_s = round(0.5 * owner.reg.switch_s + 0.5 * elapsed, 1)
+                log.info("%s chargé en %.1f s", model, elapsed)
+        self._sync_model()
+
+    def _run_task(self, task: TaskAssignment) -> bytes:
+        """Exécute une tâche avec le bon modèle ; sur le GPU, une étape à la fois."""
+        model = task.request.model
+        while True:
+            if self.gate.model != model:
+                self._switch_model(model)
+            with self.gate.use():
+                if self.gate.model != model:  # changé entre-temps par une autre voie
+                    continue
+                self._sync_model()
+                on_cpu = task.kind == StepKind.ENCODE and encodes_on_cpu(self.engine)
+                with contextlib.nullcontext() if on_cpu else self._exec_lock:
+                    self.executing = True
+                    try:
+                        return self.execute(task)
+                    finally:
+                        self.executing = False
+                        self._last_exec_end = time.monotonic()
 
     def execute(self, task: TaskAssignment) -> bytes:
         from fresque.pipelines.flux2_klein import StageTimings
 
         req = task.request
-        if req.model != self.reg.model:
-            self._switch_model(req.model)
         timings = StageTimings()
         if task.kind == StepKind.ENCODE:
             return tensor_to_bytes(self.engine.encode(req.prompt, timings))
@@ -333,7 +454,8 @@ class Worker:
         """Image de référence envoyée à l'application (gardée en cache local)."""
         from PIL import Image
 
-        data = self.local_blobs.get(f"upload:{image_id}")
+        with self._blobs_lock:
+            data = self.local_blobs.get(f"upload:{image_id}")
         if data is None:
             r = self.http.get(self._url(f"/uploads/{image_id}"))
             r.raise_for_status()
@@ -361,9 +483,10 @@ class Worker:
         return buf.getvalue()
 
     def _remember(self, blob_id: str, data: bytes) -> None:
-        self.local_blobs[blob_id] = data
-        while len(self.local_blobs) > 8:
-            self.local_blobs.popitem(last=False)
+        with self._blobs_lock:
+            self.local_blobs[blob_id] = data
+            while len(self.local_blobs) > 8:
+                self.local_blobs.popitem(last=False)
 
     def _learn(self, kind: StepKind, seconds: float) -> None:
         old = self.estimates.get(kind)
@@ -388,19 +511,14 @@ class Worker:
         if task is None:
             return False
         t0 = time.perf_counter()
-        with self._exec_lock:
-            self.executing = True
-            try:
-                data = self.execute(task)
-            except Exception as exc:
-                log.exception("échec de %s", task.task_id)
-                self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
-                               params={"worker": self.reg.name},
-                               json=TaskFailure(error=f"{type(exc).__name__}: {exc}").model_dump())
-                return True
-            finally:
-                self.executing = False
-                self._last_exec_end = time.monotonic()
+        try:
+            data = self._run_task(task)
+        except Exception as exc:
+            log.exception("échec de %s", task.task_id)
+            self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
+                           params={"worker": self.reg.name},
+                           json=TaskFailure(error=f"{type(exc).__name__}: {exc}").model_dump())
+            return True
         self._release_if_pending()  # pause survenue pendant la tâche
         duration = time.perf_counter() - t0
         self._learn(task.kind, duration)
