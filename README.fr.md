@@ -193,7 +193,7 @@ Ajouter un nœud **Lot d'images** et le relier là où l'on relierait une seule 
 
 1. Déposer le fichier dans `models/loras/`.
 2. Ajouter un nœud **LoRA** entre **Modèle** et le nœud d'encodage.
-3. Choisir le fichier et régler la force.
+3. Choisir le fichier (le premier LoRA trouvé est présélectionné) et régler la force. La liste se remplit dès que la machine a chargé son modèle, quelques secondes après le démarrage, sans recharger la page.
 
 Une force de 0 désactive le LoRA sans retirer le nœud.
 

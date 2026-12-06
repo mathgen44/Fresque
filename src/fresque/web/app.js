@@ -1460,6 +1460,45 @@
     }
   }
 
+  /** Les listes de modèles et de LoRA viennent des machines connectées. L'éditeur s'ouvre
+   *  souvent avant que la machine locale ait fini de charger son modèle : quand l'ensemble
+   *  change, le schéma est relu et les listes des nœuds sont mises à jour. */
+  let optionsKey = null;
+  async function syncOptions(workers) {
+    const key = JSON.stringify([...new Set(workers.flatMap((w) => [...(w.models || []),
+      ...(w.loras || []).map((l) => `lora:${l}`)]))].sort());
+    if (key === optionsKey) return;
+    optionsKey = key;
+    let fresh;
+    try {
+      fresh = await api("/nodes");
+    } catch (_) {
+      optionsKey = null;
+      return;
+    }
+    for (const spec of fresh.nodes) {
+      const old = schema.nodes.find((s) => s.type === spec.type);
+      if (!old) continue;
+      for (const w of spec.widgets) {
+        const ow = old.widgets.find((x) => x.name === w.name);
+        if (!ow || w.kind !== "combo" || w.upload) continue;
+        ow.options.splice(0, ow.options.length, ...w.options);
+        ow.default = w.default;
+      }
+    }
+    for (const node of graph._nodes) {
+      if (!node.fspec) continue;
+      for (const w of node.fspec.widgets) {
+        const widget = node.fwidgets[w.name];
+        if (w.kind !== "combo" || w.upload || !widget) continue;
+        widget.options.values = w.options;
+        if (!widget.value && w.default) widget.value = w.default;  // ex. LoRA pas encore choisi
+      }
+      node.size[0] = Math.max(node.size[0], contentWidth(node));
+    }
+    canvas.setDirty(true, true);
+  }
+
   async function refreshWorkers() {
     let workers;
     try {
@@ -1468,6 +1507,7 @@
       return; /* application momentanément injoignable : on réessaie */
     }
     lastWorkers = workers;
+    syncOptions(workers);
     const list = $("#workers");
     if (!workers.length) {
       machineEls.clear();

@@ -196,7 +196,7 @@ Add a **Lot d'images** (image batch) node and connect it where you would connect
 
 1. Put the file in `models/loras/`.
 2. Add a **LoRA** node between **Modèle** and the encoding node.
-3. Pick the file and set the strength.
+3. Pick the file (the first LoRA found is selected) and set the strength. The list fills in once the machine has loaded its model, a few seconds after startup, with no need to reload the page.
 
 A strength of 0 turns the LoRA off without removing the node.
 

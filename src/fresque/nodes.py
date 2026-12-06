@@ -139,11 +139,14 @@ class NodeSpec:
         def widget(w: Widget) -> dict:
             options = list(dynamic.get(w.dynamic_options, [])) if w.dynamic_options else \
                 list(w.options)
-            if w.dynamic_options and w.default not in options:
-                options.insert(0, w.default)
+            default = w.default
+            if w.dynamic_options and not default and options and not w.upload:
+                default = options[0]  # ex. LoRA : le premier trouvé plutôt qu'un choix vide
+            if w.dynamic_options and default not in options:
+                options.insert(0, default)
             return {
                 "name": w.name, "kind": w.kind, "label": w.label,
-                "default": list(w.default) if w.kind == "images" else w.default,
+                "default": list(default) if w.kind == "images" else default,
                 "min": w.min, "max": w.max, "step": w.step, "options": options,
                 "multiline": w.multiline, "randomizes": w.randomizes, "upload": w.upload,
             }

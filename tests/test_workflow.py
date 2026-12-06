@@ -181,3 +181,17 @@ def test_api_workflows_et_page_web(tmp_path):
         assert page.status_code == 200 and "litegraph.core.js" in page.text
         assert client.get("/ui/app.js").status_code == 200
         assert client.get("/ui/vendor/litegraph/litegraph.core.js").status_code == 200
+
+
+def test_lora_choisi_par_defaut_quand_il_y_en_a():
+    def lora_widget(dynamic):
+        spec = next(n for n in nodes.schema(dynamic)["nodes"] if n["type"] == "LoRA")
+        return spec["widgets"][0]
+
+    w = lora_widget({"loras": ["a.safetensors", "b.safetensors"]})
+    assert w["default"] == "a.safetensors"
+    assert w["options"] == ["a.safetensors", "b.safetensors"]
+    assert lora_widget({"loras": []})["options"] == [""]
+    image = next(n for n in nodes.schema({"inputs": ["x.png"]})["nodes"]
+                 if n["type"] == "LoadImage")["widgets"][0]
+    assert image["default"] == ""  # image envoyée : pas de choix automatique
