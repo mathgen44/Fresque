@@ -16,6 +16,7 @@ Ce module ne dépend pas de PyTorch.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,8 +28,13 @@ MODEL = "MODEL"
 CONDITIONING = "CONDITIONING"
 LATENT = "LATENT"
 IMAGE = "IMAGE"
+REFERENCE = "REFERENCE"  # image de référence (édition, multi-référence)
 
-TYPE_COLORS = {MODEL: "#b39ddb", CONDITIONING: "#ffcc80", LATENT: "#f48fb1", IMAGE: "#80cbc4"}
+TYPE_COLORS = {MODEL: "#b39ddb", CONDITIONING: "#ffcc80", LATENT: "#f48fb1", IMAGE: "#80cbc4",
+               REFERENCE: "#a5d6a7"}
+
+# Images envoyées, consultées pendant la compilation (dimensions, existence).
+UPLOADS: ContextVar = ContextVar("fresque_uploads", default=None)
 
 
 # --- Widgets ------------------------------------------------------------------------
@@ -49,6 +55,7 @@ class Widget:
     # Case à cocher : quand elle est cochée, l'éditeur tire une nouvelle valeur pour
     # ce widget à chaque lancement (la valeur tirée reste affichée, donc reproductible).
     randomizes: str | None = None
+    upload: bool = False  # liste d'images : l'éditeur ajoute un bouton d'envoi
 
     def coerce(self, value: Any) -> Any:
         """Valide et convertit une valeur venue de l'éditeur."""
@@ -89,9 +96,9 @@ def Toggle(name, label, default=False, randomizes=None):  # noqa: N802
     return Widget(name, "toggle", label, default, randomizes=randomizes)
 
 
-def Combo(name, label, default, options=(), dynamic_options=None):  # noqa: N802
+def Combo(name, label, default, options=(), dynamic_options=None, upload=False):  # noqa: N802
     return Widget(name, "combo", label, default, options=tuple(options),
-                  dynamic_options=dynamic_options)
+                  dynamic_options=dynamic_options, upload=upload)
 
 
 # --- Déclaration des nœuds ----------------------------------------------------------
@@ -102,6 +109,7 @@ class Port:
     name: str
     type: str
     label: str
+    optional: bool = False  # peut rester non reliée
 
 
 @dataclass
@@ -126,14 +134,15 @@ class NodeSpec:
             return {
                 "name": w.name, "kind": w.kind, "label": w.label, "default": w.default,
                 "min": w.min, "max": w.max, "step": w.step, "options": options,
-                "multiline": w.multiline, "randomizes": w.randomizes,
+                "multiline": w.multiline, "randomizes": w.randomizes, "upload": w.upload,
             }
 
         return {
             "type": self.type, "title": self.title, "category": self.category,
             "description": self.description, "step": self.step.value if self.step else None,
             "terminal": self.terminal,
-            "inputs": [{"name": p.name, "type": p.type, "label": p.label} for p in self.inputs],
+            "inputs": [{"name": p.name, "type": p.type, "label": p.label, "optional": p.optional}
+                       for p in self.inputs],
             "outputs": [{"name": p.name, "type": p.type, "label": p.label} for p in self.outputs],
             "widgets": [widget(w) for w in self.widgets],
         }
@@ -143,19 +152,20 @@ REGISTRY: dict[str, NodeSpec] = {}
 
 
 def node(type_: str, *, title: str, category: str, description: str = "",
-         inputs: dict[str, tuple[str, str]] | None = None,
+         inputs: dict[str, tuple] | None = None,
          outputs: dict[str, tuple[str, str]] | None = None,
          widgets: list[Widget] | None = None, step: StepKind | None = None,
          terminal: bool = False):
-    """Déclare un nœud. `inputs` / `outputs` : {nom: (type, libellé)}. La fonction
-    décorée reçoit les entrées et les widgets par nom et renvoie un dict de sorties."""
+    """Déclare un nœud. `inputs` / `outputs` : {nom: (type, libellé)}, ou pour une
+    entrée facultative (type, libellé, True). La fonction décorée reçoit les entrées
+    (None si non reliée) et les widgets par nom et renvoie un dict de sorties."""
 
     def register(fn):
         if type_ in REGISTRY:
             raise ValueError(f"nœud déjà déclaré : {type_}")
         REGISTRY[type_] = NodeSpec(
             type=type_, title=title, category=category, description=description,
-            inputs=[Port(n, t, lbl) for n, (t, lbl) in (inputs or {}).items()],
+            inputs=[Port(n, *spec) for n, spec in (inputs or {}).items()],
             outputs=[Port(n, t, lbl) for n, (t, lbl) in (outputs or {}).items()],
             widgets=list(widgets or []), step=step, build=fn, terminal=terminal,
         )
@@ -188,6 +198,14 @@ class Conditioning:
 
 
 @dataclass(frozen=True)
+class Reference:
+    image_id: str
+    width: int
+    height: int
+    node_id: str
+
+
+@dataclass(frozen=True)
 class Latent:
     conditioning: Conditioning
     width: int
@@ -197,6 +215,7 @@ class Latent:
     seed: int
     count: int
     node_id: str
+    references: tuple[Reference, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -228,6 +247,33 @@ def load_model(_id, modele):
     return {"modele": Model(modele)}
 
 
+@node("LoadImage", title="Charger une image", category="Entrées",
+      description="Image de référence : à modifier, ou dont s'inspirer (jusqu'à 4).",
+      outputs={"image": (REFERENCE, "référence")},
+      widgets=[Combo("image", "image", "", dynamic_options="inputs", upload=True)])
+def load_image(_id, image):
+    if not image:
+        raise ValueError("aucune image choisie (bouton « Envoyer » ou glisser un fichier)")
+    store = UPLOADS.get()
+    if store is None:
+        raise ValueError("images de référence indisponibles")
+    try:
+        width, height = store.size(image)
+    except (FileNotFoundError, ValueError):
+        raise ValueError(f"image introuvable : {image}") from None
+    return {"image": Reference(image, width, height, _id)}
+
+
+def reference_size(ref: Reference) -> tuple[int, int]:
+    """Taille de sortie calée sur une référence, comme le fait le pipeline : au plus
+    1 mégapixel, multiple de 16."""
+    w, h = ref.width, ref.height
+    if w * h > 1024 * 1024:
+        scale = (1024 * 1024 / (w * h)) ** 0.5
+        w, h = int(w * scale), int(h * scale)
+    return max(256, w // 16 * 16), max(256, h // 16 * 16)
+
+
 @node("EncodePrompt", title="Encodage du prompt", category="Génération",
       description="Transforme le texte en conditionnement (encodeur de texte).",
       inputs={"modele": (MODEL, "modèle")},
@@ -243,7 +289,8 @@ def encode_prompt(_id, modele: Model, prompt: str):
 
 @node("Denoise", title="Débruitage", category="Génération",
       description="Génère les latents à partir du conditionnement.",
-      inputs={"conditionnement": (CONDITIONING, "conditionnement")},
+      inputs={"conditionnement": (CONDITIONING, "conditionnement"),
+              **{f"reference_{i}": (REFERENCE, f"référence {i}", True) for i in range(1, 5)}},
       outputs={"latent": (LATENT, "latents")},
       widgets=[
           Int("largeur", "largeur", 1024, 256, 2048, 16),
@@ -253,14 +300,19 @@ def encode_prompt(_id, modele: Model, prompt: str):
           Int("graine", "graine", 0, 0, 2**31 - 1),
           Toggle("graine_aleatoire", "graine aléatoire", True, randomizes="graine"),
           Int("images", "images", 1, 1, 64),
+          Toggle("taille_reference", "taille de la référence", True),
       ],
       step=StepKind.DENOISE)
 def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidage, graine,
-            graine_aleatoire, images):  # graine_aleatoire : géré par l'éditeur
+            graine_aleatoire, images, taille_reference, reference_1=None, reference_2=None,
+            reference_3=None, reference_4=None):  # graine_aleatoire : géré par l'éditeur
+    refs = tuple(r for r in (reference_1, reference_2, reference_3, reference_4) if r)
+    if refs and taille_reference:  # édition : même cadrage que l'image de départ
+        largeur, hauteur = reference_size(refs[0])
     if largeur % 16 or hauteur % 16:
         raise ValueError("largeur et hauteur doivent être des multiples de 16")
     return {"latent": Latent(conditionnement, largeur, hauteur, etapes, guidage, graine,
-                             images, _id)}
+                             images, _id, refs)}
 
 
 @node("DecodeVAE", title="Décodage VAE", category="Génération",
@@ -281,7 +333,8 @@ def save_image(_id, image: Image, prefixe):
     requests = [
         GenerateRequest(prompt=cond.prompt, model=cond.model.name, width=lat.width,
                         height=lat.height, steps=lat.steps, guidance=lat.guidance,
-                        seed=lat.seed + i, prefix=prefixe.strip() or "fresque")
+                        seed=lat.seed + i, prefix=prefixe.strip() or "fresque",
+                        images=[ref.image_id for ref in lat.references])
         for i in range(lat.count)
     ]
     return Output(

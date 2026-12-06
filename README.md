@@ -54,6 +54,21 @@ envoie le workflow : chaque nœud affiche son état, le worker qui l'exécute et
 et l'image apparaît dans « Enregistrer l'image » (double-clic pour l'ouvrir en grand).
 Une erreur (prompt vide, entrée non reliée…) est signalée sur le nœud concerné.
 
+### Modifier une image, combiner des références
+
+Le nœud **Charger une image** fournit une image de référence au Débruitage (entrées
+« référence 1 » à « référence 4 ») :
+
+- **modifier une image** : une référence + une consigne (« la même scène en hiver ») ;
+- **combiner** jusqu'à 4 images (« le renard de la première image devant le phare de
+  la seconde »).
+
+Pour ajouter une image : bouton « Envoyer une image… », **glisser un fichier** sur le
+canevas (ou sur un nœud image pour la remplacer), **coller** (Ctrl+V), ou glisser une
+vignette des images récentes pour retoucher un résultat. Les images envoyées sont
+rangées dans `inputs/`. Avec « taille de la référence » coché, l'image produite garde
+le cadrage de la première référence (1 Mpx au plus).
+
 Chaque image est enregistrée dans `outputs/<date>/<préfixe>_<heure>_g<graine>_<id>.png`
 (préfixe réglé dans « Enregistrer l'image », paramètres dans les métadonnées PNG) ;
 le panneau de droite montre les **images récentes** et le chemin de chaque image produite.

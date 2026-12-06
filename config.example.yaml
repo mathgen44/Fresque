@@ -19,6 +19,10 @@ models:
 outputs:
   path: ./outputs
 
+inputs:
+  # Images envoyées depuis l'éditeur (références pour l'édition d'images).
+  path: ./inputs
+
 workflows:
   # Graphes de l'éditeur, enregistrés en JSON (un fichier par workflow).
   path: ./workflows

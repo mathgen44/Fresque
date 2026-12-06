@@ -45,6 +45,14 @@ class Residency:
         self.modules[name].to(device)
         self.transfer_s += time.perf_counter() - t0
 
+    def evict(self, name: str) -> None:
+        """Renvoie un modèle en RAM pour faire de la place (il reviendra au besoin)."""
+        if name in self.resident:
+            del self.resident[name]
+            self._move(name, self.offload_device)
+            if self.release:
+                self.release()
+
     def release_all(self) -> None:
         """Renvoie tous les modèles en RAM (poste partagé qui se met en pause)."""
         while self.resident:

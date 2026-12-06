@@ -11,6 +11,7 @@
     "Modèles": ["#3d3550", "#2e2a38"],
     "Génération": ["#2f3f52", "#262e38"],
     "Sorties": ["#2f4a40", "#25332d"],
+    "Entrées": ["#3a4a2f", "#2b3326"],
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -20,6 +21,13 @@
   let dirty = false;
   let currentRun = null;
   let pollTimer = null;
+  // Images envoyées : liste partagée par toutes les listes « image » (mise à jour en direct).
+  const uploadedImages = [];
+  const previewCache = new Map();
+
+  function isUploadNode(spec) {
+    return spec.widgets.some((w) => w.upload);
+  }
 
   // --- Utilitaires -------------------------------------------------------------------
 
@@ -86,6 +94,7 @@
         const minWidth = spec.terminal ? 300 : spec.widgets.some((w) => w.multiline) ? 360 : 240;
         this.size[0] = Math.min(440, Math.max(this.size[0], textWidth, minWidth));
         if (spec.terminal) this.size[1] = Math.max(this.size[1], 320);
+        if (isUploadNode(spec)) this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 300)];
       }
       FresqueNode.title = spec.title;
       FresqueNode.desc = spec.description;
@@ -117,6 +126,13 @@
         return widget;
       }
       case "combo": {
+        if (w.upload) {
+          for (const id of w.options) if (id && !uploadedImages.includes(id)) uploadedImages.push(id);
+          const widget = node.addWidget("combo", w.name, w.default, changed, { values: uploadedImages });
+          widget.label = w.label;
+          node.addWidget("button", "Envoyer une image…", null, () => pickFile(node));
+          return widget;
+        }
         const widget = node.addWidget("combo", w.name, w.default, changed, { values: w.options });
         widget.label = w.label;
         return widget;
@@ -246,17 +262,33 @@
     ctx.closePath();
   }
 
+  /** Image choisie dans un nœud « Charger une image ». */
+  function uploadImageOf(node) {
+    const w = node.fspec.widgets.find((x) => x.upload);
+    const id = w && node.fwidgets[w.name].value;
+    if (!id) return null;
+    if (!previewCache.has(id)) {
+      const img = new Image();
+      img.onload = () => canvas.setDirty(true, true);
+      img.src = `${API}/uploads/${encodeURIComponent(id)}`;
+      previewCache.set(id, img);
+    }
+    return previewCache.get(id);
+  }
+
   function drawImages(ctx) {
-    if (!this.fspec.terminal) return;
+    const upload = isUploadNode(this.fspec);
+    if (!this.fspec.terminal && !upload) return;
     const top = (this.widgets ? this.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 16;
     const areaW = this.size[0] - 16;
     const areaH = this.size[1] - top - 8;
     if (areaH < 40) return;
-    const img = this.fimages[this.fimages.length - 1];
+    const img = upload ? uploadImageOf(this) : this.fimages[this.fimages.length - 1];
     if (!img || !img.complete || !img.naturalWidth) {
       ctx.fillStyle = "#8a909c";
       ctx.font = "12px system-ui, sans-serif";
-      const msg = this.fstatus && this.fstatus.error ? this.fstatus.error : "l'image apparaîtra ici";
+      const msg = this.fstatus && this.fstatus.error ? this.fstatus.error
+        : upload ? "glisser une image ici, ou « Envoyer une image… »" : "l'image apparaîtra ici";
       wrapText(ctx, msg, 8, top + 16, areaW, 16);
       return;
     }
@@ -264,7 +296,7 @@
     const w = img.naturalWidth * scale;
     const h = img.naturalHeight * scale;
     ctx.drawImage(img, 8 + (areaW - w) / 2, top, w, h);
-    if (this.fimages.length > 1) {
+    if (!upload && this.fimages.length > 1) {
       ctx.fillStyle = "rgba(20,22,26,.85)";
       roundRect(ctx, 12, top + 4, 64, 18, 9);
       ctx.fill();
@@ -290,8 +322,93 @@
   }
 
   function openImage() {
-    const img = this.fimages && this.fimages[this.fimages.length - 1];
+    const img = isUploadNode(this.fspec) ? uploadImageOf(this)
+      : this.fimages && this.fimages[this.fimages.length - 1];
     if (img) window.open(img.src, "_blank", "noopener");
+  }
+
+  // --- Images de référence : envoi, glisser-déposer, collage ------------------------------
+
+  async function uploadFile(file) {
+    const res = await fetch(`${API}/uploads?name=${encodeURIComponent(file.name || "image")}`,
+      { method: "POST", body: file });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    return body;
+  }
+
+  async function uploadFromOutput(path) {
+    return api(`/uploads/from-output?path=${encodeURIComponent(path)}`, { method: "POST" });
+  }
+
+  function setNodeImage(node, info) {
+    if (!uploadedImages.includes(info.id)) uploadedImages.unshift(info.id);
+    const w = node.fspec.widgets.find((x) => x.upload);
+    node.fwidgets[w.name].value = info.id;
+    node.fstatus = null;
+    setDirty(true);
+    canvas.setDirty(true, true);
+  }
+
+  function addImageNode(info, pos) {
+    const spec = schema.nodes.find((n) => isUploadNode(n));
+    const node = LiteGraph.createNode(`${spec.category}/${spec.type}`);
+    node.pos = pos;
+    graph.add(node);
+    setNodeImage(node, info);
+    return node;
+  }
+
+  function pickFile(node) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/png,image/jpeg,image/webp";
+    input.onchange = async () => {
+      if (!input.files.length) return;
+      try {
+        setNodeImage(node, await uploadFile(input.files[0]));
+      } catch (e) {
+        toast(`Envoi impossible : ${e.message}`, true);
+      }
+    };
+    input.click();
+  }
+
+  /** Dépôt d'images (fichiers, ou vignettes de la galerie) sur le canevas. */
+  async function onDrop(e) {
+    e.preventDefault();
+    canvas.adjustMouseEvent(e);
+    const pos = [e.canvasX, e.canvasY];
+    const target = graph.getNodeOnPos(pos[0], pos[1]);
+    const onImageNode = target && target.fspec && isUploadNode(target.fspec) ? target : null;
+    try {
+      const output = e.dataTransfer.getData("application/x-fresque-output");
+      const infos = output ? [await uploadFromOutput(output)]
+        : await Promise.all([...e.dataTransfer.files]
+          .filter((f) => f.type.startsWith("image/")).map(uploadFile));
+      infos.forEach((info, i) => {
+        if (i === 0 && onImageNode) setNodeImage(onImageNode, info);
+        else addImageNode(info, [pos[0] + i * 300, pos[1]]);
+      });
+      if (infos.length) toast(infos.length > 1 ? `${infos.length} images ajoutées` : "Image ajoutée");
+    } catch (err) {
+      toast(`Envoi impossible : ${err.message}`, true);
+    }
+  }
+
+  async function onPaste(e) {
+    if (e.target.closest && e.target.closest("textarea, input")) return;
+    const files = [...(e.clipboardData ? e.clipboardData.files : [])]
+      .filter((f) => f.type.startsWith("image/"));
+    if (!files.length) return;
+    e.preventDefault();
+    const [cx, cy] = canvas.convertCanvasToOffset([canvas.canvas.width / 2, canvas.canvas.height / 2]);
+    try {
+      addImageNode(await uploadFile(files[0]), [cx - 140, cy - 150]);
+      toast("Image collée");
+    } catch (err) {
+      toast(`Envoi impossible : ${err.message}`, true);
+    }
   }
 
   // --- Graphe par défaut, sérialisation ---------------------------------------------------
@@ -559,7 +676,11 @@
         link.href = item.url;
         link.target = "_blank";
         link.rel = "noopener";
-        link.title = `outputs/${item.path}`;
+        link.title = `outputs/${item.path} — glisser sur le canevas pour la retoucher`;
+        link.draggable = true;
+        link.addEventListener("dragstart", (e) => {
+          e.dataTransfer.setData("application/x-fresque-output", item.path);
+        });
         const img = document.createElement("img");
         img.loading = "lazy";
         img.alt = item.path;
@@ -651,6 +772,10 @@
     $("#btn-save-as").onclick = () => save(true);
     $("#btn-run").onclick = run;
     $("#open-select").onchange = (e) => { open(e.target.value); e.target.value = ""; };
+    const wrap = $("#canvas-wrap");
+    wrap.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+    wrap.addEventListener("drop", onDrop);
+    document.addEventListener("paste", onPaste);
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(false); }

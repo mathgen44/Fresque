@@ -313,12 +313,20 @@ class Flux2Klein:
         return embeds
 
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings,
-                progress=None):
-        """`progress(fraction)` est appelé après chaque étape de débruitage."""
+                progress=None, images=None):
+        """`progress(fraction)` est appelé après chaque étape de débruitage.
+        `images` : images de référence (PIL), encodées par le VAE et ajoutées à la
+        séquence du transformer (édition d'image, multi-référence)."""
         import torch
 
         t0 = time.perf_counter()
+        if images and self.residency:
+            # Chaque référence allonge la séquence (≈ 4 000 jetons par mégapixel) : on
+            # libère la place de l'encodeur, inutile pendant le débruitage.
+            self.residency.evict("text_encoder")
         self._ensure("transformer")
+        if images:
+            self._ensure("vae")  # encodage des références
         # Les embeddings peuvent venir d'un autre worker (reçus en RAM).
         embeds = embeds.to(self.device, torch.bfloat16)
         # Générateur CPU : même graine → même image, quelle que soit la machine.
@@ -335,6 +343,7 @@ class Flux2Klein:
             num_inference_steps=steps, guidance_scale=guidance,
             generator=generator, output_type="latent",
             callback_on_step_end=on_step,
+            image=list(images) if images else None,
         ).images
         self._sync()
         timings.denoise_s = time.perf_counter() - t0

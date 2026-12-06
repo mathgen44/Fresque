@@ -39,7 +39,7 @@ ROLE_COMPONENTS = {
 class Engine(Protocol):
     def encode(self, prompt: str, timings): ...
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings,
-                progress=None): ...
+                progress=None, images=None): ...
     def decode(self, latents, timings): ...
     def release_vram(self) -> None: ...
 
@@ -318,15 +318,28 @@ class Worker:
             return tensor_to_bytes(self.engine.encode(req.prompt, timings))
         if task.kind == StepKind.DENOISE:
             embeds = bytes_to_tensor(self._input(task))
+            kwargs = {"images": [self._reference(i) for i in req.images]} if req.images else {}
             latents = self.engine.denoise(
                 embeds, width=req.width, height=req.height, steps=req.steps,
                 guidance=req.guidance, seed=req.seed, timings=timings,
-                progress=lambda f: self._report_progress(task.task_id, f),
+                progress=lambda f: self._report_progress(task.task_id, f), **kwargs,
             )
             return tensor_to_bytes(latents)
         latents = bytes_to_tensor(self._input(task))
         image = self.engine.decode(latents, timings)
         return self._png(image, task)
+
+    def _reference(self, image_id: str):
+        """Image de référence envoyée à l'application (gardée en cache local)."""
+        from PIL import Image
+
+        data = self.local_blobs.get(f"upload:{image_id}")
+        if data is None:
+            r = self.http.get(self._url(f"/uploads/{image_id}"))
+            r.raise_for_status()
+            data = r.content
+            self._remember(f"upload:{image_id}", data)
+        return Image.open(io.BytesIO(data)).convert("RGB")
 
     def _report_progress(self, task_id: str, fraction: float) -> None:
         """Progression de l'étape en cours, pour l'éditeur ; un échec est sans gravité."""

@@ -475,10 +475,12 @@ class Coordinator:
 # --- API HTTP ---------------------------------------------------------------------
 
 
-def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outputs_dir=None):
+def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outputs_dir=None,
+               inputs_dir=None):
     """Application HTTP : API du coordinateur, de l'éditeur, et page web de l'éditeur.
     `workflows_dir` : dossier des workflows enregistrés (défaut : ./workflows).
-    `outputs_dir` : dossier où les images sont enregistrées (défaut : aucun)."""
+    `outputs_dir` : dossier où les images sont enregistrées (défaut : aucun).
+    `inputs_dir` : dossier des images envoyées (références ; défaut : ./inputs)."""
     from fastapi import FastAPI, HTTPException, Query, Request, Response
     from fastapi.responses import JSONResponse
 
@@ -584,23 +586,26 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
     def progress(task_id: str, value: float = Query(..., ge=0, le=1), worker: str = Query(...)):
         coord.progress(worker, task_id, value)
 
-    _add_editor_routes(app, coord, workflows_dir)
+    _add_editor_routes(app, coord, workflows_dir, inputs_dir)
     return app
 
 
-def _add_editor_routes(app, coord: Coordinator, workflows_dir):
+def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
     """Éditeur graphique : schéma des nœuds, exécutions, workflows enregistrés, page web."""
     from pathlib import Path
     from typing import Annotated
 
-    from fastapi import Body, HTTPException
+    from fastapi import Body, HTTPException, Query, Request
     from fastapi.responses import FileResponse, JSONResponse
     from fastapi.staticfiles import StaticFiles
 
     from fresque import nodes
+    from fresque.uploads import UploadError, UploadStore
     from fresque.workflow import CompileError, Runs, RunView, Workflow, WorkflowStore
 
-    runs = Runs(coord)
+    uploads = UploadStore(Path(inputs_dir or "inputs"))
+    app.state.uploads = uploads
+    runs = Runs(coord, uploads)
     store = WorkflowStore(Path(workflows_dir or "workflows"))
     app.state.runs, app.state.workflows = runs, store
     web = Path(__file__).parent / "web"
@@ -608,7 +613,8 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir):
     @app.get(f"{API_PREFIX}/nodes", tags=["éditeur"], summary="Schéma des nœuds disponibles")
     def node_schema():
         served = sorted({m for w in coord.workers.values() if coord.alive(w) for m in w.models})
-        return nodes.schema({"models": served or [nodes.DEFAULT_MODEL]})
+        return nodes.schema({"models": served or [nodes.DEFAULT_MODEL],
+                             "inputs": [u["id"] for u in uploads.list()]})
 
     @app.post(f"{API_PREFIX}/runs", response_model=RunView, status_code=201, tags=["éditeur"],
               summary="Lancer un workflow (format d'exécution)")
@@ -650,6 +656,39 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir):
             raise HTTPException(404, f"workflow inconnu : {name}") from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
+
+    @app.post(f"{API_PREFIX}/uploads", status_code=201, tags=["images"],
+              summary="Envoyer une image (corps : le fichier ; ?name= nom d'origine)")
+    async def upload(request: Request, name: str = Query("image", max_length=200)):
+        try:
+            return uploads.save(await request.body(), name)
+        except UploadError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.post(f"{API_PREFIX}/uploads/from-output", status_code=201, tags=["images"],
+              summary="Réutiliser une image produite comme référence")
+    def upload_from_output(path: str = Query(..., max_length=300)):
+        if coord.outputs_dir is None:
+            raise HTTPException(404, "aucun dossier d'images")
+        root = Path(coord.outputs_dir).resolve()
+        source = (root / path).resolve()
+        if not source.is_relative_to(root) or not source.is_file():
+            raise HTTPException(404, f"image inconnue : {path}")
+        try:
+            return uploads.save(source.read_bytes(), source.name)
+        except UploadError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.get(f"{API_PREFIX}/uploads", tags=["images"], summary="Images envoyées")
+    def list_uploads():
+        return uploads.list()
+
+    @app.get(f"{API_PREFIX}/uploads/{{image_id}}", tags=["images"], response_class=FileResponse)
+    def get_upload(image_id: str):
+        try:
+            return FileResponse(uploads.path(image_id))
+        except (UploadError, FileNotFoundError):
+            raise HTTPException(404, f"image inconnue : {image_id}") from None
 
     @app.get(f"{API_PREFIX}/outputs", tags=["éditeur"], summary="Dernières images enregistrées")
     def list_outputs(limit: int = 24):

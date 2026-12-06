@@ -36,6 +36,7 @@ class Config:
     outputs_path: Path = Path("./outputs")
     cache_path: Path = Path("./cache")
     workflows_path: Path = Path("./workflows")
+    inputs_path: Path = Path("./inputs")  # images envoyées (références)
     workers: list[WorkerEntry] = field(default_factory=list)
 
 
@@ -76,6 +77,7 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
     raw["outputs"] = {"path": "./outputs", **(raw.get("outputs") or {})}
     raw["cache"] = {"path": "./cache", **(raw.get("cache") or {})}
     raw["workflows"] = {"path": "./workflows", **(raw.get("workflows") or {})}
+    raw["inputs"] = {"path": "./inputs", **(raw.get("inputs") or {})}
     _apply_env(raw, environ)
 
     return Config(
@@ -85,5 +87,6 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
         outputs_path=Path(raw["outputs"]["path"]),
         cache_path=Path(raw["cache"]["path"]),
         workflows_path=Path(raw["workflows"]["path"]),
+        inputs_path=Path(raw["inputs"]["path"]),
         workers=[WorkerEntry(**w) for w in raw.get("workers") or []],
     )

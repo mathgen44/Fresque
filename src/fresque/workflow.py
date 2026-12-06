@@ -94,6 +94,9 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
         for port in spec.inputs:
             src = n.inputs.get(port.name)
             if src is None:
+                if port.optional:
+                    kwargs[port.name] = None
+                    continue
                 raise CompileError(f"{spec.title} : entrée « {port.label} » non reliée", node_id)
             kwargs[port.name] = evaluate(src.node)[src.output]
         for w in spec.widgets:
@@ -145,13 +148,18 @@ class Run:
 class Runs:
     """Lance les workflows sur le coordinateur et en résume l'état nœud par nœud."""
 
-    def __init__(self, coordinator, max_runs: int = 200):
+    def __init__(self, coordinator, uploads=None, max_runs: int = 200):
         self.coord = coordinator
+        self.uploads = uploads
         self.runs: dict[str, Run] = {}
         self.max_runs = max_runs
 
     def submit(self, wf: Workflow) -> Run:
-        outputs = compile_workflow(wf)
+        token = nodes.UPLOADS.set(self.uploads)
+        try:
+            outputs = compile_workflow(wf)
+        finally:
+            nodes.UPLOADS.reset(token)
         run = Run(uuid.uuid4().hex[:12], time.time(), outputs)
         for terminal, out in outputs.items():
             run.jobs[terminal] = [self.coord.submit(req).id for req in out.requests]

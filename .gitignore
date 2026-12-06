@@ -8,6 +8,7 @@ config.local.yaml
 # --- Modèles, sorties, caches de génération ---
 models/
 outputs/
+inputs/
 cache/
 *.safetensors
 *.gguf
