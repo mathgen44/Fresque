@@ -482,12 +482,14 @@ class Flux2Klein:
         return embeds
 
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings,
-                progress=None, images=None, loras=None):
+                progress=None, images=None, loras=None, identity=None):
         """`progress(fraction, aperçu)` est appelé après chaque étape de débruitage,
         avec un aperçu JPEG de l'image en cours (voir `latent_preview`).
         `images` : images de référence (PIL), encodées par le VAE et ajoutées à la
         séquence du transformer (édition d'image, multi-référence).
-        `loras` : [(chemin, force)] appliqués au transformer (aucun : modèle d'origine)."""
+        `loras` : [(chemin, force)] appliqués au transformer (aucun : modèle d'origine).
+        `identity` : guidage d'identité (`fresque.identity.IdentityGuide`), appliqué
+        aux étapes où il est actif."""
         import torch
 
         t0 = time.perf_counter()
@@ -502,8 +504,9 @@ class Flux2Klein:
 
                 self._loras = LoraManager(self.pipe.transformer)
             self._loras.apply(list(loras or []))
+        if images or identity is not None:
+            self._ensure("vae")  # encodage des références, décodage du guidage
         if images:
-            self._ensure("vae")  # encodage des références
             images = self._fit_references(images, width, height)
         self._check_vram(width, height, images)
         # Les embeddings peuvent venir d'un autre worker (reçus en RAM).
@@ -520,12 +523,17 @@ class Flux2Klein:
 
         def step_and_predict(model_output, timestep, sample, *args, **kwargs):
             out = original_step(model_output, timestep, sample, *args, **kwargs)
-            if progress is not None:
+            if progress is not None or identity is not None:
                 sigma = scheduler.sigmas[scheduler.step_index - 1]
                 predicted["x0"] = sample - sigma * model_output
             return out
 
         def on_step(_pipe, index, _timestep, tensors):
+            if (identity is not None and identity.active(index, steps)
+                    and "x0" in predicted):
+                sigma_next = float(scheduler.sigmas[scheduler.step_index])
+                tensors["latents"] = identity(self.pipe.vae, self._unpack, predicted["x0"],
+                                              tensors["latents"], sigma_next, width, height)
             if progress is not None:
                 preview = None
                 if index + 1 < steps:  # la dernière étape : l'image arrive juste après
@@ -554,6 +562,18 @@ class Flux2Klein:
         self._sync()
         timings.denoise_s = time.perf_counter() - t0
         return latents
+
+    def _unpack(self, tokens, h: int, w: int):
+        """Jetons empaquetés (1, h·w, 128), en ordre de lecture → latents du VAE
+        (1, 32, 2h, 2w), comme à la fin du pipeline."""
+        vae = self.pipe.vae
+        lat = tokens.reshape(1, h, w, -1).permute(0, 3, 1, 2)
+        mean = vae.bn.running_mean.view(1, -1, 1, 1).to(lat.device, lat.dtype)
+        import torch
+
+        std = torch.sqrt(vae.bn.running_var.view(1, -1, 1, 1) + vae.config.batch_norm_eps
+                         ).to(lat.device, lat.dtype)
+        return self.pipe._unpatchify_latents(lat * std + mean)
 
     def decode(self, latents, timings: StageTimings):
         import torch

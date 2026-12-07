@@ -75,6 +75,7 @@ class FaceAnalyzer:
         import cv2
 
         paths = ensure_models(Path(directory))
+        self.paths = paths
         self._detector = cv2.FaceDetectorYN.create(
             str(paths["detector"]), "", (320, 320), MIN_SCORE, 0.3, 5000)
         self._recognizer = cv2.FaceRecognizerSF.create(str(paths["recognizer"]), "")

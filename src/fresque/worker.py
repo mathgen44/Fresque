@@ -233,6 +233,7 @@ class Worker:
         self.leader = leader
         self.analyzer_factory = analyzer_factory or (leader.analyzer_factory if leader else None)
         self._analyzer = None
+        self._sface = None  # SFace en PyTorch (guidage d'identité), créé au premier besoin
         self.remover_factory = remover_factory or (leader.remover_factory if leader else None)
         self._remover = None
         self.engine_factory = engine_factory
@@ -561,6 +562,12 @@ class Worker:
         if task.kind == StepKind.DENOISE:
             embeds = bytes_to_tensor(self._input(task))
             kwargs = {"images": [self._reference(i) for i in req.images]} if req.images else {}
+            if req.identity is not None:
+                close_up, guide = self._identity(req.identity)
+                if close_up is not None:
+                    kwargs["images"] = [*kwargs.get("images", []), close_up]
+                if guide is not None:
+                    kwargs["identity"] = guide
             if req.loras:
                 kwargs["loras"] = [(self._lora_path(s.name), s.strength) for s in req.loras]
             latents = self.engine.denoise(
@@ -639,6 +646,28 @@ class Worker:
         ref = task.request.face_reference
         result = self._faces().analyze(self._input(task), self._upload(ref) if ref else None)
         return json.dumps(result).encode()
+
+    def _identity(self, spec):
+        """Gros plan du visage de référence et guide d'identité du débruitage (aucun
+        guide si la force est nulle). Sans visage détecté : erreur explicite."""
+        from fresque import identity, onnx_torch
+
+        image = self._reference(spec.reference)
+        faces = self._faces().boxes(image)
+        if not faces:
+            raise ValueError("aucun visage détecté sur la photo de référence de "
+                             "« Identité du visage »")
+        face = faces[0]
+        close_up = identity.close_up(image, face) if spec.close_up else None
+        if spec.strength <= 0:
+            return close_up, None
+        device = getattr(self.engine, "device", "cpu")
+        if self._sface is None:
+            self._sface = onnx_torch.load(self._faces().paths["recognizer"]).to(device)
+        ref = identity.feature(self._sface, image, face, device)
+        guide = identity.IdentityGuide(ref, self._faces().boxes, self._sface,
+                                       strength=spec.strength)
+        return close_up, guide
 
     def _face_detail(self, task: TaskAssignment, timings) -> bytes:
         """Visage de l'image produite régénéré en gros plan, puis recollé."""

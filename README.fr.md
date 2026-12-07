@@ -25,6 +25,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
   - en enchaîner plusieurs, chacun avec une force de −4 à 4 ;
   - formats : ComfyUI / ai-toolkit, kohya et diffusers.
+- **Identité du visage** : la personne générée reprend au plus près le visage d'une photo de référence, dans une autre tenue et une autre pose. Le visage est guidé pendant le débruitage, sans collage.
 - **Détail du visage** : le visage de l'image produite est régénéré en gros plan puis recollé, pour plus de détails et, avec un visage de référence, plus de ressemblance.
 - **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
@@ -179,6 +180,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Essayage virtuel | Personne + 1 ou 2 vêtements, en image ou seulement décrits, + consignes |
 | Débruitage | Taille, étapes, guidage, graine, jusqu'à 4 références |
 | Décodage VAE | Latents → image |
+| Identité du visage | Visage d'une photo repris pendant le débruitage (gros plan + guidage), force réglable |
 | Détail du visage | Visage régénéré en gros plan, avec un visage de référence facultatif |
 | Supprimer l'arrière-plan | Image générée ou chargée → PNG transparent |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
@@ -193,6 +195,25 @@ Une entrée **référence** accepte aussi la sortie *image* d'un **Décodage VAE
 - La seconde passe démarre pour chaque image de la première dès qu'elle est terminée. Avec 2 images en première passe et 1 en seconde, on obtient 2 images finales.
 - Les images de la première passe sont enregistrées elles aussi. Si elles sont déjà reliées à un **Enregistrer l'image**, elles ne sont produites qu'une fois.
 - Une seule image produite en référence par génération, et pas en même temps qu'un **Lot d'images** : relier plutôt le lot à la première passe.
+
+### Identité du visage
+
+Pour faire reprendre à la personne générée le visage d'une photo, dans une autre tenue et une autre pose, placez le nœud **Identité du visage** entre l'**Encodage du prompt** et le **Débruitage**, et reliez-y la photo de la personne (entrée **visage de référence**). Il agit pendant la génération, sans rien recoller :
+
+1. **Gros plan** : sur une photo en pied, le visage ne fait que quelques centaines de pixels. Un gros plan carré de ce visage est donc ajouté aux références du débruitage, et le prompt le cite (« Image N is a close-up of the same person's face »). Il occupe une des 4 places de référence.
+2. **Guidage par estimation** : à chaque étape, le modèle estime l'image finale. Le nœud y repère le visage, ne décode que cette zone, puis la compare au visage de référence (SFace, rejoué en PyTorch pour en obtenir le gradient). Il corrige ensuite légèrement les latents vers cette identité. Le gros modèle n'est jamais dérivé. La pose, la tenue et le décor restent ceux de la génération.
+
+Réglages : **force du guidage** (6 par défaut, 0 pour le gros plan seul) et **gros plan du visage**. Le nœud fonctionne avec les LoRA, dont refcontrol_depth.
+
+Essais sur Klein 9B (personnes synthétiques en pied, nouvelle tenue et nouvelle pose, 4 graines, ressemblance SFace avec la photo) :
+
+| | Femme | Homme |
+|---|---|---|
+| Référence seule | 0,63 | 0,61 |
+| + gros plan | 0,77 | 0,68 |
+| + gros plan + guidage (force 6) | 0,84 | 0,76 |
+
+Coût : environ 2 s de plus par image, sans VRAM supplémentaire. À savoir : la tête tend à se tourner un peu plus vers l'objectif, comme sur la photo de référence. Baissez la force ou désactivez le gros plan si la pose de la tête compte plus que la ressemblance.
 
 ### Détail du visage
 

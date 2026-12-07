@@ -28,6 +28,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
   - drop `.safetensors` files into `models/loras/`;
   - chain several with a strength from −4 to 4;
   - formats: ComfyUI / ai-toolkit, kohya and diffusers.
+- **Face identity**: the generated person keeps the face of a reference photo as closely as possible, in other clothes and another pose. The face is guided during denoising, with no pasting.
 - **Face detail**: the face of the generated image is regenerated as a close-up and pasted back, for more detail and, with a reference face, a closer likeness.
 - **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
@@ -182,6 +183,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Essayage virtuel | Virtual try-on | Person + 1–2 garments, as images or only described, + instructions |
 | Débruitage | Denoise | Size, steps, guidance, seed, up to 4 references |
 | Décodage VAE | Decode | Latents → image |
+| Identité du visage | Face identity | Face of a photo kept during denoising (close-up + guidance), adjustable strength |
 | Détail du visage | Face detail | Face regenerated as a close-up, optional reference face |
 | Supprimer l'arrière-plan | Remove background | Generated or loaded image → transparent PNG |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
@@ -196,6 +198,25 @@ A **référence** (reference) input also accepts the *image* output of a **Déco
 - The second pass starts for each image of the first one as soon as it is finished. With 2 images in the first pass and 1 in the second, you get 2 final images.
 - The first pass's images are saved too. If they are already connected to an **Enregistrer l'image** node, they are generated only once.
 - Only one generated image as a reference per generation, and not together with a **Lot d'images** (image batch) node: connect the batch to the first pass instead.
+
+### Face identity
+
+To make the generated person keep the face of a photo, in other clothes and another pose, place the **Identité du visage** (face identity) node between **Encodage du prompt** (prompt encoding) and **Débruitage** (denoise), and connect the person's photo to it (input **visage de référence**, reference face). It works during generation, with no pasting:
+
+1. **Close-up**: in a full-body photo the face is only a few hundred pixels. A square close-up of that face is therefore added to the denoise references, and the prompt mentions it ("Image N is a close-up of the same person's face"). It takes one of the 4 reference slots.
+2. **Guidance by estimation**: at each step, the model estimates the final image. The node finds the face in it, decodes only that area, and compares it with the reference face (SFace, replayed in PyTorch to get its gradient). It then nudges the latents slightly toward that identity. The large model is never differentiated. The pose, clothes and setting stay those of the generation.
+
+Settings: **force du guidage** (guidance strength; 6 by default, 0 for the close-up only) and **gros plan du visage** (face close-up). The node works with LoRAs, including refcontrol_depth.
+
+Tests on Klein 9B (synthetic full-body people, new clothes and new pose, 4 seeds, SFace likeness with the photo):
+
+| | Woman | Man |
+|---|---|---|
+| Reference only | 0.63 | 0.61 |
+| + close-up | 0.77 | 0.68 |
+| + close-up + guidance (strength 6) | 0.84 | 0.76 |
+
+Cost: about 2 s more per image, with no extra VRAM. Note: the head tends to turn a little more toward the camera, as in the reference photo. Lower the strength or turn off the close-up if the head pose matters more than the likeness.
 
 ### Face detail
 

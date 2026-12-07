@@ -249,6 +249,17 @@ class Conditioning:
     node_id: str
     # Images citées par le prompt (« image 1 », « image 2 »…) : composition, essayage.
     references: tuple[Reference, ...] = ()
+    identity: Identity | None = None  # visage à reprendre (nœud « Identité du visage »)
+
+
+@dataclass(frozen=True)
+class Identity:
+    """Visage de référence repris pendant le débruitage."""
+
+    node_id: str
+    reference: Reference
+    strength: float
+    close_up: bool
 
 
 @dataclass(frozen=True)
@@ -440,8 +451,12 @@ def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidag
     # Les images citées par le prompt d'abord (leur numéro est celui du prompt).
     refs = conditionnement.references + tuple(
         r for r in (reference_1, reference_2, reference_3, reference_4) if r)
-    if len(refs) > MAX_REFERENCES:
-        raise ValueError(f"au plus {MAX_REFERENCES} images de référence en tout")
+    ident = conditionnement.identity
+    limit = MAX_REFERENCES - (1 if ident and ident.close_up else 0)
+    if len(refs) > limit:
+        raise ValueError(f"au plus {limit} images de référence en tout"
+                         + (" (le gros plan du visage en occupe une)" if limit < MAX_REFERENCES
+                            else ""))
     fit = bool(refs and taille_reference)
     if fit:  # édition : même cadrage que l'image de départ
         largeur, hauteur = reference_size(refs[0])
@@ -449,6 +464,31 @@ def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidag
         raise ValueError("largeur et hauteur doivent être des multiples de 16")
     return {"latent": Latent(conditionnement, largeur, hauteur, etapes, guidage, graine,
                              images, _id, refs, fit)}
+
+
+CLOSE_UP_PROMPT = (" Image {n} is a close-up of the same person's face: reproduce this face "
+                   "exactly.")
+
+
+@node("FaceIdentity", title="Identité du visage", category="Génération",
+      description="Fait reprendre au plus près le visage d'une personne (photo de "
+                  "référence) pendant le débruitage, quelles que soient la tenue et la "
+                  "pose : un gros plan de son visage est ajouté aux références, et à "
+                  "chaque étape le visage de l'image en cours est comparé au sien (SFace) "
+                  "puis corrigé vers lui. Relier entre l'encodage du prompt et le "
+                  "Débruitage ; ~2 s de plus par image.",
+      inputs={"conditionnement": (CONDITIONING, "conditionnement"),
+              "visage": (REFERENCE, "visage de référence")},
+      outputs={"conditionnement": (CONDITIONING, "conditionnement")},
+      widgets=[Float("force", "force du guidage", 6.0, 0.0, 20.0, 0.5),
+               Toggle("gros_plan", "gros plan du visage", True)])
+def face_identity(_id, conditionnement: Conditioning, visage: Reference, force, gros_plan):
+    if conditionnement.identity is not None:
+        raise ValueError("une seule « Identité du visage » par génération")
+    if visage.source is not None:
+        raise ValueError("le visage de référence doit être une image chargée")
+    return {"conditionnement": replace(conditionnement, identity=Identity(
+        _id, visage, force, gros_plan))}
 
 
 @node("DecodeVAE", title="Décodage VAE", category="Génération",
@@ -619,6 +659,8 @@ def face_analyze(_id, image: Image, reference: Reference | None = None):
 def _batch_items(image: Image) -> tuple[str | None, tuple[Reference, ...]]:
     """Lot d'images en amont (au plus un) : (nœud du lot, ses images)."""
     refs = list(image.latent.references) if image.latent else [image.source]
+    if image.latent and image.latent.conditioning.identity:
+        refs.append(image.latent.conditioning.identity.reference)
     if image.faces and image.faces.reference:
         refs.append(image.faces.reference)
     if image.face_detail and image.face_detail.reference:
@@ -695,9 +737,17 @@ def image_output(image: Image, prefixe: str) -> Output:
         refs = [pick(r) for r in lat.references]
         width, height = reference_size(refs[0]) if lat.fit_reference else (lat.width,
                                                                            lat.height)
+        ident = cond.identity
+        text = cond.prompt
+        if ident and ident.close_up:
+            text = text.rstrip() + CLOSE_UP_PROMPT.format(n=len(refs) + 1)
         for i in range(lat.count):
             requests.append(GenerateRequest(
-                prompt=cond.prompt, model=cond.model.name, width=width, height=height,
+                prompt=text,
+                identity=None if ident is None else {
+                    "reference": pick(ident.reference).image_id,
+                    "strength": ident.strength, "close_up": ident.close_up},
+                model=cond.model.name, width=width, height=height,
                 steps=lat.steps, guidance=lat.guidance, seed=lat.seed + i,
                 prefix=prefixe.strip() or "fresque", images=[r.image_id for r in refs],
                 loras=[{"name": n, "strength": f} for n, f in cond.model.loras],

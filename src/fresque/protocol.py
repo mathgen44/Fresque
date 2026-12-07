@@ -85,6 +85,14 @@ class FaceDetailSpec(BaseModel):
     attempts: int = Field(1, ge=1, le=8)
 
 
+class IdentitySpec(BaseModel):
+    """Identité du visage : la personne générée reprend le visage d'une référence."""
+
+    reference: str  # image envoyée : visage à reprendre
+    strength: float = Field(6.0, ge=0.0, le=20.0)  # guidage pendant le débruitage
+    close_up: bool = True  # gros plan du visage ajouté aux références (dernière image)
+
+
 class GenerateRequest(BaseModel):
     prompt: str = ""  # obligatoire, sauf pour traiter une image existante
     model: str = "black-forest-labs/FLUX.2-klein-4B"
@@ -103,6 +111,8 @@ class GenerateRequest(BaseModel):
     face_reference: str | None = None
     # LoRA appliqués au transformer pendant le débruitage, dans l'ordre.
     loras: list[LoraSpec] = Field(default_factory=list, max_length=8)
+    # Visage de la personne repris pendant le débruitage (gros plan, guidage).
+    identity: IdentitySpec | None = None
     # Visage régénéré en gros plan après le décodage.
     face_detail: FaceDetailSpec | None = None
     # Suppression de l'arrière-plan de l'image produite (PNG transparent).
