@@ -270,7 +270,9 @@ Tests on Klein 9B (synthetic people, round and slim builds, standing and sitting
 
 - the pose of the map is followed exactly, with no trace of the pose photo's body in the result;
 - the silhouette fit makes round bodies clearly more faithful than the raw estimate;
-- a generation guided by the person's photo alone sometimes keeps their build as well or better, but without control of the pose. If the build still looks too slim, try a lower **force** (for example 0.6).
+- a generation guided by the person's photo alone sometimes keeps their build as well or better, but without control of the pose.
+- a **force** of 0.6 instead of 1 changes almost nothing;
+- without a pose photo (pose taken from a draft), the round build is kept best: the draft already starts from the person's photo.
 
 ### Background removal
 

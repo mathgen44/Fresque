@@ -267,7 +267,9 @@ Essais sur Klein 9B (personnes synthétiques, corpulence ronde et mince, debout 
 
 - la pose de la carte est respectée exactement, sans que le corps de la photo de pose ne se mêle au résultat ;
 - l'ajustement sur la silhouette rend les corps ronds nettement plus fidèles qu'avec l'estimation brute ;
-- une génération guidée par la seule photo de la personne garde parfois aussi bien, voire mieux, sa corpulence, mais sans maîtrise de la pose. Si la corpulence paraît encore trop mince, essayez une **force** plus basse (par exemple 0,6).
+- une génération guidée par la seule photo de la personne garde parfois aussi bien, voire mieux, sa corpulence, mais sans maîtrise de la pose.
+- une **force** de 0,6 au lieu de 1 ne change presque rien ;
+- sans photo de pose (pose tirée d'une esquisse), la corpulence ronde est la mieux gardée : l'esquisse part déjà de la photo de la personne.
 
 ### Suppression de l'arrière-plan
 
