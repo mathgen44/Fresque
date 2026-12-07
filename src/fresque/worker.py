@@ -650,19 +650,21 @@ class Worker:
         loras = [(self._lora_path(s.name), s.strength) for s in req.loras] \
             if spec.loras and req.loras else []
 
-        def generate(images, width, height, prompt):
+        def generate(images, width, height, prompt, attempt=0):
             embeds = self.engine.encode(prompt, timings)
             latents = self.engine.denoise(
                 embeds, width=width, height=height, steps=spec.steps, guidance=req.guidance,
-                seed=req.seed, timings=timings, images=images, loras=loras,
+                seed=req.seed + attempt, timings=timings, images=images, loras=loras,
                 progress=lambda f, preview=None: self._report_progress(
-                    task.task_id, f, preview))
+                    task.task_id, (attempt + f) / spec.attempts, preview))
             return self.engine.decode(latents, timings)
 
         image = Image.open(io.BytesIO(self._input(task))).convert("RGB")
         reference = self._reference(spec.reference) if spec.reference else None
         out = refine(image, detect=self._faces().boxes, generate=generate,
-                     reference=reference, margin=spec.margin, extra=spec.prompt)
+                     reference=reference, margin=spec.margin, extra=spec.prompt,
+                     attempts=spec.attempts,
+                     compare=getattr(self._faces(), "similarity", None))
         return self._png(out, task)
 
     def _report_progress(self, task_id: str, fraction: float,

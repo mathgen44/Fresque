@@ -7,6 +7,7 @@ sans GPU (conteneur léger).
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Annotated
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -80,6 +81,8 @@ class FaceDetailSpec(BaseModel):
     margin: float = Field(2.0, ge=1.2, le=4.0)  # découpe : fois la taille du visage
     prompt: str = Field("", max_length=1000)  # consignes en plus
     loras: bool = False  # appliquer aussi les LoRA du modèle
+    # Essais (graines successives) : le plus ressemblant et le moins déformé est gardé.
+    attempts: int = Field(1, ge=1, le=8)
 
 
 class GenerateRequest(BaseModel):
@@ -106,6 +109,11 @@ class GenerateRequest(BaseModel):
     remove_background: bool = False
     # Image envoyée à traiter telle quelle, sans génération (détourage seulement).
     source_image: str | None = None
+    # Images intermédiaires enregistrées elles aussi (ex. avant la retouche du visage) :
+    # étape qui les produit → préfixe du fichier.
+    keep: dict[StepKind, Annotated[str, Field(min_length=1, max_length=60,
+                                              pattern=r"^[\w .\-]+$")]] = Field(
+        default_factory=dict)
 
     @model_validator(mode="after")
     def _prompt_needed(self):
@@ -135,6 +143,8 @@ class JobView(BaseModel):
     image_url: str | None = None
     file: str | None = None  # chemin de l'image enregistrée, relatif au dossier des images
     analysis: dict | None = None  # résultat de l'analyse des visages
+    # Images intermédiaires enregistrées (`keep`) : étape → chemin du fichier.
+    files: dict[StepKind, str] = Field(default_factory=dict)
 
 
 class WorkerRegistration(BaseModel):

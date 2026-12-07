@@ -93,6 +93,7 @@ class Job:
     error: str | None = None
     file: str | None = None  # image enregistrée (chemin relatif au dossier des images)
     analysis: dict | None = None  # analyse des visages (étape facultative)
+    files: dict = field(default_factory=dict)  # images intermédiaires enregistrées
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -202,13 +203,20 @@ class Coordinator:
             image_url=f"{API_PREFIX}/jobs/{job.id}/image" if job.state == State.DONE else None,
             file=job.file,
             analysis=job.analysis,
+            files=job.files,
         )
 
-    def image(self, job_id: str) -> bytes:
+    def image(self, job_id: str, step: StepKind | None = None) -> bytes:
+        """Image du job ; avec `step`, l'image intermédiaire de cette étape (`keep`)."""
         job = self.job(job_id)
         if job.state != State.DONE:
             raise CoordinatorError(409, f"job {job_id} pas terminé ({job.state})")
-        return self.blobs[self._decode_task(job).output_blob]
+        if step is None:
+            return self.blobs[self._decode_task(job).output_blob]
+        task = next((t for t in job.tasks if t.kind == step), None)
+        if step not in job.request.keep or task is None or task.output_blob not in self.blobs:
+            raise CoordinatorError(404, f"aucune image intermédiaire « {step} »")
+        return self.blobs[task.output_blob]
 
     @staticmethod
     def _decode_task(job: Job) -> Task:
@@ -396,7 +404,9 @@ class Coordinator:
         self.blobs[task.output_blob] = data
         w.busy_with, w.completed = None, w.completed + 1
         if task is self._decode_task(job):
-            self._save_image(job, data)
+            job.file = self._save_image(job, data, job.request.prefix)
+        elif task.kind in job.request.keep:
+            job.files[task.kind] = self._save_image(job, data, job.request.keep[task.kind])
         elif task.kind == StepKind.ANALYZE:
             job.analysis = analysis
         index = job.tasks.index(task)
@@ -408,7 +418,7 @@ class Coordinator:
             job.state, job.finished_at = State.DONE, self.clock()
             image = self._decode_task(job)
             for t in job.tasks:  # les intermédiaires ne servent plus
-                if t is not image:
+                if t is not image and t.kind not in job.request.keep:
                     self.blobs.pop(t.output_blob, None)
             job.finished.set()
             for hook in self.job_done_hooks:
@@ -418,24 +428,26 @@ class Coordinator:
                     logging.getLogger("fresque").exception("suite du job %s", job.id)
         self._dispatch()
 
-    def _save_image(self, job: Job, data: bytes) -> None:
-        """Écrit l'image dans `<dossier>/<date>/<préfixe>_<heure>_g<graine>_<job>.png`."""
+    def _save_image(self, job: Job, data: bytes, prefix: str) -> str | None:
+        """Écrit l'image dans `<dossier>/<date>/<préfixe>_<heure>_g<graine>_<job>.png` ;
+        renvoie ce chemin relatif."""
         if self.outputs_dir is None:
-            return
+            return None
         from datetime import datetime
         from pathlib import Path
 
         now = datetime.now()
         rel = Path(now.strftime("%Y-%m-%d")) / (
-            f"{job.request.prefix}_{now:%H%M%S}_g{job.request.seed}_{job.id[:6]}.png"
+            f"{prefix}_{now:%H%M%S}_g{job.request.seed}_{job.id[:6]}.png"
         )
         try:
             path = Path(self.outputs_dir) / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-            job.file = rel.as_posix()
+            return rel.as_posix()
         except OSError as exc:  # disque plein, droits… : l'image reste servie par l'API
             job.error = f"image non enregistrée : {exc}"
+            return None
 
     def fail(self, name: str, task_id: str, failure: TaskFailure) -> None:
         w, task = self._running_task(name, task_id)
@@ -717,8 +729,8 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
 
     @app.get(f"{API_PREFIX}/jobs/{{job_id}}/image", tags=["jobs"],
              response_class=Response, responses={200: {"content": {"image/png": {}}}})
-    def get_image(job_id: str):
-        return Response(coord.image(job_id), media_type="image/png")
+    def get_image(job_id: str, step: StepKind | None = None):
+        return Response(coord.image(job_id, step), media_type="image/png")
 
     # Workers
     @app.get(f"{API_PREFIX}/workers", response_model=list[WorkerView], tags=["workers"])

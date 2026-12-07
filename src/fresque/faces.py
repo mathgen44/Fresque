@@ -121,6 +121,21 @@ class FaceAnalyzer:
             faces = self._faces(bgr)
         return [tuple(float(v) / scale for v in f[:14]) for f in faces]
 
+    def similarity(self, image_a, face_a, image_b, face_b) -> float:
+        """Ressemblance (cosinus SFace) entre un visage de chaque image PIL ; visages
+        donnés comme par `boxes` (cadre puis 5 points, en pixels)."""
+        import cv2
+        import numpy as np
+
+        def feature(image, face):
+            bgr = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+            return self._feature(bgr, np.float32([*face[:14], 1.0]))
+
+        with self._lock:
+            return float(self._recognizer.match(feature(image_a, face_a),
+                                                feature(image_b, face_b),
+                                                cv2.FaceRecognizerSF_FR_COSINE))
+
     def _feature(self, image, face):
         return self._recognizer.feature(self._recognizer.alignCrop(image, face))
 

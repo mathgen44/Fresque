@@ -8,9 +8,12 @@ recollé à sa place.
    le visage), il reprend les traits de cette personne.
 3. Le résultat est recalé sur le gros plan d'origine (5 points du visage : échelle,
    position et rotation du modèle compensées), ses couleurs moyennes ajustées, puis il est
-   recollé avec un masque elliptique limité au visage (les cheveux d'origine restent), au
-   bord progressif. La pose de la photo de référence n'intervient pas : son visage
-   n'est jamais recollé.
+   recollé avec un masque elliptique limité au visage (les cheveux d'origine restent),
+   au bord progressif pris à l'intérieur et effacé là où les images diffèrent. La pose
+   de la photo de référence n'intervient pas : son visage n'est jamais recollé.
+4. Plusieurs essais : un visage déformé (5 points déplacés) est écarté, le plus
+   ressemblant (SFace) gardé ; s'il ne fait pas mieux que l'original, l'image reste
+   inchangée.
 
 Ce module ne dépend pas de PyTorch : la génération est passée en paramètre.
 """
@@ -54,22 +57,37 @@ def prompt(has_reference: bool, extra: str = "") -> str:
 
 
 def blend_mask(side: int, face: tuple[float, float, float, float] | None = None,
-               feather: float = 0.35):
-    """Masque elliptique (0..1) : 1 sur le visage, bord progressif. `face` : cadre du
-    visage dans le gros plan ; le masque s'y limite (les cheveux d'origine restent)."""
+               feather: float = 0.12):
+    """Masque elliptique (0..1) limité au visage (`face` : son cadre dans le gros plan ;
+    les cheveux d'origine restent). Le bord progressif est pris à l'intérieur de
+    l'ellipse : rien n'est recollé au-delà, où cheveux et cou diffèrent."""
     import cv2
     import numpy as np
 
     if face is None:
         face = (side * 0.25, side * 0.22, side * 0.5, side * 0.56)
     x, y, w, h = face[:4]
+    sigma = max(1.0, w * feather)
+    inset = 1.5 * sigma  # le flou ne déborde (presque) pas de l'ellipse
     mask = np.zeros((side, side), np.float32)
     center = (int(x + w / 2), int(y + h * 0.52))
-    axes = (max(1, int(w * 0.5)), max(1, int(h * 0.56)))
+    axes = (max(1, int(w * 0.5 - inset)), max(1, int(h * 0.56 - inset)))
     cv2.ellipse(mask, center, axes, 0, 0, 360, 1.0, -1)
-    sigma = max(1.0, w * feather / 3)
     k = int(sigma * 6) | 1
     return np.clip(cv2.GaussianBlur(mask, (k, k), sigma), 0.0, 1.0)
+
+
+def agreement(original, generated, mask, tolerance: float = 24.0):
+    """Réduit le masque sur son bord là où les deux images diffèrent nettement (mèche,
+    contour décalé) : pas de « fantôme » dans le fondu. Le cœur du visage est gardé."""
+    import cv2
+    import numpy as np
+
+    diff = np.abs(original.astype(np.float32) - generated.astype(np.float32)).mean(2)
+    diff = cv2.GaussianBlur(diff, (0, 0), max(1.0, original.shape[0] / 256))
+    agree = np.clip(1.0 - (diff - tolerance) / tolerance, 0.0, 1.0)
+    core = np.clip((mask - 0.85) / 0.15, 0.0, 1.0)
+    return mask * np.maximum(core, agree)
 
 
 def _points(face) -> list[tuple[float, float]] | None:
@@ -134,12 +152,47 @@ def paste(image, box: tuple[int, int, int], patch, mask):
     return Image.fromarray(base)
 
 
-def refine(image, *, detect: Callable, generate: Callable, reference=None,
-           margin: float = 2.0, extra: str = ""):
-    """Image PIL au visage régénéré (inchangée s'il n'y a pas de visage).
+def geometry(src_face, dst_face) -> tuple[float, float] | None:
+    """Comparaison par points de deux visages : (échelle, écart). L'écart est le plus
+    grand déplacement d'un des 5 points une fois la similitude retirée, rapporté à la
+    distance entre les yeux : au-delà de quelques %, le visage est déformé (traits
+    déplacés, autre expression)."""
+    import cv2
+    import numpy as np
 
-    `detect(image)` → [(x, y, w, h), …] du plus grand au plus petit ;
-    `generate(images, width, height, prompt)` → image PIL."""
+    src, dst = _points(src_face), _points(dst_face)
+    if not src or not dst:
+        return None
+    src, dst = np.float32(src), np.float32(dst)
+    m, _ = cv2.estimateAffinePartial2D(src, dst)
+    if m is None:
+        return None
+    moved = np.c_[src, np.ones(5)] @ m.T
+    eyes = max(1.0, float(np.linalg.norm(dst[0] - dst[1])))
+    return float(np.hypot(m[0, 0], m[1, 0])), float(np.linalg.norm(moved - dst, axis=1).max()
+                                                     / eyes)
+
+
+MAX_DEFORM = 0.08  # écart des points au-delà duquel un essai est écarté
+MIN_SAME = 0.5  # sans référence : ressemblance minimale avec le visage d'origine
+
+
+def _crop_face(face, x0, y0, k):
+    """Visage (cadre + points) exprimé dans le gros plan."""
+    return tuple((v - (x0 if i % 2 == 0 else y0)) * k if i < 2 or i >= 4 else v * k
+                 for i, v in enumerate(face[:14]))
+
+
+def refine(image, *, detect: Callable, generate: Callable, reference=None,
+           margin: float = 2.0, extra: str = "", attempts: int = 1,
+           compare: Callable | None = None):
+    """Image PIL au visage régénéré (inchangée s'il n'y a pas de visage, ou si aucun
+    essai ne fait mieux que l'original).
+
+    `detect(image)` → [(x, y, w, h, 5 points…), …] du plus grand au plus petit ;
+    `generate(images, width, height, prompt, attempt=n)` → image PIL ;
+    `compare(image_a, face_a, image_b, face_b)` → ressemblance (facultatif : sans elle,
+    les essais sont départagés par leurs seuls points)."""
     import numpy as np
     from PIL import Image
 
@@ -151,7 +204,7 @@ def refine(image, *, detect: Callable, generate: Callable, reference=None,
     x0, y0, side = box
     crop = image.convert("RGB").crop((x0, y0, x0 + side, y0 + side))
     big = crop.resize((GEN_SIZE, GEN_SIZE), Image.Resampling.LANCZOS)
-    refs = [big]
+    refs, ref_face = [big], None
     if reference is not None:
         ref_faces = detect(reference)
         if ref_faces:
@@ -160,22 +213,71 @@ def refine(image, *, detect: Callable, generate: Callable, reference=None,
         k = REF_SIZE / max(reference.size)  # agrandi ou réduit : même définition
         reference = reference.resize((max(16, round(reference.width * k)),
                                       max(16, round(reference.height * k))),
-                                     Image.Resampling.LANCZOS)
-        refs.append(reference.convert("RGB"))
-    out = generate(refs, GEN_SIZE, GEN_SIZE, prompt(len(refs) > 1, extra))
-    out = out.convert("RGB").resize((GEN_SIZE, GEN_SIZE), Image.Resampling.LANCZOS)
-    # Visage d'origine dans le gros plan (mêmes coordonnées que la génération).
-    k = GEN_SIZE / side
-    face = faces[0]
-    src_face = tuple((v - (x0 if i % 2 == 0 else y0)) * k if i < 2 or i >= 4 else v * k
-                     for i, v in enumerate(face))
-    found = detect(out)
+                                     Image.Resampling.LANCZOS).convert("RGB")
+        refs.append(reference)
+        found = detect(reference) if ref_faces else []
+        ref_face = found[0] if found else None
+    src_face = _crop_face(faces[0], x0, y0, GEN_SIZE / side)
+    # Points plus précis mesurés sur le gros plan (le visage y est grand) ; le plus
+    # proche du visage attendu, au cas où un autre apparaîtrait dans la découpe.
+    near = [f for f in detect(big) if len(f) >= 14
+            and abs(f[0] + f[2] / 2 - src_face[0] - src_face[2] / 2) < src_face[2] / 2
+            and abs(f[1] + f[3] / 2 - src_face[1] - src_face[3] / 2) < src_face[3] / 2]
+    if near:
+        src_face = tuple(near[0][:14])
     original = np.asarray(big)
-    out, shift = align(original, np.asarray(out), found[0] if found else None, src_face)
     mask = blend_mask(GEN_SIZE, src_face[:4])
-    out = match_colors(original, out, mask)
-    patch = np.asarray(Image.fromarray(out).resize((side, side), Image.Resampling.LANCZOS))
-    small_mask = np.asarray(Image.fromarray((mask * 255).astype(np.uint8)).resize(
+    # Juge de la ressemblance : la référence, sinon le visage d'origine (garder la
+    # personne en ajoutant des détails).
+    judge = (reference, ref_face) if ref_face is not None else (big, src_face)
+
+    def identity(img, face):
+        return compare(judge[0], judge[1], img, face) if compare else 0.0
+
+    best, before = None, identity(big, src_face) if ref_face is not None else None
+    for attempt in range(max(1, attempts)):
+        out = generate(refs, GEN_SIZE, GEN_SIZE, prompt(len(refs) > 1, extra),
+                       attempt=attempt)
+        out = out.convert("RGB").resize((GEN_SIZE, GEN_SIZE), Image.Resampling.LANCZOS)
+        found = detect(out)
+        geo = geometry(found[0], src_face) if found else None
+        if found and geo is None and compare is not None:
+            continue  # visage sans points : non jugeable
+        if geo is not None and (geo[1] > MAX_DEFORM or not 0.6 < geo[0] < 1.6):
+            log.info("essai %d écarté : visage déformé (écart %.0f %%, échelle %.2f)",
+                     attempt + 1, geo[1] * 100, geo[0])
+            continue
+        moved, shift = align(original, np.asarray(out), found[0] if found else None,
+                             src_face)
+        moved = match_colors(original, moved, mask)
+        final = agreement(original, moved, mask)
+        blended = (original * (1 - final[..., None]) + moved * final[..., None]).astype(
+            np.uint8)
+        # Jugé sur le résultat recollé, tel qu'il sera dans l'image.
+        similar = identity(Image.fromarray(blended), src_face) if compare else 0.0
+        if compare and ref_face is None and similar < MIN_SAME:
+            log.info("essai %d écarté : autre personne (%.3f)", attempt + 1, similar)
+            continue
+        # Départage : ressemblance, moins une pénalité de déformation et de recadrage.
+        score = similar
+        if geo is not None:
+            score -= 0.5 * geo[1] + 0.1 * abs(float(np.log(geo[0])))
+        log.info("essai %d : ressemblance %.3f (recalage : %s)", attempt + 1, similar,
+                 shift)
+        if best is None or score > best[0]:
+            best = (score, similar, moved, final)
+    if best is None:
+        log.info("aucun essai retenu : image inchangée")
+        return image
+    _, similar, moved, final = best
+    if before is not None and similar <= before:
+        log.info("aucun essai plus ressemblant que l'original (%.3f ≤ %.3f) : image "
+                 "inchangée", similar, before)
+        return image
+    patch = np.asarray(Image.fromarray(moved).resize((side, side),
+                                                     Image.Resampling.LANCZOS))
+    small_mask = np.asarray(Image.fromarray((final * 255).astype(np.uint8)).resize(
         (side, side), Image.Resampling.BILINEAR), np.float32) / 255.0
-    log.info("visage régénéré (%d px → %d px, recalage : %s)", side, GEN_SIZE, shift)
+    log.info("visage régénéré (%d px → %d px, ressemblance %.3f%s)", side, GEN_SIZE,
+             similar, "" if before is None else f", avant {before:.3f}")
     return paste(image, box, patch, small_mask)

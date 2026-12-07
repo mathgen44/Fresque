@@ -284,6 +284,7 @@ class FaceDetail:
     margin: float
     prompt: str
     loras: bool
+    attempts: int = 1
 
 
 @dataclass(frozen=True)
@@ -569,18 +570,22 @@ def remove_background(_id, image):
                   "sa place (recalé, couleurs ajustées, bord progressif) : plus de détails "
                   "et, avec un visage de référence (Charger une image), plus de "
                   "ressemblance. La pose de la référence n'importe pas : seuls ses traits "
-                  "sont repris. Relier la sortie d'un Décodage VAE.",
+                  "sont repris. Chaque essai est analysé (5 points du visage, "
+                  "ressemblance) : les visages déformés sont écartés, le meilleur est "
+                  "gardé, et l'image reste inchangée si aucun ne fait mieux. Relier la "
+                  "sortie d'un Décodage VAE.",
       inputs={"image": (IMAGE, "image produite"),
               "reference": (REFERENCE, "visage de référence", True)},
       outputs={"image": (IMAGE, "image")},
       widgets=[
           Int("etapes", "étapes", 4, 1, 50),
+          Int("essais", "essais", 2, 1, 8),
           Float("marge", "marge autour du visage", 2.0, 1.2, 4.0, 0.1),
           Toggle("loras", "appliquer les LoRA", False),
           Text("consignes", "consignes", "", multiline=True),
       ],
       step=StepKind.FACE)
-def face_detail(_id, image: Image, etapes, marge, loras, consignes,
+def face_detail(_id, image: Image, etapes, essais, marge, loras, consignes,
                 reference: Reference | None = None):
     if image.latent is None:
         raise ValueError("relier une image générée (sortie d'un Décodage VAE)")
@@ -590,7 +595,7 @@ def face_detail(_id, image: Image, etapes, marge, loras, consignes,
         raise ValueError("placer le détail du visage avant la suppression de l'arrière-plan "
                          "et l'analyse des visages")
     return {"image": replace(image, face_detail=FaceDetail(
-        _id, reference, etapes, marge, consignes.strip(), loras))}
+        _id, reference, etapes, marge, consignes.strip(), loras, essais))}
 
 
 # --- Analyse ------------------------------------------------------------------------------
@@ -702,7 +707,8 @@ def image_output(image: Image, prefixe: str) -> Output:
                 face_detail=None if detail is None else {
                     "reference": pick(detail_ref).image_id if detail_ref else None,
                     "steps": detail.steps, "margin": detail.margin,
-                    "prompt": detail.prompt, "loras": detail.loras}))
+                    "prompt": detail.prompt, "loras": detail.loras,
+                    "attempts": detail.attempts}))
     step_nodes = {StepKind.ENCODE: cond.node_id, StepKind.DENOISE: lat.node_id,
                   StepKind.DECODE: image.node_id, **_extra_steps(image)}
     return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe,

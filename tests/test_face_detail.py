@@ -36,7 +36,7 @@ def test_visage_regenere_recale_et_recolle():
     image = _portrait()
     seen = {}
 
-    def generate(images, width, height, prompt):
+    def generate(images, width, height, prompt, attempt=0):
         seen["refs"] = [im.size for im in images]
         seen["prompt"] = prompt
         a = np.asarray(images[0])
@@ -87,7 +87,8 @@ def test_noeud_et_execution(tmp_path):
         wf = basic()
         wf["nodes"].update({
             "6": {"type": "FaceDetail",
-                  "widgets": {"etapes": 3, "marge": 1.5, "consignes": "freckles"},
+                  "widgets": {"etapes": 3, "essais": 1, "marge": 1.5,
+                              "consignes": "freckles"},
                   "inputs": {"image": {"node": "4", "output": "image"},
                              "reference": {"node": "7", "output": "image"}}},
             "7": {"type": "LoadImage", "widgets": {"image": ref}},
@@ -98,7 +99,8 @@ def test_noeud_et_execution(tmp_path):
         run = run.json()
         job = client.get(f"/v1/jobs/{run['jobs'][0]}").json()
         assert job["request"]["face_detail"] == {
-            "reference": ref, "steps": 3, "margin": 1.5, "prompt": "freckles", "loras": False}
+            "reference": ref, "steps": 3, "margin": 1.5, "prompt": "freckles", "loras": False,
+            "attempts": 1}
         while w.run_once():
             pass
         view = client.get(f"/v1/runs/{run['id']}").json()
@@ -149,7 +151,7 @@ def test_recalage_sur_les_points_du_visage():
                for i, v in enumerate(face) if i >= 4]
         return [(0, 0, 10, 10, *pts)]
 
-    def generate(images, width, height, prompt):
+    def generate(images, width, height, prompt, attempt=0):
         a = np.asarray(images[0])
         m = cv2.getRotationMatrix2D((width / 2, height / 2), 0, 1.15)
         return Image.fromarray(cv2.warpAffine(a, m, (width, height),
@@ -158,3 +160,88 @@ def test_recalage_sur_les_points_du_visage():
     out = fd.refine(image, detect=detect, generate=generate, margin=2.0)
     diff = np.abs(np.asarray(out, np.int16) - np.asarray(image, np.int16))
     assert diff.mean() < 0.5
+
+
+def test_image_avant_retouche_enregistree_sans_seconde_generation(tmp_path):
+    """« Enregistrer » sur le Décodage VAE et après le détail du visage : une seule
+    génération, qui enregistre les deux images."""
+    app = create_app(Coordinator(), workflows_dir=tmp_path / "wf",
+                     inputs_dir=tmp_path / "in", outputs_dir=tmp_path / "out")
+    with TestClient(app) as client:
+        engine = RefEngine()
+        reg = WorkerRegistration(name="pc", model=MODEL, roles=[
+            StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE, StepKind.FACE])
+        w = Worker("", reg, engine, lease_wait_s=0.2, client=client,
+                   analyzer_factory=FakeFaces)
+        w.base = ""
+        w.register()
+        wf = basic()
+        wf["nodes"].update({
+            "6": {"type": "FaceDetail", "inputs": {"image": {"node": "4", "output": "image"}}},
+            "7": {"type": "SaveImage", "widgets": {"prefixe": "visage"},
+                  "inputs": {"image": {"node": "6", "output": "image"}}},
+        })
+        run = client.post("/v1/runs", json=wf).json()
+        assert len(run["jobs"]) == 1
+        job = client.get(f"/v1/jobs/{run['jobs'][0]}").json()
+        assert job["request"]["keep"] == {"decode": "test"}
+        while w.run_once():
+            pass
+        assert len(engine.refs) == 3  # débruitage principal + 2 essais du visage, une fois
+        view = client.get(f"/v1/runs/{run['id']}").json()
+        assert view["state"] == "done", view
+        before, after = view["nodes"]["5"], view["nodes"]["7"]
+        assert before["images"][0].endswith("?step=decode") and before["done"] == 1
+        assert before["files"][0].split("/")[1].startswith("test_")
+        assert after["files"][0].split("/")[1].startswith("visage_")
+        assert client.get(before["images"][0]).status_code == 200
+        assert (tmp_path / "out" / before["files"][0]).is_file()
+
+
+def _landmarks(face, k=1.0):
+    """Cadre et 5 points d'un visage (x, y, w, h), éventuellement agrandis de `k`."""
+    x, y, w, h = face
+    pts = [(0.3, 0.4), (0.7, 0.4), (0.5, 0.6), (0.35, 0.8), (0.65, 0.8)]
+    cx, cy = x + w / 2, y + h / 2
+    return (x, y, w, h, *[c for px, py in pts
+                          for c in ((x + px * w - cx) * k + cx, (y + py * h - cy) * k + cy)])
+
+
+def test_essais_deformes_ecartes_et_meilleur_garde(caplog):
+    """Essai 1 : bouche déplacée (déformé, écarté) ; l'essai 3, le plus ressemblant,
+    est gardé."""
+    image = _portrait()
+    face = (200, 200, 100, 110)
+    x0, y0, side = fd.crop_box(face, image.size, 2.0)
+    k = fd.GEN_SIZE / side
+    good = _landmarks(((face[0] - x0) * k, (face[1] - y0) * k, face[2] * k, face[3] * k))
+    bad = list(good)
+    bad[12] += 0.3 * good[2]  # coin de la bouche décalé
+    current = []
+
+    def detect(im):
+        if im.size == image.size:
+            return [_landmarks(face)]
+        return [tuple(bad) if current and current[-1] == 0 else good]
+
+    def generate(images, width, height, prompt, attempt=0):
+        current.append(attempt)
+        return images[0]
+
+    scores = {1: 0.5, 2: 0.7}
+    caplog.set_level("INFO", logger="fresque.face_detail")
+    out = fd.refine(image, detect=detect, generate=generate, attempts=3,
+                    reference=image.copy(),
+                    compare=lambda *a: scores[current[-1]] if current else 0.4)
+    assert out is not image
+    assert "essai 1 écarté : visage déformé" in caplog.text
+    assert "ressemblance 0.700, avant 0.400" in caplog.text
+
+
+def test_image_inchangee_si_aucun_essai_ne_fait_mieux():
+    image = _portrait()
+    face = _landmarks((200, 200, 100, 110))
+    out = fd.refine(image, detect=lambda im: [face],
+                    generate=lambda *a, **k: a[0][0], reference=image.copy(),
+                    compare=lambda *a: 0.6, attempts=2)
+    assert out is image

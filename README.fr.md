@@ -200,11 +200,17 @@ Dans une image en pied, le visage ne couvre que quelques centaines de pixels : s
 
 1. Il découpe le visage de l'image produite, avec une marge, et l'agrandit (768 px).
 2. Il régénère ce gros plan en gardant son cadrage, sa pose, son expression et sa lumière. Avec un **visage de référence**, il reprend les traits de cette personne. La référence est d'abord recadrée sur son visage ; sa pose n'importe pas, car son visage n'est jamais recollé.
-3. Il recale le résultat sur le visage d'origine grâce à 5 points (yeux, nez, coins de la bouche). Le modèle cadre souvent le visage un peu plus grand, et l'échelle, la position et la rotation sont ainsi compensées. Il ajuste ensuite les couleurs, puis recolle le visage avec un bord progressif. Les cheveux d'origine restent en place.
+3. Il recale le résultat sur le visage d'origine grâce à 5 points (yeux, nez, coins de la bouche). Le modèle cadre souvent le visage un peu plus grand, et l'échelle, la position et la rotation sont ainsi compensées. Il ajuste ensuite les couleurs, puis recolle le visage. Le bord progressif reste à l'intérieur du visage et s'efface là où les deux images diffèrent (mèche, contour) : pas de flou ni de « fantôme » autour. Les cheveux d'origine restent en place.
+4. Il **analyse chaque essai** (réglage **essais**, 2 par défaut, une graine différente à chaque fois) :
+   - les 5 points du visage régénéré sont comparés à ceux d'origine, et un visage déformé (traits déplacés de plus de 8 % de l'écart entre les yeux) est écarté ;
+   - la ressemblance du visage recollé est mesurée (SFace) avec la référence, ou, sans référence, avec le visage d'origine ;
+   - le meilleur essai est gardé. S'il ne ressemble pas plus à la référence que l'image de départ, l'image reste **inchangée**. Le journal du worker indique la décision.
 
-À placer entre le **Décodage VAE** et, s'il y en a, la suppression de l'arrière-plan et l'analyse des visages. Réglages : étapes, marge autour du visage, consignes en plus, et **appliquer les LoRA** (désactivé par défaut, car un LoRA de contrôle, de profondeur par exemple, gênerait le gros plan).
+À placer entre le **Décodage VAE** et, s'il y en a, la suppression de l'arrière-plan et l'analyse des visages. Réglages : étapes, essais, marge autour du visage, consignes en plus, et **appliquer les LoRA** (désactivé par défaut, car un LoRA de contrôle, de profondeur par exemple, gênerait le gros plan).
 
-Essai sur Klein 9B (personne en pied, 1024×1280, une référence) : ressemblance de 0,86 sans le nœud et de 0,92 avec, pour environ 5 s de plus. Sans visage détecté, l'image passe inchangée.
+Pour comparer, reliez aussi un **Enregistrer l'image** directement au **Décodage VAE** : l'image avant retouche est enregistrée par la même génération, sans la refaire.
+
+Essai sur Klein 9B (personne en pied, 1024×1280, une référence déjà bien reprise, environ 0,88) : sur 4 graines, la ressemblance gagne de 0,004 à 0,011 deux fois, et l'image est gardée telle quelle les deux autres fois. Comptez environ 5 s par essai. Le gain est plus net quand le visage de départ ressemble moins. Sans visage détecté, l'image passe inchangée.
 
 ### Suppression de l'arrière-plan
 

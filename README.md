@@ -203,11 +203,17 @@ In a full-body image the face covers only a few hundred pixels, so its features 
 
 1. It cuts out the face of the generated image, with a margin, and enlarges it (768 px).
 2. It regenerates this close-up, keeping its framing, pose, expression and lighting. With a **reference face**, it takes on that person's features. The reference is first cropped to its face; its pose does not matter, because its face is never pasted.
-3. It aligns the result with the original face using 5 points (eyes, nose, mouth corners). The model often frames the face a little larger, and this compensates the scale, position and rotation. It then matches the colors and pastes the face back with a soft edge. The original hair stays in place.
+3. It aligns the result with the original face using 5 points (eyes, nose, mouth corners). The model often frames the face a little larger, and this compensates the scale, position and rotation. It then matches the colors and pastes the face back. The soft edge stays inside the face and fades out where the two images differ (a lock of hair, an outline): no blur or "ghost" around it. The original hair stays in place.
+4. It **analyzes each attempt** (setting **essais**, attempts, 2 by default, a different seed each time):
+   - the 5 points of the regenerated face are compared with the original ones, and a distorted face (features moved by more than 8 % of the eye distance) is discarded;
+   - the likeness of the pasted face is measured (SFace) against the reference, or, without a reference, against the original face;
+   - the best attempt is kept. If it does not look more like the reference than the starting image, the image stays **unchanged**. The worker log shows the decision.
 
-Place it between **Décodage VAE** and, if present, the background removal and face analysis. Settings: steps, margin around the face, extra instructions, and **appliquer les LoRA** (apply the LoRAs; off by default, because a control LoRA such as a depth one would get in the way of the close-up).
+Place it between **Décodage VAE** and, if present, the background removal and face analysis. Settings: steps, attempts, margin around the face, extra instructions, and **appliquer les LoRA** (apply the LoRAs; off by default, because a control LoRA such as a depth one would get in the way of the close-up).
 
-Test on Klein 9B (full-body person, 1024×1280, one reference): likeness 0.86 without the node and 0.92 with it, for about 5 s more. When no face is found, the image passes through unchanged.
+To compare, also connect an **Enregistrer l'image** (save image) node directly to **Décodage VAE**: the image before retouching is saved by the same generation, without running it again.
+
+Test on Klein 9B (full-body person, 1024×1280, one reference already well rendered, about 0.88): over 4 seeds, the likeness gained 0.004 to 0.011 twice, and the image was kept as is the other two times. Count about 5 s per attempt. The gain is larger when the starting face looks less alike. When no face is found, the image passes through unchanged.
 
 ### Background removal
 

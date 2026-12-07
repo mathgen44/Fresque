@@ -23,7 +23,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from fresque import nodes
-from fresque.protocol import API_PREFIX, State, StepKind
+from fresque.protocol import API_PREFIX, IMAGE_STEPS, State, StepKind, job_steps
 
 # --- Format d'exécution -------------------------------------------------------------
 
@@ -152,6 +152,9 @@ class Run:
     jobs: dict[str, list[str]] = field(default_factory=dict)  # génération → jobs
     # Générations lancées à chaque image terminée d'une autre (passes successives).
     followers: dict[str, list[str]] = field(default_factory=dict)
+    # Enregistrement d'une image intermédiaire d'une autre génération (ex. avant la
+    # retouche du visage) : nœud terminal → (génération, étape).
+    aliases: dict[str, tuple[str, StepKind]] = field(default_factory=dict)
     cancelled: bool = False
 
 
@@ -176,17 +179,19 @@ class Runs:
             outputs, followers = self._stages(terminals)
         finally:
             nodes.UPLOADS.reset(token)
-        total = sum(self._count(key, outputs) for key in outputs)
+        aliases = self._shared(outputs, followers)
+        total = sum(self._count(key, outputs) for key in outputs if key not in aliases)
         if total > MAX_IMAGES_PER_RUN:
             raise CompileError(f"{total} images demandées : au plus {MAX_IMAGES_PER_RUN} "
                                "par lancement")
         if any(out.source for out in outputs.values()) and self.uploads is None:
             raise CompileError("images de référence indisponibles")
-        run = Run(uuid.uuid4().hex[:12], time.time(), outputs, followers=followers)
+        run = Run(uuid.uuid4().hex[:12], time.time(), outputs, followers=followers,
+                  aliases=aliases)
         self.runs[run.id] = run
         for key, out in outputs.items():
             run.jobs[key] = []
-            if out.source is None:
+            if out.source is None and key not in aliases:
                 for req in out.requests:
                     self._launch(run, key, req)
         while len(self.runs) > self.max_runs:
@@ -231,6 +236,44 @@ class Runs:
         for key, out in terminals.items():
             link(key, out)
         return outputs, followers
+
+    @staticmethod
+    def _shared(outputs: dict[str, nodes.Output], followers) -> dict[str, tuple]:
+        """Nœuds terminaux qui enregistrent une étape intermédiaire d'une autre génération
+        (même image, avant retouche) : elle n'est pas refaite, l'autre génération
+        enregistre aussi cette étape. Renvoie {nœud : (génération, étape)}."""
+        retouch = {"face_detail": None, "remove_background": False, "analyze_faces": False,
+                   "face_reference": None, "prefix": "fresque", "keep": {}}
+
+        def base(req):
+            return req.model_copy(update=retouch)
+
+        def image_steps(req):
+            return [k for k in job_steps(req) if k in IMAGE_STEPS]
+
+        aliases = {}
+        for key, out in outputs.items():
+            if (out.source is not None or out.intermediate or key in followers
+                    or key in {target for target, _ in aliases.values()}
+                    or not out.requests or any(r.analyze_faces for r in out.requests)):
+                continue
+            mine = image_steps(out.requests[0])
+            for other, full in outputs.items():
+                if other == key or other in aliases or full.source is not None:
+                    continue
+                theirs = image_steps(full.requests[0]) if full.requests else []
+                kind = mine[-1]
+                if (len(full.requests) != len(out.requests) or len(theirs) <= len(mine)
+                        or theirs[:len(mine)] != mine or kind in full.requests[0].keep
+                        or any(base(a) != base(b)
+                               for a, b in zip(out.requests, full.requests, strict=True))):
+                    continue
+                prefix = out.prefix.strip() or "fresque"
+                full.requests[:] = [r.model_copy(update={"keep": {**r.keep, kind: prefix}})
+                                    for r in full.requests]
+                aliases[key] = (other, kind)
+                break
+        return aliases
 
     @staticmethod
     def _count(key: str, outputs: dict[str, nodes.Output], depth: int = 0) -> int:
@@ -322,6 +365,18 @@ class Runs:
                     if job.file:
                         st.files.append(job.file)
                 elif job.state == State.FAILED:
+                    st.error = job.error
+        for terminal, (key, kind) in run.aliases.items():
+            # Image intermédiaire d'une autre génération : ses jobs, cette étape.
+            st = statuses.setdefault(terminal, NodeStatus())
+            for job in (self.coord.jobs[j] for j in run.jobs[key] if j in self.coord.jobs):
+                task = next(t for t in job.tasks if t.kind == kind)
+                _accumulate(st, task.state, None, 1.0 if task.state == State.DONE else None)
+                if job.state == State.DONE:
+                    st.images.append(f"{API_PREFIX}/jobs/{job.id}/image?step={kind.value}")
+                    if kind in job.files:
+                        st.files.append(job.files[kind])
+                elif task.state == State.FAILED:
                     st.error = job.error
         for st in statuses.values():
             _finish(st)
