@@ -340,6 +340,10 @@ class Runs:
                 for name in out.source_fields:
                     if name == "face_reference":
                         update[name] = info["id"]
+                    elif name in ("morphology", "morphology_pose"):
+                        spec = update.get("morphology", template.morphology)
+                        key = "person" if name == "morphology" else "pose"
+                        update["morphology"] = spec.model_copy(update={key: info["id"]})
                     else:  # identity, face_detail : la référence de la spécification
                         spec = getattr(template, name)
                         update[name] = spec.model_copy(update={"reference": info["id"]})

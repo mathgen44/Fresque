@@ -93,6 +93,20 @@ class IdentitySpec(BaseModel):
     close_up: bool = True  # gros plan du visage ajouté aux références (dernière image)
 
 
+class MorphologySpec(BaseModel):
+    """Morphologie : le corps de la personne (estimé en 3D d'après sa photo) placé dans
+    la pose voulue et rendu en carte de profondeur, qui guide le débruitage (LoRA
+    « refcontrol » de profondeur, carte en image 1)."""
+
+    person: str  # image envoyée : la personne, en pied
+    pose: str | None = None  # image envoyée : pose à prendre ; None : esquisse du prompt
+    strength: float = Field(1.0, ge=0.0, le=2.0)  # force du LoRA de profondeur
+    fit: float = Field(1.0, ge=0.0, le=4.0)  # ajustement de la forme sur la silhouette
+    # Esquisse (sans photo de pose) : génération rapide du prompt, dont la pose est reprise.
+    draft_steps: int = Field(4, ge=1, le=20)
+    draft_prompt: str = Field("", max_length=4000)
+
+
 class GenerateRequest(BaseModel):
     prompt: str = ""  # obligatoire, sauf pour traiter une image existante
     model: str = "black-forest-labs/FLUX.2-klein-4B"
@@ -113,6 +127,8 @@ class GenerateRequest(BaseModel):
     loras: list[LoraSpec] = Field(default_factory=list, max_length=8)
     # Visage de la personne repris pendant le débruitage (gros plan, guidage).
     identity: IdentitySpec | None = None
+    # Corps de la personne dans la pose voulue (carte de profondeur, image 1).
+    morphology: MorphologySpec | None = None
     # Visage régénéré en gros plan après le décodage.
     face_detail: FaceDetailSpec | None = None
     # Suppression de l'arrière-plan de l'image produite (PNG transparent).

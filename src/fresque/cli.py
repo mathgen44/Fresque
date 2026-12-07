@@ -266,6 +266,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         models_provider=available_models,
         analyzer_factory=lambda: _face_analyzer(cfg),
         remover_factory=lambda: _background_remover(cfg),
+        body_factory=lambda: _body_estimator(cfg),
         loras_provider=lambda: {n: f.path for n, f in lora.scan(model_roots(cfg)).items()
                                 if f.problem is None},
     )
@@ -293,6 +294,16 @@ def _background_remover(cfg):
     from fresque.background import BackgroundRemover
 
     return BackgroundRemover(cfg.models_path / "background")
+
+
+def _body_estimator(cfg):
+    from fresque.body import BodyEstimator, find_checkpoint
+    from fresque.worker import MISSING_BODY_MODEL
+
+    ckpt = find_checkpoint(cfg.models_path, cfg.models_extra_paths)
+    if ckpt is None:
+        raise ValueError(MISSING_BODY_MODEL)
+    return BodyEstimator(ckpt, cfg.models_path)
 
 
 def _run_workers(workers) -> None:

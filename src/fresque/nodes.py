@@ -250,6 +250,19 @@ class Conditioning:
     # Images citées par le prompt (« image 1 », « image 2 »…) : composition, essayage.
     references: tuple[Reference, ...] = ()
     identity: Identity | None = None  # visage à reprendre (nœud « Identité du visage »)
+    morphology: Morphology | None = None  # corps à reprendre (nœud « Morphologie »)
+
+
+@dataclass(frozen=True)
+class Morphology:
+    """Corps de la personne, placé dans la pose voulue (carte de profondeur, image 1)."""
+
+    node_id: str
+    person: Reference
+    pose: Reference | None
+    strength: float
+    fit: float
+    draft_steps: int
 
 
 @dataclass(frozen=True)
@@ -455,13 +468,21 @@ def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidag
     refs = conditionnement.references + tuple(
         r for r in (reference_1, reference_2, reference_3, reference_4) if r)
     ident = conditionnement.identity
-    limit = MAX_REFERENCES - (1 if ident and ident.close_up else 0)
+    morph = conditionnement.morphology
+    limit = MAX_REFERENCES - (1 if ident and ident.close_up else 0) - (2 if morph else 0)
     if len(refs) > limit:
-        raise ValueError(f"au plus {limit} images de référence en tout"
-                         + (" (le gros plan du visage en occupe une)" if limit < MAX_REFERENCES
-                            else ""))
+        notes = [n for n, used in (("le gros plan du visage en occupe une",
+                                    ident and ident.close_up),
+                                   ("la carte et la photo de « Morphologie » en occupent "
+                                    "deux", morph)) if used]
+        raise ValueError(f"au plus {limit} autres images de référence"
+                         + (f" ({' ; '.join(notes)})" if notes else ""))
     fit = bool(refs and taille_reference)
-    if fit:  # édition : même cadrage que l'image de départ
+    if morph is not None:  # cadrage : celui de la photo de pose, s'il y en a une
+        fit = False
+        if taille_reference and morph.pose is not None:
+            largeur, hauteur = reference_size(morph.pose)
+    elif fit:  # édition : même cadrage que l'image de départ
         largeur, hauteur = reference_size(refs[0])
     if largeur % 16 or hauteur % 16:
         raise ValueError("largeur et hauteur doivent être des multiples de 16")
@@ -490,6 +511,44 @@ def face_identity(_id, conditionnement: Conditioning, visage: Reference, force, 
         raise ValueError("une seule « Identité du visage » par génération")
     return {"conditionnement": replace(conditionnement, identity=Identity(
         _id, visage, force, gros_plan))}
+
+
+MORPHOLOGY_PROMPT = (" Follow the pose and body shape of the depth map of image 1. Keep the "
+                    "face, identity and exact body shape of the person from image 2.")
+DRAFT_PROMPT = " Keep the face and identity of the person from image 1."
+MORPHOLOGY_LORA = "refcontrol_depth"  # nom (partiel) du LoRA de profondeur
+
+
+def shift_images(text: str, delta: int) -> str:
+    """« image 3 » → « image 2 » (delta −1) : numéros des images cités par le prompt."""
+    import re
+
+    return re.sub(r"\b([Ii]mage\s+)(\d+)",
+                  lambda m: f"{m.group(1)}{max(1, int(m.group(2)) + delta)}", text)
+
+
+@node("Morphology", title="Morphologie", category="Génération",
+      description="Fait reprendre le corps de la personne (forme et proportions) dans "
+                  "une autre pose : son corps est estimé en 3D d'après sa photo en pied "
+                  "(SAM 3D Body), ajusté sur sa silhouette, placé dans la pose voulue, "
+                  "puis rendu en carte de profondeur qui guide le débruitage (LoRA "
+                  "« refcontrol » de profondeur, Klein 9B). La pose vient de la photo de "
+                  "pose (seulement sa pose, jamais son corps) ou, sans elle, d'une "
+                  "esquisse rapide du prompt. Dans le prompt, la personne est l'image 2 "
+                  "(l'image 1 est la carte) ; les autres références suivent.",
+      inputs={"conditionnement": (CONDITIONING, "conditionnement"),
+              "personne": (REFERENCE, "personne (photo en pied)"),
+              "pose": (REFERENCE, "pose (photo)", True)},
+      outputs={"conditionnement": (CONDITIONING, "conditionnement")},
+      widgets=[Float("force", "force du LoRA de profondeur", 1.0, 0.0, 2.0, 0.05),
+               Float("ajustement", "ajustement sur la silhouette", 1.0, 0.0, 4.0, 0.1),
+               Int("esquisse", "étapes de l'esquisse", 4, 1, 20)])
+def morphology(_id, conditionnement: Conditioning, personne: Reference, force, ajustement,
+               esquisse, pose: Reference | None = None):
+    if conditionnement.morphology is not None:
+        raise ValueError("une seule « Morphologie » par génération")
+    return {"conditionnement": replace(conditionnement, morphology=Morphology(
+        _id, personne, pose, force, ajustement, esquisse))}
 
 
 @node("DecodeVAE", title="Décodage VAE", category="Génération",
@@ -662,6 +721,9 @@ def _batch_items(image: Image) -> tuple[str | None, tuple[Reference, ...]]:
     refs = list(image.latent.references) if image.latent else [image.source]
     if image.latent and image.latent.conditioning.identity:
         refs.append(image.latent.conditioning.identity.reference)
+    if image.latent and image.latent.conditioning.morphology:
+        morph = image.latent.conditioning.morphology
+        refs += [r for r in (morph.person, morph.pose) if r is not None]
     if image.faces and image.faces.reference:
         refs.append(image.faces.reference)
     if image.face_detail and image.face_detail.reference:
@@ -724,11 +786,14 @@ def image_output(image: Image, prefixe: str) -> Output:
         return _loaded_image_output(image, prefixe, batch_node, items, face_ref)
     cond = lat.conditioning
     ident = cond.identity
+    morph = cond.morphology
     sources = [i for i, r in enumerate(lat.references) if r.source is not None]
     # Image produite (passe précédente : génération, détourage…) servant de référence ou
     # de visage de référence : une seule par génération, éventuellement à plusieurs
     # endroits.
     fields = {"identity": ident.reference if ident else None,
+              "morphology": morph.person if morph else None,
+              "morphology_pose": morph.pose if morph else None,
               "face_reference": face_ref, "face_detail": detail_ref}
     fields = {k: r for k, r in fields.items() if r is not None and r.source is not None}
     produced = {replace(r.source, faces=None) for r in
@@ -748,14 +813,27 @@ def image_output(image: Image, prefixe: str) -> Output:
         width, height = reference_size(refs[0]) if lat.fit_reference else (lat.width,
                                                                            lat.height)
         text = cond.prompt
+        morph_spec = None
+        if morph is not None:
+            # Image 1 : la carte, image 2 : la personne (ajoutées par le worker devant
+            # les autres références).
+            text = "refcontrol. " + text.rstrip() + MORPHOLOGY_PROMPT
+            morph_spec = {
+                "person": pick(morph.person).image_id,
+                "pose": pick(morph.pose).image_id if morph.pose else None,
+                "strength": morph.strength, "fit": morph.fit,
+                "draft_steps": morph.draft_steps,
+                "draft_prompt": shift_images(cond.prompt, -1).rstrip() + DRAFT_PROMPT}
         if ident and ident.close_up:
-            text = text.rstrip() + CLOSE_UP_PROMPT.format(n=len(refs) + 1)
+            text = text.rstrip() + CLOSE_UP_PROMPT.format(
+                n=len(refs) + 1 + (2 if morph else 0))
         for i in range(lat.count):
             requests.append(GenerateRequest(
                 prompt=text,
                 identity=None if ident is None else {
                     "reference": pick(ident.reference).image_id,
                     "strength": ident.strength, "close_up": ident.close_up},
+                morphology=morph_spec,
                 model=cond.model.name, width=width, height=height,
                 steps=lat.steps, guidance=lat.guidance, seed=lat.seed + i,
                 prefix=prefixe.strip() or "fresque", images=[r.image_id for r in refs],

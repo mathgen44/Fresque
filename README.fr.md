@@ -26,6 +26,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
   - en enchaîner plusieurs, chacun avec une force de −4 à 4 ;
   - formats : ComfyUI / ai-toolkit, kohya et diffusers.
 - **Identité du visage** : la personne générée reprend au plus près le visage d'une photo de référence, dans une autre tenue et une autre pose. Le visage est guidé pendant le débruitage, sans collage.
+- **Morphologie** : la personne garde la silhouette de son corps dans une nouvelle pose, grâce à un modèle 3D du corps (SAM 3D Body + MHR) ajusté sur sa photo.
 - **Détail du visage** : le visage de l'image produite est régénéré en gros plan puis recollé, pour plus de détails et, avec un visage de référence, plus de ressemblance.
 - **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
@@ -235,6 +236,39 @@ Pour comparer, reliez aussi un **Enregistrer l'image** directement au **Décodag
 
 Essai sur Klein 9B (personne en pied, 1024×1280, une référence déjà bien reprise, environ 0,88) : sur 4 graines, la ressemblance gagne de 0,004 à 0,011 deux fois, et l'image est gardée telle quelle les deux autres fois. Comptez environ 5 s par essai. Le gain est plus net quand le visage de départ ressemble moins. Sans visage détecté, l'image passe inchangée.
 
+### Morphologie
+
+Le nœud **Morphologie** fait reprendre à la personne générée la **silhouette de son corps** (corpulence, proportions, taille) dans une nouvelle pose et une nouvelle tenue. Il passe par un modèle 3D du corps plutôt que par une simple carte de profondeur de la photo de pose, qui ferait apparaître le corps de quelqu'un d'autre.
+
+1. Le corps de la **personne** est estimé en 3D (SAM 3D Body et modèle de corps MHR de Meta, intégrés à Fresque).
+2. Cette forme est **ajustée sur sa silhouette** : la personne est détourée, puis seuls les paramètres de forme et d'échelle sont corrigés pour que le corps 3D remplisse le contour de la photo. SAM 3D Body tend à amincir les corps ronds ; c'est ce que corrige cette étape.
+3. La pose est lue sur la photo **pose** (facultative), puis le corps de la personne est remis dans cette pose. Sans photo de pose, une esquisse rapide (quelques étapes) est d'abord générée à partir du prompt et sert de pose.
+4. Le corps est rendu en carte de profondeur, et la génération finale utilise le LoRA **refcontrol_depth** : la carte est l'image 1, la photo de la personne l'image 2.
+
+À placer entre l'**Encodage du prompt** (ou l'**Identité du visage**) et le **Débruitage**. Dans le prompt, la personne est l'**image 2** : écrivez par exemple « the person from image 2 ». Le nœud occupe 2 des 4 places de référence.
+
+Réglages :
+
+- **force** : force du LoRA de profondeur (1 par défaut) ;
+- **ajustement** : force de l'ajustement sur la silhouette (1 par défaut, 0 pour l'estimation brute) ;
+- **esquisse** : nombre d'étapes de l'esquisse, sans photo de pose.
+
+Avec « taille de la référence », l'image prend la taille de la photo de pose.
+
+Fichiers nécessaires :
+
+- le point de contrôle **SAM 3D Body** (`sam-3d-body-dinov3.ckpt`, 2,1 Go), accessible sur demande sur la page Hugging Face [facebook/sam-3d-body-dinov3](https://huggingface.co/facebook/sam-3d-body-dinov3). Placez-le dans `models/body/`, ou laissez-le dans le dossier `detection/` d'une installation ComfyUI déclarée dans `models.extra_paths` ;
+- le LoRA **refcontrol_depth** de Klein 9B, dans `models/loras/` ;
+- les fichiers du modèle de corps MHR (environ 700 Mo une fois décompressés), téléchargés au premier usage depuis GitHub dans `models/body/mhr/`.
+
+Le modèle tient environ 2,2 Go de VRAM ; l'estimation prend 0,1 s et l'ajustement environ 3 s par personne (gardés en cache tant que la photo ne change pas).
+
+Essais sur Klein 9B (personnes synthétiques, corpulence ronde et mince, debout et assises) :
+
+- la pose de la carte est respectée exactement, sans que le corps de la photo de pose ne se mêle au résultat ;
+- l'ajustement sur la silhouette rend les corps ronds nettement plus fidèles qu'avec l'estimation brute ;
+- une génération guidée par la seule photo de la personne garde parfois aussi bien, voire mieux, sa corpulence, mais sans maîtrise de la pose. Si la corpulence paraît encore trop mince, essayez une **force** plus basse (par exemple 0,6).
+
 ### Suppression de l'arrière-plan
 
 Le nœud **Supprimer l'arrière-plan** détoure le sujet : le résultat est un PNG dont l'arrière-plan est transparent, avec un contour progressif (cheveux).
@@ -383,4 +417,6 @@ Fresque est publié sous [licence MIT](LICENSE). Il inclut LiteGraph.js (MIT).
 Les modèles qu'il télécharge ont leur propre licence :
 
 - FLUX.2 Klein : voir la fiche de chaque modèle ;
-- OpenCV YuNet et SFace : Apache 2.0.
+- OpenCV YuNet et SFace : Apache 2.0 ;
+- SAM 3D Body : SAM License de Meta. Fresque en inclut une réimplémentation (`src/fresque/body/sam3d.py`), avec le texte de la licence (`src/fresque/body/LICENSE-SAM.txt`) ;
+- modèle de corps MHR : Apache 2.0, code repris dans `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`).

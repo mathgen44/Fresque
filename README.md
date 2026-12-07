@@ -29,6 +29,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
   - chain several with a strength from −4 to 4;
   - formats: ComfyUI / ai-toolkit, kohya and diffusers.
 - **Face identity**: the generated person keeps the face of a reference photo as closely as possible, in other clothes and another pose. The face is guided during denoising, with no pasting.
+- **Body shape**: the person keeps the shape of their body in a new pose, through a 3D body model (SAM 3D Body + MHR) fitted to their photo.
 - **Face detail**: the face of the generated image is regenerated as a close-up and pasted back, for more detail and, with a reference face, a closer likeness.
 - **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
@@ -238,6 +239,39 @@ To compare, also connect an **Enregistrer l'image** (save image) node directly t
 
 Test on Klein 9B (full-body person, 1024×1280, one reference already well rendered, about 0.88): over 4 seeds, the likeness gained 0.004 to 0.011 twice, and the image was kept as is the other two times. Count about 5 s per attempt. The gain is larger when the starting face looks less alike. When no face is found, the image passes through unchanged.
 
+### Body shape
+
+The **Morphologie** (body shape) node makes the generated person keep **the shape of their body** (build, proportions, height) in a new pose and new clothes. It goes through a 3D body model rather than a plain depth map of the pose photo, which would bring in someone else's body.
+
+1. The **personne** (person) body is estimated in 3D (Meta's SAM 3D Body and MHR body model, built into Fresque).
+2. That shape is **fitted to the silhouette**: the person is cut out, then only the shape and scale parameters are corrected so the 3D body fills the outline of the photo. SAM 3D Body tends to make round bodies slimmer; this step corrects that.
+3. The pose is read from the **pose** photo (optional), then the person's body is put into that pose. Without a pose photo, a quick draft (a few steps) is first generated from the prompt and used as the pose.
+4. The body is rendered as a depth map, and the final generation uses the **refcontrol_depth** LoRA: the map is image 1, the person's photo image 2.
+
+Place it between **Encodage du prompt** (or **Identité du visage**) and **Débruitage**. In the prompt the person is **image 2**: write for example "the person from image 2". The node takes 2 of the 4 reference slots.
+
+Settings:
+
+- **force** (strength): strength of the depth LoRA (1 by default);
+- **ajustement** (fit): strength of the silhouette fit (1 by default, 0 for the raw estimate);
+- **esquisse** (draft): number of draft steps, without a pose photo.
+
+With "taille de la référence" (reference size), the image takes the size of the pose photo.
+
+Required files:
+
+- the **SAM 3D Body** checkpoint (`sam-3d-body-dinov3.ckpt`, 2.1 GB), available on request from the Hugging Face page [facebook/sam-3d-body-dinov3](https://huggingface.co/facebook/sam-3d-body-dinov3). Put it in `models/body/`, or leave it in the `detection/` folder of a ComfyUI install listed in `models.extra_paths`;
+- the Klein 9B **refcontrol_depth** LoRA, in `models/loras/`;
+- the MHR body model files (about 700 MB once unpacked), downloaded from GitHub on first use into `models/body/mhr/`.
+
+The model takes about 2.2 GB of VRAM; estimation takes 0.1 s and the fit about 3 s per person (cached while the photo does not change).
+
+Tests on Klein 9B (synthetic people, round and slim builds, standing and sitting):
+
+- the pose of the map is followed exactly, with no trace of the pose photo's body in the result;
+- the silhouette fit makes round bodies clearly more faithful than the raw estimate;
+- a generation guided by the person's photo alone sometimes keeps their build as well or better, but without control of the pose. If the build still looks too slim, try a lower **force** (for example 0.6).
+
 ### Background removal
 
 The **Supprimer l'arrière-plan** (remove background) node cuts out the subject: the result is a PNG with a transparent background and a soft edge (hair).
@@ -386,4 +420,6 @@ Fresque is released under the [MIT license](LICENSE). It includes LiteGraph.js (
 The models it downloads have their own licenses:
 
 - FLUX.2 Klein: see each model card;
-- OpenCV YuNet and SFace: Apache 2.0.
+- OpenCV YuNet and SFace: Apache 2.0;
+- SAM 3D Body: Meta's SAM License. Fresque includes a reimplementation (`src/fresque/body/sam3d.py`) with the license text (`src/fresque/body/LICENSE-SAM.txt`);
+- MHR body model: Apache 2.0, code adapted in `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`).

@@ -189,6 +189,12 @@ def encodes_on_cpu(engine) -> bool:
 # --- Worker ---------------------------------------------------------------------------
 
 
+MISSING_BODY_MODEL = (
+    "« Morphologie » : modèle SAM 3D Body introuvable. Placer sam-3d-body-dinov3.ckpt "
+    "(accès sur demande : huggingface.co/facebook/sam-3d-body-dinov3) dans models/body/, "
+    "ou dans le dossier detection/ d'un dossier de modèles supplémentaire (ComfyUI).")
+
+
 class Worker:
     def __init__(
         self,
@@ -207,6 +213,7 @@ class Worker:
         leader: Worker | None = None,
         analyzer_factory=None,
         remover_factory=None,
+        body_factory=None,
         loras_provider=None,
         sampler=None,
         metrics_s: float = 1.5,
@@ -222,7 +229,8 @@ class Worker:
         partage le moteur et suit la pause du worker principal.
 
         `analyzer_factory()` : crée l'analyseur de visages (étape « analyze »), au
-        premier besoin ; `remover_factory()` de même pour le détourage (« matte »).
+        premier besoin ; `remover_factory()` de même pour le détourage (« matte »),
+        `body_factory()` pour l'estimation du corps (nœud « Morphologie »).
         `loras_provider()` : {nom: chemin} des LoRA présents, relu
         avec les modèles."""
         import httpx
@@ -236,6 +244,8 @@ class Worker:
         self._sface = None  # SFace en PyTorch (guidage d'identité), créé au premier besoin
         self.remover_factory = remover_factory or (leader.remover_factory if leader else None)
         self._remover = None
+        self.body_factory = body_factory or (leader.body_factory if leader else None)
+        self._body = None
         self.engine_factory = engine_factory
         self.models_provider = models_provider
         self.loras_provider = loras_provider or (leader.loras_provider if leader else None)
@@ -562,6 +572,8 @@ class Worker:
         if task.kind == StepKind.DENOISE:
             embeds = bytes_to_tensor(self._input(task))
             kwargs = {"images": [self._reference(i) for i in req.images]} if req.images else {}
+            if req.morphology is not None:
+                kwargs.update(self._morphology(task, kwargs.get("images", []), timings))
             if req.identity is not None:
                 close_up, guide = self._identity(req.identity)
                 if close_up is not None:
@@ -569,7 +581,8 @@ class Worker:
                 if guide is not None:
                     kwargs["identity"] = guide
             if req.loras:
-                kwargs["loras"] = [(self._lora_path(s.name), s.strength) for s in req.loras]
+                kwargs["loras"] = [(self._lora_path(s.name), s.strength)
+                                   for s in req.loras] + kwargs.get("loras", [])
             latents = self.engine.denoise(
                 embeds, width=req.width, height=req.height, steps=req.steps,
                 guidance=req.guidance, seed=req.seed, timings=timings,
@@ -646,6 +659,60 @@ class Worker:
         ref = task.request.face_reference
         result = self._faces().analyze(self._input(task), self._upload(ref) if ref else None)
         return json.dumps(result).encode()
+
+    def _body_estimator(self):
+        """SAM 3D Body (nœud « Morphologie »), chargé au premier besoin."""
+        if self._body is None:
+            if self.body_factory is None:
+                from pathlib import Path
+
+                from fresque.body import BodyEstimator, find_checkpoint
+
+                def factory():
+                    ckpt = find_checkpoint(Path("models"))
+                    if ckpt is None:
+                        raise ValueError(MISSING_BODY_MODEL)
+                    return BodyEstimator(ckpt, Path("models"))
+
+                self.body_factory = factory
+            self._body = self.body_factory()
+        return self._body
+
+    def _depth_lora(self):
+        """Chemin du LoRA « refcontrol » de profondeur, parmi les LoRA présents."""
+        from fresque.nodes import MORPHOLOGY_LORA
+
+        for refresh in (False, True):
+            if refresh:
+                self._refresh_models(force=True)
+            names = sorted(n for n in self._lora_paths if MORPHOLOGY_LORA in n.lower())
+            if names:
+                return self._lora_paths[names[0]]
+        raise ValueError("« Morphologie » : LoRA de profondeur introuvable (fichier "
+                         "flux2_klein_9b_refcontrol_depth.safetensors dans models/loras)")
+
+    def _morphology(self, task: TaskAssignment, others: list, timings) -> dict:
+        """Corps de la personne dans la pose voulue : carte de profondeur (image 1), photo
+        de la personne (image 2), autres références, et LoRA de profondeur."""
+        req, spec = task.request, task.request.morphology
+        lora = self._depth_lora()
+        body = self._body_estimator()
+        person_img = self._reference(spec.person)
+        person = body.estimate(person_img, fit=spec.fit, key=spec.person)
+        if spec.pose:
+            pose = body.estimate(self._reference(spec.pose), fit=0, key=spec.pose)
+        else:  # esquisse du prompt, dont la pose est reprise
+            loras = [(self._lora_path(s.name), s.strength) for s in req.loras]
+            embeds = self.engine.encode(spec.draft_prompt, timings)
+            latents = self.engine.denoise(
+                embeds, width=req.width, height=req.height, steps=spec.draft_steps,
+                guidance=req.guidance, seed=req.seed, timings=timings,
+                images=[person_img, *others], loras=loras,
+                progress=lambda f, preview=None: self._report_progress(
+                    task.task_id, 0.3 * f, preview))
+            pose = body.estimate(self.engine.decode(latents, timings), fit=0)
+        depth = body.depth_map(person, pose, (req.width, req.height))
+        return {"images": [depth, person_img, *others], "loras": [(lora, spec.strength)]}
 
     def _identity(self, spec):
         """Gros plan du visage de référence et guide d'identité du débruitage (aucun
