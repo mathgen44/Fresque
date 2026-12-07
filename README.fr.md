@@ -174,11 +174,21 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Lot d'images | Plusieurs images ; la génération est refaite pour chacune |
 | Encodage du prompt | Prompt texte |
 | Composition multi-sujets | 1 à 4 sujets + description de la scène |
-| Essayage virtuel | Personne + 1 ou 2 vêtements + consignes |
+| Essayage virtuel | Personne + 1 ou 2 vêtements, en image ou seulement décrits, + consignes |
 | Débruitage | Taille, étapes, guidage, graine, jusqu'à 4 références |
 | Décodage VAE | Latents → image |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
 | Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
+
+**Essayage virtuel ou Débruitage avec références ?** Les deux envoient les mêmes images au modèle. L'essayage rédige en plus le prompt à votre place : il numérote les images (« la personne de l'image 1 porte la veste de l'image 2 ») et demande de garder le visage, la pose et le décor. Un vêtement peut venir d'une image, reproduite à l'identique, ou de sa seule description si aucune image n'est reliée ; seule la personne est obligatoire. Avec un simple Débruitage, c'est à vous d'écrire ce prompt.
+
+### Passes successives
+
+Une entrée **référence** accepte aussi la sortie *image* d'un **Décodage VAE** : l'image produite sert alors de référence à une seconde génération (affiner, changer le style, enchaîner plusieurs retouches).
+
+- La seconde passe démarre pour chaque image de la première dès qu'elle est terminée. Avec 2 images en première passe et 1 en seconde, on obtient 2 images finales.
+- Les images de la première passe sont enregistrées elles aussi. Si elles sont déjà reliées à un **Enregistrer l'image**, elles ne sont produites qu'une fois.
+- Une seule image produite en référence par génération, et pas en même temps qu'un **Lot d'images** : relier plutôt le lot à la première passe.
 
 ### Analyse des visages
 
@@ -247,6 +257,8 @@ Le panneau de droite liste les machines, chacune avec des jauges en direct pour 
 
 La ligne **Autres** représente le reste de la machine : le contexte CUDA, les autres applications et le système.
 
+Quand la dernière image ne tenait pas dans la VRAM libre, un **avertissement** s'affiche sous le détail. Il indique ce qui manquait et la place prise par les autres applications. Sous Windows, ce dépassement ne provoque pas d'erreur : le pilote déborde en RAM partagée et le débruitage devient 5 à 10 fois plus lent. Pour l'éviter, fermer des applications qui utilisent le GPU (navigateur, Discord, Steam…), réduire la taille de l'image ou des références, ou choisir un modèle plus léger.
+
 L'interrupteur à côté du nom d'une machine l'active ou la désactive. Une machine désactivée termine sa tâche en cours, puis ne reçoit plus de travail ; le réglage est conservé au redémarrage de l'application. Si toutes les machines sont désactivées, les lancements attendent qu'une machine soit réactivée.
 
 Le bouton **⟳ Modèles et LoRA** demande à chaque machine de relire ses dossiers de modèles et de LoRA, puis met à jour les listes des nœuds. Cela prend quelques secondes. Sans lui, les dossiers sont relus toutes les 30 secondes.
@@ -290,6 +302,7 @@ Copier `config.example.yaml` en `config.local.yaml`, qui n'est pas suivi par git
 ## Dépannage
 
 - **Journal de démarrage** : certains messages des bibliothèques sont connus pour être sans conséquence et sont masqués : Triton absent, car il n'existe pas sous Windows, les avis de compatibilité de torchao et diffusers, et une option du VAE ignorée. Tout autre message mérite d'être signalé.
+- **Génération soudain très lente** (débruitage de 90 s au lieu de 18 s, par exemple) : la VRAM est probablement saturée. Voir l'avertissement du panneau des machines.
 - **Anciens workflows** : quand un nœud a gagné des paramètres depuis l'enregistrement d'un workflow, il est agrandi au chargement, et les nœuds placés dessous descendent pour que rien ne se chevauche.
 
 ## Développement

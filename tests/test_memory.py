@@ -47,3 +47,16 @@ def test_rapport_memoire_du_worker():
         ("transformer", 100, 0), ("intermédiaires", 0, 2)]
     assert report["process_ram_mib"] > 0
     Metrics(cpu=1, ram_used_mib=1, ram_total_mib=2, memory=report)  # format accepté
+
+
+def test_alerte_vram_quand_le_debruitage_ne_tient_pas():
+    from fresque.pipelines.flux2_klein import denoise_need_bytes, vram_warning
+
+    gib = 2**30
+    # Klein 9B (largeur 4096), 1024×1280 et une référence de 1 Mpx : ~6 Go.
+    need = denoise_need_bytes(1024, 1280, [(1024, 1024)], 4096)
+    assert 5.5 * gib < need < 6.5 * gib
+    msg = vram_warning(need, 3 * gib, 3.6 * gib)
+    assert msg and "il manque ~" in msg and "autres applications : 3,6 Go" in msg
+    assert vram_warning(need, need + gib, 0) is None
+    assert vram_warning(need, need - 100 * 2**20, 0) is None  # tolérance

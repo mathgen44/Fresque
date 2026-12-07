@@ -207,3 +207,87 @@ def test_arret_d_une_execution(tmp_path):
         assert view["state"] == "cancelled"
         assert view["nodes"]["5"]["state"] == "cancelled"
         assert client.get(f"/v1/runs/{run['id']}").json()["state"] == "cancelled"
+
+
+class RefEngine(FakeEngine):
+    """Faux moteur qui accepte des références et note leur taille."""
+
+    def __init__(self):
+        super().__init__()
+        self.refs = []
+
+    def denoise(self, embeds, *, images=None, loras=None, **kw):
+        self.refs.append([im.size for im in images or []])
+        return super().denoise(embeds, **kw)
+
+
+def two_passes(images=2, save_first=False):
+    """Passe 1 (basic) → son image en référence d'une passe 2."""
+    wf = basic(images=images)
+    if not save_first:
+        wf["nodes"].pop("5")
+    wf["nodes"].update({
+        "6": {"type": "EncodePrompt", "widgets": {"prompt": "plus de détails"},
+              "inputs": {"modele": {"node": "1", "output": "modele"}}},
+        "7": {"type": "Denoise",
+              "widgets": {"largeur": 512, "hauteur": 512, "etapes": 2, "guidage": 1.0,
+                          "graine": 1, "images": 1, "taille_reference": True},
+              "inputs": {"conditionnement": {"node": "6", "output": "conditionnement"},
+                         "reference_1": {"node": "4", "output": "image"}}},
+        "8": {"type": "DecodeVAE", "inputs": {"latent": {"node": "7", "output": "latent"}}},
+        "9": {"type": "SaveImage", "widgets": {"prefixe": "passe2"},
+              "inputs": {"image": {"node": "8", "output": "image"}}},
+    })
+    return wf
+
+
+def test_schema_reference_accepte_une_image_produite():
+    denoise = next(n for n in nodes.schema()["nodes"] if n["type"] == "Denoise")
+    ref = next(p for p in denoise["inputs"] if p["name"] == "reference_1")
+    assert ref["type"] == "REFERENCE,IMAGE"
+
+
+@pytest.mark.parametrize("save_first", [False, True])
+def test_passes_successives(tmp_path, save_first):
+    app = create_app(Coordinator(), workflows_dir=tmp_path / "wf",
+                     inputs_dir=tmp_path / "inputs")
+    with TestClient(app) as client:
+        reg = WorkerRegistration(name="pc", roles=list(StepKind), model=nodes.DEFAULT_MODEL)
+        engine = RefEngine()
+        worker = Worker("", reg, engine, lease_wait_s=0.2, client=client)
+        worker.base = ""
+        worker.register()
+
+        r = client.post("/v1/runs", json=two_passes(images=2, save_first=save_first))
+        assert r.status_code == 201, r.text
+        run = r.json()
+        assert len(run["jobs"]) == 2  # passe 2 : lancée quand chaque image est prête
+        assert run["nodes"]["9"]["state"] == "queued"
+
+        while worker.run_once():
+            pass
+        view = client.get(f"/v1/runs/{run['id']}").json()
+        assert view["state"] == "done", view
+        assert len(view["jobs"]) == 4  # 2 images de passe 1, chacune reprise en passe 2
+        assert view["nodes"]["9"]["done"] == 2 and len(view["nodes"]["9"]["images"]) == 2
+        assert view["nodes"]["7"]["done"] == 2
+        if save_first:
+            assert view["nodes"]["5"]["done"] == 2  # image de passe 1 produite une fois
+        else:
+            assert "5" not in view["nodes"]
+        # Passe 2 : l'image de passe 1 (8×8) en référence, taille calée dessus.
+        assert engine.refs == [[], [], [(8, 8)], [(8, 8)]]
+        jobs = [client.get(f"/v1/jobs/{j}").json() for j in view["jobs"]]
+        second = [j for j in jobs if j["request"]["prompt"] == "plus de détails"]
+        assert [(j["request"]["width"], j["request"]["height"]) for j in second] == \
+            [(256, 256)] * 2
+        assert all(len(j["request"]["images"]) == 1 for j in second)
+
+
+def test_passe_suivante_annulee_avec_l_execution(tmp_path):
+    app = create_app(Coordinator(), workflows_dir=tmp_path / "wf",
+                     inputs_dir=tmp_path / "inputs")
+    with TestClient(app) as client:
+        run = client.post("/v1/runs", json=two_passes(images=1)).json()
+        view = client.post(f"/v1/runs/{run['id']}/cancel").json()
+        assert view["state"] == "cancelled" and len(view["jobs"]) == 1

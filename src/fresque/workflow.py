@@ -16,7 +16,7 @@ import json
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +70,7 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
             if out is None:
                 raise CompileError(f"{spec.title} : sortie source « {src.output} » inconnue",
                                    node_id)
-            if out.type != declared[name].type:
+            if out.type not in nodes.accepted_types(declared[name].type):
                 raise CompileError(
                     f"{spec.title} : « {declared[name].label} » attend {declared[name].type},"
                     f" reçoit {out.type}", node_id)
@@ -98,7 +98,10 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
                     kwargs[port.name] = None
                     continue
                 raise CompileError(f"{spec.title} : entrée « {port.label} » non reliée", node_id)
-            kwargs[port.name] = evaluate(src.node)[src.output]
+            value = evaluate(src.node)[src.output]
+            if port.type == nodes.REFERENCE:
+                value = nodes.as_reference(value)
+            kwargs[port.name] = value
         for w in spec.widgets:
             try:
                 kwargs[w.name] = w.coerce(n.widgets.get(w.name))
@@ -143,8 +146,13 @@ class RunView(BaseModel):
 class Run:
     id: str
     created_at: float
+    # Générations : un nœud terminal, ou une passe intermédiaire (image produite reliée
+    # à une référence sans être enregistrée par un nœud terminal).
     outputs: dict[str, nodes.Output]
-    jobs: dict[str, list[str]] = field(default_factory=dict)  # nœud terminal → jobs
+    jobs: dict[str, list[str]] = field(default_factory=dict)  # génération → jobs
+    # Générations lancées à chaque image terminée d'une autre (passes successives).
+    followers: dict[str, list[str]] = field(default_factory=dict)
+    cancelled: bool = False
 
 
 MAX_IMAGES_PER_RUN = 1000
@@ -158,24 +166,106 @@ class Runs:
         self.uploads = uploads
         self.runs: dict[str, Run] = {}
         self.max_runs = max_runs
+        self._job_stage: dict[str, tuple[str, str]] = {}  # job → (exécution, génération)
+        coordinator.job_done_hooks.append(self._job_done)
 
     def submit(self, wf: Workflow) -> Run:
         token = nodes.UPLOADS.set(self.uploads)
         try:
-            outputs = compile_workflow(wf)
+            terminals = compile_workflow(wf)
+            outputs, followers = self._stages(terminals)
         finally:
             nodes.UPLOADS.reset(token)
-        total = sum(len(out.requests) for out in outputs.values())
+        total = sum(self._count(key, outputs) for key in outputs)
         if total > MAX_IMAGES_PER_RUN:
             raise CompileError(f"{total} images demandées : au plus {MAX_IMAGES_PER_RUN} "
                                "par lancement")
-        run = Run(uuid.uuid4().hex[:12], time.time(), outputs)
-        for terminal, out in outputs.items():
-            run.jobs[terminal] = [self.coord.submit(req).id for req in out.requests]
+        if any(out.source for out in outputs.values()) and self.uploads is None:
+            raise CompileError("images de référence indisponibles")
+        run = Run(uuid.uuid4().hex[:12], time.time(), outputs, followers=followers)
         self.runs[run.id] = run
+        for key, out in outputs.items():
+            run.jobs[key] = []
+            if out.source is None:
+                for req in out.requests:
+                    self._launch(run, key, req)
         while len(self.runs) > self.max_runs:
-            self.runs.pop(next(iter(self.runs)))
+            old = self.runs.pop(next(iter(self.runs)))
+            for ids in old.jobs.values():
+                for job_id in ids:
+                    self._job_stage.pop(job_id, None)
         return run
+
+    @staticmethod
+    def _stages(terminals: dict[str, nodes.Output]):
+        """Générations à lancer : les nœuds terminaux, plus chaque passe intermédiaire
+        dont l'image sert de référence sans être enregistrée. Une même image n'est
+        produite qu'une fois."""
+        outputs = dict(terminals)
+
+        def same(image):  # l'analyse des visages ne change pas l'image produite
+            return replace(image, faces=None)
+
+        by_image = {same(out.image): key for key, out in terminals.items() if out.image}
+        followers: dict[str, list[str]] = {}
+
+        def stage_of(image, prefix: str) -> str:
+            if same(image) in by_image:
+                return by_image[same(image)]
+            key = f"passe:{image.node_id}:{len(outputs)}"
+            try:
+                out = nodes.image_output(image, prefix)
+            except ValueError as exc:
+                raise CompileError(str(exc), image.node_id) from exc
+            out.intermediate = True
+            outputs[key] = out
+            by_image[same(image)] = key
+            link(key, out)
+            return key
+
+        def link(key: str, out: nodes.Output) -> None:
+            if out.source is not None:
+                up = stage_of(out.source, f"{out.prefix.strip() or 'fresque'}-passe")
+                followers.setdefault(up, []).append(key)
+
+        for key, out in terminals.items():
+            link(key, out)
+        return outputs, followers
+
+    @staticmethod
+    def _count(key: str, outputs: dict[str, nodes.Output], depth: int = 0) -> int:
+        """Images produites par une génération : ses demandes, fois celles de la passe
+        précédente."""
+        out = outputs[key]
+        if out.source is None or depth > 50:
+            return len(out.requests)
+        up = next(k for k, o in outputs.items()
+                  if replace(o.image, faces=None) == replace(out.source, faces=None))
+        return len(out.requests) * Runs._count(up, outputs, depth + 1)
+
+    def _launch(self, run: Run, key: str, req) -> None:
+        job = self.coord.submit(req)
+        run.jobs[key].append(job.id)
+        self._job_stage[job.id] = (run.id, key)
+
+    def _job_done(self, job) -> None:
+        """Image terminée : lance les passes suivantes, avec cette image en référence."""
+        run_id, key = self._job_stage.get(job.id, (None, None))
+        run = self.runs.get(run_id)
+        if run is None or run.cancelled or not run.followers.get(key):
+            return
+        data = self.coord.image(job.id)
+        info = self.uploads.save(data, f"{run.outputs[key].prefix or 'passe'}.png")
+        for nxt in run.followers[key]:
+            out = run.outputs[nxt]
+            for template in out.requests:
+                images = list(template.images)
+                images[out.source_slot] = info["id"]
+                update = {"images": images}
+                if out.fit_source:
+                    ref = nodes.Reference(info["id"], *self.uploads.size(info["id"]), "")
+                    update["width"], update["height"] = nodes.reference_size(ref)
+                self._launch(run, nxt, template.model_copy(update=update))
 
     def get(self, run_id: str) -> Run:
         if run_id not in self.runs:
@@ -191,6 +281,12 @@ class Runs:
             jobs = [self.coord.jobs[j] for j in job_ids if j in self.coord.jobs]
             all_jobs += jobs
             out = run.outputs[terminal]
+            # Passe suivante, en attente de la précédente.
+            waiting = out.source is not None and not jobs and not run.cancelled
+            if waiting:
+                for node_id in out.step_nodes.values():
+                    st = statuses.setdefault(node_id, NodeStatus())
+                    st.state = st.state or State.QUEUED
             # Nœuds d'étape : les tâches correspondantes de chaque job.
             for kind, node_id in out.step_nodes.items():
                 st = statuses.setdefault(node_id, NodeStatus())
@@ -211,8 +307,12 @@ class Runs:
                 for job in jobs:
                     _accumulate(bst, job.state, None,
                                 1.0 if job.state == State.DONE else None)
+            if out.intermediate:
+                continue
             # Nœud terminal : les jobs et leurs images.
             st = statuses.setdefault(terminal, NodeStatus())
+            if waiting:
+                st.state = st.state or State.QUEUED
             if preview is not None:
                 st.preview = f"{API_PREFIX}/tasks/{preview.id}/preview?n={preview.preview_n}"
             for job in jobs:

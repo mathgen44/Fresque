@@ -33,6 +33,15 @@ REFERENCE = "REFERENCE"  # image de référence (édition, multi-référence)
 TYPE_COLORS = {MODEL: "#b39ddb", CONDITIONING: "#ffcc80", LATENT: "#f48fb1", IMAGE: "#80cbc4",
                REFERENCE: "#a5d6a7"}
 
+# Une entrée « référence » accepte aussi une image produite (sortie d'un Décodage VAE) :
+# la génération qui l'utilise attend alors cette image (passes successives).
+ACCEPTS = {REFERENCE: (REFERENCE, IMAGE)}
+
+
+def accepted_types(port_type: str) -> tuple[str, ...]:
+    return ACCEPTS.get(port_type, (port_type,))
+
+
 # Images envoyées, consultées pendant la compilation (dimensions, existence).
 UPLOADS: ContextVar = ContextVar("fresque_uploads", default=None)
 
@@ -155,8 +164,8 @@ class NodeSpec:
             "type": self.type, "title": self.title, "category": self.category,
             "description": self.description, "step": self.step.value if self.step else None,
             "terminal": self.terminal,
-            "inputs": [{"name": p.name, "type": p.type, "label": p.label, "optional": p.optional}
-                       for p in self.inputs],
+            "inputs": [{"name": p.name, "type": ",".join(accepted_types(p.type)),
+                        "label": p.label, "optional": p.optional} for p in self.inputs],
             "outputs": [{"name": p.name, "type": p.type, "label": p.label} for p in self.outputs],
             "widgets": [widget(w) for w in self.widgets],
         }
@@ -214,6 +223,18 @@ class Reference:
     # Lot d'images : la génération est refaite pour chaque image du lot (celle-ci est
     # la première). Vide pour une image seule.
     batch: tuple[Reference, ...] = ()
+    # Image produite par une autre génération du workflow (pas encore disponible :
+    # `image_id` est vide jusqu'à ce qu'elle soit terminée).
+    source: Image | None = None
+
+
+def as_reference(value: Any) -> Any:
+    """Une image produite, reliée à une entrée « référence », devient une référence en
+    attente de cette image."""
+    if isinstance(value, Image):
+        lat = value.latent
+        return Reference("", lat.width, lat.height, value.node_id, source=value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -264,6 +285,14 @@ class Output:
     step_nodes: dict[StepKind, str] = field(default_factory=dict)
     prefix: str = ""
     batch_node: str | None = None  # « Lot d'images » en amont : avancement du lot
+    image: Image | None = None  # image produite par ces demandes
+    # Passe suivante : une référence est une image produite par une autre génération.
+    # Les demandes sont alors des modèles, lancés une fois par image de `source`, avec
+    # cette image à la place `source_slot` de `images` (et sa taille si `fit_source`).
+    source: Image | None = None
+    source_slot: int = 0
+    fit_source: bool = False
+    intermediate: bool = False  # étape sans « Enregistrer l'image » (passe précédente)
 
 
 # --- Nœuds de base -------------------------------------------------------------------
@@ -444,10 +473,13 @@ def composition(_id, modele: Model, scene, description_1, description_2, descrip
 
 
 @node("TryOn", title="Essayage virtuel", category="Génération",
-      description="Habille la personne de l'image 1 avec le vêtement de l'image 2 (et un "
-                  "second article facultatif), en gardant son visage, sa pose et le décor.",
+      description="Habille la personne de l'image 1 en gardant son visage, sa pose et le "
+                  "décor. Chaque vêtement vient d'une image (reproduit à l'identique) ou, "
+                  "sans image reliée, de sa seule description. Le nœud rédige le prompt "
+                  "(numéros des images, consignes de conservation) : avec un simple "
+                  "Débruitage et ses références, c'est à vous de l'écrire.",
       inputs={"modele": (MODEL, "modèle"), "personne": (REFERENCE, "personne"),
-              "vetement": (REFERENCE, "vêtement"),
+              "vetement": (REFERENCE, "vêtement", True),
               "vetement_2": (REFERENCE, "2e article", True)},
       outputs={"conditionnement": (CONDITIONING, "conditionnement")},
       widgets=[
@@ -456,21 +488,30 @@ def composition(_id, modele: Model, scene, description_1, description_2, descrip
           Text("consignes", "consignes", "", multiline=True),
       ],
       step=StepKind.ENCODE)
-def try_on(_id, modele: Model, personne: Reference, vetement: Reference, article, article_2,
-           consignes, vetement_2=None):
-    garment = article.strip() or "the garment"
-    items = f"{garment} from image 2"
-    refs = (personne, vetement)
-    if vetement_2 is not None:
-        refs += (vetement_2,)
-        items += f" and {article_2.strip() or 'the item'} from image 3"
+def try_on(_id, modele: Model, personne: Reference, article, article_2, consignes,
+           vetement=None, vetement_2=None):
+    refs = (personne,)
+    items = []
+    for ref, text, default in ((vetement, article, "the garment"),
+                               (vetement_2, article_2, "the item")):
+        what = text.strip()
+        if ref is not None:
+            refs += (ref,)
+            items.append(f"{what or default} from image {len(refs)}")
+        elif what:
+            items.append(what)  # décrit seulement
+    if not items:
+        raise ValueError("relier une image de vêtement ou décrire le vêtement")
+    copied = len(refs) > 1
     prompt = (
-        f"The person from image 1 now wearing {items}. "
+        f"The person from image 1 now wearing {' and '.join(items)}. "
         "Keep the face, identity, hairstyle, skin tone, body shape, pose, framing, lighting "
-        "and background of image 1 unchanged. Reproduce the clothing exactly: same cut, "
-        "colors, pattern, fabric texture, logos and details, fitted naturally to the body "
-        "with realistic folds."
+        "and background of image 1 unchanged. "
     )
+    prompt += ("Reproduce the clothing from the reference images exactly: same cut, colors, "
+               "pattern, fabric texture, logos and details, fitted naturally to the body "
+               "with realistic folds." if copied else
+               "The clothing is fitted naturally to the body with realistic folds.")
     if consignes.strip():
         prompt += " " + consignes.strip()
     return {"conditionnement": Conditioning(modele, prompt, _id, refs)}
@@ -511,10 +552,24 @@ def _batch_items(image: Image) -> tuple[str | None, tuple[Reference, ...]]:
       inputs={"image": (IMAGE, "image")},
       widgets=[Text("prefixe", "préfixe", "fresque")], terminal=True)
 def save_image(_id, image: Image, prefixe):
+    return image_output(image, prefixe)
+
+
+def image_output(image: Image, prefixe: str) -> Output:
+    """Demandes de génération qui produisent `image`."""
     lat = image.latent
     cond = lat.conditioning
     batch_node, items = _batch_items(image)
     face_ref = image.faces.reference if image.faces else None
+    if face_ref is not None and face_ref.source is not None:
+        raise ValueError("le visage de référence doit être une image chargée")
+    sources = [i for i, r in enumerate(lat.references) if r.source is not None]
+    if len(sources) > 1:
+        raise ValueError("une seule image produite en référence par génération")
+    if sources and batch_node is not None:
+        raise ValueError("une image produite et un « Lot d'images » ne peuvent pas servir "
+                         "de références à la même génération (relier le lot à la passe "
+                         "précédente)")
     requests = []
     for item in items or (None,):
         def pick(ref, item=item):
@@ -536,4 +591,7 @@ def save_image(_id, image: Image, prefixe):
     if image.faces is not None:
         step_nodes[StepKind.ANALYZE] = image.faces.node_id
     return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe,
-                  batch_node=batch_node)
+                  batch_node=batch_node, image=image,
+                  source=lat.references[sources[0]].source if sources else None,
+                  source_slot=sources[0] if sources else 0,
+                  fit_source=bool(sources and lat.fit_reference and sources[0] == 0))

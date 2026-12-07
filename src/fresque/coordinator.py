@@ -160,6 +160,8 @@ class Coordinator:
         self.workers: dict[str, WorkerState] = {}
         self.blobs: dict[str, bytes] = {}
         self.ready: list[Task] = []
+        # Appelés à la fin réussie d'un job (passes successives d'un workflow).
+        self.job_done_hooks: list = []
 
     # --- Jobs -------------------------------------------------------------------
 
@@ -405,6 +407,11 @@ class Coordinator:
                 if t is not image:
                     self.blobs.pop(t.output_blob, None)
             job.finished.set()
+            for hook in self.job_done_hooks:
+                try:
+                    hook(job)
+                except Exception:  # la suite d'un workflow ne doit pas bloquer ce job
+                    logging.getLogger("fresque").exception("suite du job %s", job.id)
         self._dispatch()
 
     def _save_image(self, job: Job, data: bytes) -> None:
@@ -880,6 +887,7 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
               tags=["éditeur"], summary="Arrêter une exécution (toutes ses images)")
     def cancel_run(run_id: str):
         run = runs.get(run_id)
+        run.cancelled = True  # pas de passe suivante
         for job_ids in run.jobs.values():
             for job_id in job_ids:
                 if job_id in coord.jobs:

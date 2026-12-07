@@ -177,11 +177,21 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Lot d'images | Image batch | Several images; the generation is repeated for each one |
 | Encodage du prompt | Encode prompt | Text prompt |
 | Composition multi-sujets | Multi-subject composition | 1–4 subjects + scene description |
-| Essayage virtuel | Virtual try-on | Person + 1–2 garments + instructions |
+| Essayage virtuel | Virtual try-on | Person + 1–2 garments, as images or only described, + instructions |
 | Débruitage | Denoise | Size, steps, guidance, seed, up to 4 references |
 | Décodage VAE | Decode | Latents → image |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
 | Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
+
+**Virtual try-on or Denoise with references?** Both send the same images to the model. The try-on node also writes the prompt for you: it numbers the images (“the person from image 1 wearing the jacket from image 2”) and asks to keep the face, pose and background. A garment can come from an image, copied exactly, or only from its description when no image is connected; only the person is required. With a plain Débruitage node, you write that prompt yourself.
+
+### Successive passes
+
+A **référence** (reference) input also accepts the *image* output of a **Décodage VAE** node: the generated image then becomes the reference of a second generation (refine it, change the style, chain several edits).
+
+- The second pass starts for each image of the first one as soon as it is finished. With 2 images in the first pass and 1 in the second, you get 2 final images.
+- The first pass's images are saved too. If they are already connected to an **Enregistrer l'image** node, they are generated only once.
+- Only one generated image as a reference per generation, and not together with a **Lot d'images** (image batch) node: connect the batch to the first pass instead.
 
 ### Face analysis
 
@@ -250,6 +260,8 @@ The right-hand panel lists the machines, each with live gauges for CPU, RAM, GPU
 
 The **Autres** (other) row is the rest of the machine: the CUDA context, other applications and the system.
 
+When the last image did not fit in the free VRAM, a **warning** shows under the details. It says how much was missing and how much the other applications use. On Windows this does not cause an error: the driver spills into shared RAM and denoising becomes 5 to 10 times slower. To avoid it, close applications that use the GPU (browser, Discord, Steam…), reduce the image or reference size, or pick a lighter model.
+
 The switch next to a machine's name turns it on or off. A machine that is switched off finishes its current task, then gets no new work; the setting is kept when the app restarts. If every machine is off, runs wait until one is turned back on.
 
 The **⟳ Modèles et LoRA** button asks every machine to read its model and LoRA folders again, then updates the lists in the nodes. It takes a few seconds. Without it, the folders are read again every 30 seconds.
@@ -293,6 +305,7 @@ Copy `config.example.yaml` to `config.local.yaml`, which is not tracked by git, 
 ## Troubleshooting
 
 - **Startup log**: some library messages are known to be harmless and are hidden: missing Triton, which does not exist on Windows, the torchao and diffusers compatibility notices, and an ignored VAE option. Anything else that appears is worth reporting.
+- **Generation suddenly very slow** (for example 90 s of denoising instead of 18 s): the VRAM is probably full. See the warning in the machines panel.
 - **Older workflows**: when a node has gained parameters since a workflow was saved, the node is enlarged on load, and the nodes below it move down so nothing overlaps.
 
 ## Development

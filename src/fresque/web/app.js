@@ -740,7 +740,10 @@
           [node.outputs, node.fspec.outputs]]) {
           for (const slot of slots || []) {
             const port = specs.find((p) => p.name === slot.name);
-            if (port) slot.label = port.label;
+            if (port) {
+              slot.label = port.label;
+              slot.type = port.type;  // types acceptés : ils peuvent s'être élargis
+            }
           }
         }
       }
@@ -1363,7 +1366,7 @@
       const denoise = findNode("Denoise");
       const pos = denoise ? [denoise.pos[0] - 320, denoise.pos[1] + 240] : [0, 0];
       const node = addImageNode(info, pos);
-      const free = denoise && denoise.inputs.find((x) => x.type === "REFERENCE" && x.link == null);
+      const free = denoise && denoise.inputs.find((x) => String(x.type).split(",").includes("REFERENCE") && x.link == null);
       if (free) node.connect(0, denoise, free.name);
       closeGallery();
       toast(free ? "Image ajoutée comme référence : décrire la modification dans le prompt"
@@ -1438,6 +1441,7 @@
         <summary>Détail de la mémoire</summary>
         <table></table>
       </details>
+      <div class="mem-warning" hidden></div>
       <div class="worker-lines"></div>`;
     li.querySelector("input").addEventListener("change", (e) => toggleMachine(key, e.target));
     machineEls.set(key, li);
@@ -1507,6 +1511,9 @@
   function renderMemory(el, m) {
     const mem = m && m.memory;
     el.hidden = !mem;
+    const warn = el.nextElementSibling;
+    warn.hidden = !(mem && mem.warning);
+    if (mem && mem.warning) warn.textContent = `⚠ ${mem.warning}`;
     if (!mem) return;
     const rows = [];
     const row = (label, detail, vram, ram, cls = "") => rows.push(

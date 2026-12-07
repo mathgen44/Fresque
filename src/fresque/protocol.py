@@ -145,6 +145,7 @@ class MemoryReport(BaseModel):
     torch_allocated_mib: int | None = None  # VRAM occupée par les tenseurs de Fresque
     torch_reserved_mib: int | None = None  # VRAM gardée par PyTorch (dont réserve libre)
     process_ram_mib: int | None = None  # RAM du processus Fresque
+    warning: str | None = None  # VRAM insuffisante lors du dernier débruitage
 
 
 class Metrics(BaseModel):

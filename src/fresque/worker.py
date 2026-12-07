@@ -406,6 +406,7 @@ class Worker:
                   "items": []}
         if engine is not None and hasattr(engine, "memory_report"):
             report["items"] += engine.memory_report()
+            report["warning"] = getattr(engine, "vram_warning", None)
         with self._blobs_lock:
             blobs = sum(len(b) for b in self.local_blobs.values())
             count = len(self.local_blobs)

@@ -264,3 +264,22 @@ def test_references_reduites_selon_la_vram_libre():
     # Presque rien de libre : plancher de lisibilité.
     tiny = fit_references(sizes, available_bytes=1 * gib, **kw)
     assert all(w * h >= MIN_REFERENCE_PIXELS * 0.9 for w, h in tiny)
+
+
+def test_essayage_avec_vetement_seulement_decrit(tmp_path):
+    with TestClient(_app(tmp_path)) as client:
+        person = client.post("/v1/uploads?name=p.png", content=png(64, 48)).json()["id"]
+        hat = client.post("/v1/uploads?name=h.png", content=png(32, 32)).json()["id"]
+        wf = _conditioning_workflow(
+            {"type": "TryOn", "inputs": {},
+             "widgets": {"article": "a white linen shirt", "article_2": "the hat"}},
+            {"personne": person, "vetement_2": hat})
+        run = client.post("/v1/runs", json=wf).json()
+        req = client.get(f"/v1/jobs/{run['jobs'][0]}").json()["request"]
+        assert req["images"] == [person, hat]
+        assert "wearing a white linen shirt and the hat from image 2" in req["prompt"]
+        # Ni image ni description : rien à essayer.
+        wf["nodes"]["2"]["widgets"].update(article="", article_2="")
+        wf["nodes"]["2"]["inputs"].pop("vetement_2")
+        r = client.post("/v1/runs", json=wf)
+        assert r.status_code == 422 and "décrire le vêtement" in r.json()["detail"]

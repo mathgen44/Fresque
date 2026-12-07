@@ -81,6 +81,33 @@ def fit_references(sizes: list[tuple[int, int]], *, available_bytes: float, widt
             k = min(1.0, (MIN_REFERENCE_PIXELS / (w * h)) ** 0.5)
         out.append((max(16, int(w * k) // 16 * 16), max(16, int(h * k) // 16 * 16)))
     return out
+
+
+def denoise_need_bytes(width: int, height: int, ref_sizes: list[tuple[int, int]],
+                       inner_dim: int) -> float:
+    """VRAM que le débruitage réserve en plus des poids (estimation, voir plus haut)."""
+    tokens = (width * height + sum(w * h for w, h in ref_sizes)) / 256 + MAX_SEQUENCE_LENGTH
+    return (tokens * ACTIVATION_BYTES_PER_TOKEN_PER_DIM * inner_dim * RESERVE_RATIO
+            + REFERENCE_MARGIN_MIB * 2**20)
+
+
+def vram_warning(need: float, available: float, others: float) -> str | None:
+    """Message affiché dans l'éditeur quand le débruitage ne tient pas dans la VRAM
+    libre (au-delà d'une tolérance de 256 Mio, l'estimation restant approchée)."""
+    short = need - available
+    if short <= 256 * 2**20:
+        return None
+
+    def go(n: float) -> str:
+        return f"{max(0.0, n) / 2**30:.1f}".replace(".", ",")
+
+    return (f"VRAM insuffisante pour la dernière image : il manque ~{go(short)} Go "
+            f"(autres applications : {go(others)} Go). Le calcul déborde "
+            f"en RAM partagée et devient 5 à 10 fois plus lent. Fermer des applications "
+            f"qui utilisent le GPU, réduire la taille de l'image ou des références, ou "
+            f"choisir un modèle plus léger.")
+
+
 TEXT_ENCODER_LAYERS = (9, 18, 27)
 
 
@@ -333,6 +360,7 @@ class Flux2Klein:
             pipe.fresque_device = torch.device("cpu")
         self.device = pipe._execution_device
         self._loras = None  # LoraManager, créé au premier LoRA demandé
+        self.vram_warning: str | None = None  # dernier débruitage trop grand
         self.load_s = time.perf_counter() - t0
 
     def memory_report(self) -> list[dict]:
@@ -390,6 +418,25 @@ class Flux2Klein:
                 im = im.resize(size, resample=3)  # bicubique
             out.append(im)
         return out
+
+    def _check_vram(self, width: int, height: int, images) -> None:
+        """Prévient (journal et éditeur) quand le débruitage va déborder de la VRAM."""
+        import logging
+
+        import torch
+
+        if not torch.cuda.is_available() or self.device.type != "cuda":
+            return
+        free, total = torch.cuda.mem_get_info()
+        reserved = torch.cuda.memory_reserved()
+        available = free + reserved - torch.cuda.memory_allocated()
+        cfg = self.pipe.transformer.config
+        need = denoise_need_bytes(width, height, [im.size for im in images or []],
+                                  cfg.num_attention_heads * cfg.attention_head_dim)
+        warning = vram_warning(need, available, total - free - reserved)
+        if warning and warning != self.vram_warning:
+            logging.getLogger("fresque.engine").warning("%s", warning)
+        self.vram_warning = warning
 
     @staticmethod
     def _sync() -> None:
@@ -458,6 +505,7 @@ class Flux2Klein:
         if images:
             self._ensure("vae")  # encodage des références
             images = self._fit_references(images, width, height)
+        self._check_vram(width, height, images)
         # Les embeddings peuvent venir d'un autre worker (reçus en RAM).
         embeds = embeds.to(self.device, torch.bfloat16)
         # Générateur CPU : même graine → même image, quelle que soit la machine.
