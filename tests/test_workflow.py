@@ -261,8 +261,11 @@ def test_passes_successives(tmp_path, save_first):
         r = client.post("/v1/runs", json=two_passes(images=2, save_first=save_first))
         assert r.status_code == 201, r.text
         run = r.json()
-        assert len(run["jobs"]) == 2  # passe 2 : lancée quand chaque image est prête
+        # Image après image, de bout en bout : la 2e image de passe 1 attend que la
+        # 1re soit allée au bout de la passe 2.
+        assert len(run["jobs"]) == 1
         assert run["nodes"]["9"]["state"] == "queued"
+        assert run["nodes"]["9"]["total"] == 2
 
         while worker.run_once():
             pass
@@ -276,7 +279,7 @@ def test_passes_successives(tmp_path, save_first):
         else:
             assert "5" not in view["nodes"]
         # Passe 2 : l'image de passe 1 (8×8) en référence, taille calée dessus.
-        assert engine.refs == [[], [], [(8, 8)], [(8, 8)]]
+        assert engine.refs == [[], [(8, 8)], [], [(8, 8)]]
         jobs = [client.get(f"/v1/jobs/{j}").json() for j in view["jobs"]]
         second = [j for j in jobs if j["request"]["prompt"] == "plus de détails"]
         assert [(j["request"]["width"], j["request"]["height"]) for j in second] == \

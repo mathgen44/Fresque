@@ -421,17 +421,22 @@ class Coordinator:
                 if t is not image and t.kind not in job.request.keep:
                     self.blobs.pop(t.output_blob, None)
             job.finished.set()
-            for hook in self.job_done_hooks:
-                try:
-                    hook(job)
-                except Exception:  # la suite d'un workflow ne doit pas bloquer ce job
-                    logging.getLogger("fresque").exception("suite du job %s", job.id)
+            self._job_ended(job)
         self._dispatch()
+
+    def _job_ended(self, job: Job) -> None:
+        """Job terminé, en échec ou arrêté : suite du workflow (passe suivante, image
+        suivante d'un lot)."""
+        for hook in self.job_done_hooks:
+            try:
+                hook(job)
+            except Exception:  # la suite d'un workflow ne doit pas bloquer ce job
+                logging.getLogger("fresque").exception("suite du job %s", job.id)
 
     def _save_image(self, job: Job, data: bytes, prefix: str) -> str | None:
         """Écrit l'image dans `<dossier>/<date>/<préfixe>_<heure>_g<graine>_<job>.png` ;
         renvoie ce chemin relatif."""
-        if self.outputs_dir is None:
+        if self.outputs_dir is None or not job.request.save:
             return None
         from datetime import datetime
         from pathlib import Path
@@ -490,6 +495,7 @@ class Coordinator:
             if t in self.ready:
                 self.ready.remove(t)
         job.finished.set()
+        self._job_ended(job)
         self._dispatch()
         return True
 
@@ -501,6 +507,7 @@ class Coordinator:
             if t in self.ready:
                 self.ready.remove(t)
         job.finished.set()
+        self._job_ended(job)
 
     # --- Répartition ------------------------------------------------------------
 

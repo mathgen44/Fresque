@@ -31,11 +31,22 @@ def _clean_stem(filename: str) -> str:
     return (stem or "image")[:40]
 
 
+TEMPORARY = ".tmp"  # sous-dossier des images intermédiaires d'un workflow
+
+
 class UploadStore:
     def __init__(self, directory: Path):
         self.directory = Path(directory)
+        # Images intermédiaires d'exécutions précédentes (application arrêtée avant la
+        # fin) : plus aucune ne s'en sert.
+        tmp = self.directory / TEMPORARY
+        if tmp.is_dir():
+            for p in tmp.iterdir():
+                p.unlink(missing_ok=True)
 
-    def save(self, data: bytes, filename: str = "image") -> dict:
+    def save(self, data: bytes, filename: str = "image", temporary: bool = False) -> dict:
+        """Enregistre l'image ; `temporary` : image intermédiaire d'un workflow (passe
+        précédente), hors de la liste des images envoyées, supprimée par `delete`."""
         from PIL import Image
 
         if not data:
@@ -57,21 +68,29 @@ class UploadStore:
             raise UploadError(f"format non pris en charge : {fmt} (PNG, JPEG, WebP)")
         digest = hashlib.sha256(data).hexdigest()[:12]
         image_id = f"{_clean_stem(filename)}_{digest}{FORMATS[fmt]}"
-        path = self.directory / image_id
+        directory = self.directory / TEMPORARY if temporary else self.directory
+        if temporary and (self.directory / image_id).is_file():
+            temporary, directory = False, self.directory  # déjà envoyée : on la garde
+        path = directory / image_id
         if not path.exists():
-            self.directory.mkdir(parents=True, exist_ok=True)
+            directory.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_bytes(data)
             tmp.replace(path)
-        return {"id": image_id, "width": width, "height": height}
+        return {"id": image_id, "width": width, "height": height, "temporary": temporary}
 
     def path(self, image_id: str) -> Path:
         if not _ID.match(image_id or ""):
             raise UploadError(f"identifiant d'image invalide : {image_id}")
-        path = self.directory / image_id
-        if not path.is_file():
-            raise FileNotFoundError(image_id)
-        return path
+        for path in (self.directory / image_id, self.directory / TEMPORARY / image_id):
+            if path.is_file():
+                return path
+        raise FileNotFoundError(image_id)
+
+    def delete_temporary(self, image_id: str) -> None:
+        """Supprime une image intermédiaire (sans effet sur les images envoyées)."""
+        if _ID.match(image_id or ""):
+            (self.directory / TEMPORARY / image_id).unlink(missing_ok=True)
 
     def size(self, image_id: str) -> tuple[int, int]:
         from PIL import Image

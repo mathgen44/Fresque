@@ -192,8 +192,8 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 
 Une entrée **référence** accepte aussi la sortie *image* d'un **Décodage VAE** : l'image produite sert alors de référence à une seconde génération (affiner, changer le style, enchaîner plusieurs retouches).
 
-- La seconde passe démarre pour chaque image de la première dès qu'elle est terminée. Avec 2 images en première passe et 1 en seconde, on obtient 2 images finales.
-- Les images de la première passe sont enregistrées elles aussi. Si elles sont déjà reliées à un **Enregistrer l'image**, elles ne sont produites qu'une fois.
+- Le traitement se fait **image après image, de bout en bout** : la première image passe toutes les étapes avant que la deuxième ne commence. Par exemple, un **Lot d'images** relié à **Supprimer l'arrière-plan**, puis au **Débruitage**, enchaîne détourage, génération, puis l'image suivante. Avec 2 images en première passe et 1 en seconde, on obtient 2 images finales.
+- Les images de la première passe ne sont **pas enregistrées** dans `outputs/`. Elles s'affichent en aperçu dans le nœud qui les produit (par exemple **Supprimer l'arrière-plan**), et le fichier temporaire qui sert à la passe suivante est supprimé à la fin. Pour les garder, reliez aussi ce nœud à un **Enregistrer l'image** : elles ne sont produites qu'une fois.
 - Une seule image produite en référence par génération, et pas en même temps qu'un **Lot d'images** : relier plutôt le lot à la première passe.
 
 ### Identité du visage

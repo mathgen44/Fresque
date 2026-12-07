@@ -119,6 +119,9 @@ class GenerateRequest(BaseModel):
     remove_background: bool = False
     # Image envoyée à traiter telle quelle, sans génération (détourage seulement).
     source_image: str | None = None
+    # Image enregistrée dans le dossier des images (False : passe intermédiaire d'un
+    # workflow, gardée seulement le temps de servir à la suivante).
+    save: bool = True
     # Images intermédiaires enregistrées elles aussi (ex. avant la retouche du visage) :
     # étape qui les produit → préfixe du fichier.
     keep: dict[StepKind, Annotated[str, Field(min_length=1, max_length=60,

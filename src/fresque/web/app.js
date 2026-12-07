@@ -503,8 +503,13 @@
     const upload = isUploadNode(this.fspec);
     if (this.fspec.step === "analyze") return drawAnalyses(this, ctx);
     if (isBatchNode(this.fspec)) return drawBatch(this, ctx);
-    if (!this.fspec.terminal && !upload) return;
+    const intermediate = !this.fspec.terminal && !upload;
+    if (intermediate && !(this.fimages && this.fimages.length)) return;
     const top = (this.widgets ? this.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 16;
+    if (intermediate && this.size[1] < top + 160) {  // place pour l'aperçu
+      this.size[1] = top + 160;
+      this.setDirtyCanvas(true, true);
+    }
     const areaW = this.size[0] - 16;
     const areaH = this.size[1] - top - 8;
     if (areaH < 40) return;
@@ -1202,6 +1207,10 @@
       if (node.fspec.terminal) {
         done += st.done;
         total += st.total;
+      }
+      // Images du nœud terminal, ou aperçu d'une étape intermédiaire (détourage d'un
+      // lot avant sa génération), non enregistrée.
+      if (node.fspec.terminal || (st.images && st.images.length)) {
         const known = new Set(node.fimages.map((img) => img.dataset.url));
         for (const url of st.images) {
           if (known.has(url)) continue;

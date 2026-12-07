@@ -101,15 +101,21 @@ def test_lot_detoure_en_reference_et_en_visage(tmp_path):
     chaque photo détourée remplit les deux, une génération par photo."""
     from test_background import FakeRemover
 
-    app = create_app(Coordinator(), workflows_dir=tmp_path / "wf", inputs_dir=tmp_path / "in")
+    app = create_app(Coordinator(), workflows_dir=tmp_path / "wf", inputs_dir=tmp_path / "in",
+                     outputs_dir=tmp_path / "out")
     with TestClient(app) as client:
         a = client.post("/v1/uploads?name=a.png", content=png(8, 8)).json()["id"]
         b = client.post("/v1/uploads?name=b.png", content=png(8, 8)).json()["id"]
         engine = RefEngine()
+        order = []
+        remover = FakeRemover()
+        remove, denoise = remover.remove, engine.denoise
+        remover.remove = lambda data: order.append("détourage") or remove(data)
+        engine.denoise = lambda *a, **k: order.append("génération") or denoise(*a, **k)
         reg = WorkerRegistration(name="pc", model=MODEL, roles=[
             StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE, StepKind.MATTE])
         w = Worker("", reg, engine, lease_wait_s=0.2, client=client,
-                   analyzer_factory=FakeFaces, remover_factory=FakeRemover)
+                   analyzer_factory=FakeFaces, remover_factory=lambda: remover)
         w.base = ""
         w.register()
         wf = _identity_workflow(a, refs=1)
@@ -124,9 +130,17 @@ def test_lot_detoure_en_reference_et_en_visage(tmp_path):
             pass
         view = client.get(f"/v1/runs/{run.json()['id']}").json()
         assert view["state"] == "done", view
-        jobs = [client.get(f"/v1/jobs/{j}").json()["request"] for j in view["jobs"]]
-        gens = [r for r in jobs if not r["source_image"]]
-        assert len(gens) == 2
-        for r in gens:  # la photo détourée, envoyée, aux deux endroits
+        jobs = [client.get(f"/v1/jobs/{j}").json() for j in view["jobs"]]
+        # Image après image, de bout en bout : détourage de a, sa génération, puis b.
+        assert order == ["détourage", "génération"] * 2
+        gens = [j["request"] for j in jobs if not j["request"]["source_image"]]
+        for r in gens:  # la photo détourée aux deux endroits
             assert r["images"][0] == r["identity"]["reference"] not in (a, b, "")
         assert len(engine.refs) == 2
+        # Détourages : non enregistrés, affichés sur leur nœud, supprimés à la fin.
+        assert [j["file"] for j in jobs if j["request"]["source_image"]] == [None, None]
+        assert len(list((tmp_path / "out").rglob("*.png"))) == 2
+        assert len(view["nodes"]["10"]["images"]) == 2
+        assert view["nodes"]["8"]["done"] == 2
+        assert not any((tmp_path / "in" / ".tmp").iterdir())
+        assert {u["id"] for u in client.get("/v1/uploads").json()} == {a, b}

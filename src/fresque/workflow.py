@@ -155,6 +155,11 @@ class Run:
     # Enregistrement d'une image intermédiaire d'une autre génération (ex. avant la
     # retouche du visage) : nœud terminal → (génération, étape).
     aliases: dict[str, tuple[str, StepKind]] = field(default_factory=dict)
+    # Lot traité image après image, de bout en bout : demandes d'une première passe
+    # pas encore lancées (la suivante part quand tout ce qui découle de la précédente
+    # est fini).
+    pending: dict[str, list] = field(default_factory=dict)
+    temporary: list[str] = field(default_factory=list)  # images intermédiaires envoyées
     cancelled: bool = False
 
 
@@ -189,10 +194,13 @@ class Runs:
         run = Run(uuid.uuid4().hex[:12], time.time(), outputs, followers=followers,
                   aliases=aliases)
         self.runs[run.id] = run
+        run.jobs = {key: [] for key in outputs}
         for key, out in outputs.items():
-            run.jobs[key] = []
             if out.source is None and key not in aliases:
-                for req in out.requests:
+                requests = list(out.requests)
+                if key in followers:  # passes successives : une image à la fois
+                    requests, run.pending[key] = requests[:1], requests[1:]
+                for req in requests:
                     self._launch(run, key, req)
         while len(self.runs) > self.max_runs:
             old = self.runs.pop(next(iter(self.runs)))
@@ -222,7 +230,8 @@ class Runs:
                 out = nodes.image_output(image, prefix)
             except ValueError as exc:
                 raise CompileError(str(exc), image.node_id) from exc
-            out.intermediate = True
+            out.intermediate = True  # pas d'« Enregistrer l'image » : non enregistrée
+            out.requests = [r.model_copy(update={"save": False}) for r in out.requests]
             outputs[key] = out
             by_image[same(image)] = key
             link(key, out)
@@ -292,13 +301,34 @@ class Runs:
         self._job_stage[job.id] = (run.id, key)
 
     def _job_done(self, job) -> None:
-        """Image terminée : lance les passes suivantes, avec cette image en référence."""
+        """Job fini : passes suivantes avec son image en référence, puis, quand tout ce
+        qui en découle est fini, image suivante du lot."""
         run_id, key = self._job_stage.get(job.id, (None, None))
         run = self.runs.get(run_id)
-        if run is None or run.cancelled or not run.followers.get(key):
+        if run is None:
             return
+        if job.state == State.DONE and not run.cancelled and run.followers.get(key):
+            self._follow(run, key, job)
+        if self._active(run):
+            return
+        nxt = next((k for k, reqs in run.pending.items() if reqs), None)
+        if nxt is not None and not run.cancelled:
+            self._launch(run, nxt, run.pending[nxt].pop(0))
+            return
+        for image_id in run.temporary:  # exécution finie : images intermédiaires
+            self.uploads.delete_temporary(image_id)
+        run.temporary.clear()
+
+    def _active(self, run: Run) -> bool:
+        return any(self.coord.jobs[j].state in (State.QUEUED, State.RUNNING)
+                   for ids in run.jobs.values() for j in ids if j in self.coord.jobs)
+
+    def _follow(self, run: Run, key: str, job) -> None:
         data = self.coord.image(job.id)
-        info = self.uploads.save(data, f"{run.outputs[key].prefix or 'passe'}.png")
+        info = self.uploads.save(data, f"{run.outputs[key].prefix or 'passe'}.png",
+                                 temporary=True)
+        if info.get("temporary"):
+            run.temporary.append(info["id"])
         for nxt in run.followers[key]:
             out = run.outputs[nxt]
             for template in out.requests:
@@ -334,9 +364,16 @@ class Runs:
             out = run.outputs[terminal]
             # Passe suivante, en attente de la précédente.
             waiting = out.source is not None and not jobs and not run.cancelled
-            if waiting:
+            # Images pas encore lancées : lot traité image après image, passe suivante.
+            later = 0
+            if not run.cancelled and terminal not in run.aliases:
+                later = (len(run.pending.get(terminal, ())) if out.source is None
+                         else max(0, self._count(terminal, run.outputs) - len(jobs)))
+            if waiting or later:
                 for node_id in out.step_nodes.values():
                     st = statuses.setdefault(node_id, NodeStatus())
+                    for _ in range(later):
+                        _accumulate(st, State.QUEUED, None, None)
                     st.state = st.state or State.QUEUED
             # Nœuds d'étape : les tâches correspondantes de chaque job.
             for kind, node_id in out.step_nodes.items():
@@ -358,7 +395,16 @@ class Runs:
                 for job in jobs:
                     _accumulate(bst, job.state, None,
                                 1.0 if job.state == State.DONE else None)
+                for _ in range(later):
+                    _accumulate(bst, State.QUEUED, None, None)
             if out.intermediate:
+                # Pas d'enregistrement : les images s'affichent sur le nœud qui les
+                # produit (détourage…), en aperçu.
+                kinds = [k for k in IMAGE_STEPS if k in out.step_nodes]
+                if kinds:
+                    st = statuses.setdefault(out.step_nodes[kinds[-1]], NodeStatus())
+                    st.images += [f"{API_PREFIX}/jobs/{j.id}/image" for j in jobs
+                                  if j.state == State.DONE]
                 continue
             # Nœud terminal : les jobs et leurs images.
             st = statuses.setdefault(terminal, NodeStatus())
@@ -366,6 +412,8 @@ class Runs:
                 st.state = st.state or State.QUEUED
             if preview is not None:
                 st.preview = f"{API_PREFIX}/tasks/{preview.id}/preview?n={preview.preview_n}"
+            for _ in range(later):
+                _accumulate(st, State.QUEUED, None, None)
             for job in jobs:
                 _accumulate(st, job.state, None, 1.0 if job.state == State.DONE else None)
                 if job.state == State.DONE:

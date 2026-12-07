@@ -195,8 +195,8 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 
 A **référence** (reference) input also accepts the *image* output of a **Décodage VAE** node: the generated image then becomes the reference of a second generation (refine it, change the style, chain several edits).
 
-- The second pass starts for each image of the first one as soon as it is finished. With 2 images in the first pass and 1 in the second, you get 2 final images.
-- The first pass's images are saved too. If they are already connected to an **Enregistrer l'image** node, they are generated only once.
+- Processing goes **one image after another, end to end**: the first image goes through every step before the second one starts. For example, a **Lot d'images** (image batch) connected to **Supprimer l'arrière-plan** (remove background), then to **Débruitage** (denoise), chains cut-out, generation, then the next image. With 2 images in the first pass and 1 in the second, you get 2 final images.
+- The first pass's images are **not saved** in `outputs/`. They show as a preview in the node that produces them (for example **Supprimer l'arrière-plan**), and the temporary file used by the next pass is deleted at the end. To keep them, also connect that node to an **Enregistrer l'image** (save image) node: they are generated only once.
 - Only one generated image as a reference per generation, and not together with a **Lot d'images** (image batch) node: connect the batch to the first pass instead.
 
 ### Face identity
