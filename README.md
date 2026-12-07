@@ -28,6 +28,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
   - drop `.safetensors` files into `models/loras/`;
   - chain several with a strength from −4 to 4;
   - formats: ComfyUI / ai-toolkit, kohya and diffusers.
+- **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
 - **Gallery**:
   - every image with its prompt, seed, model, references and LoRAs;
@@ -150,7 +151,7 @@ models:
 
 ## Using the editor
 
-Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. **▶ Lancer** (Ctrl+Enter) runs the workflow. While it runs, **■ Arrêter** stops it: images still waiting are dropped, and the one being generated stops at its next step (usually under a second). Images already finished are kept. Double-click an image to open it full size.
+Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. Releasing a link on empty space (dragged from an output or an input) opens the list of compatible nodes: the one you pick is created there and connected. **▶ Lancer** (Ctrl+Enter) runs the workflow. While it runs, **■ Arrêter** stops it: images still waiting are dropped, and the one being generated stops at its next step (usually under a second). Images already finished are kept. Double-click an image to open it full size.
 
 The basic chain is:
 
@@ -180,6 +181,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Essayage virtuel | Virtual try-on | Person + 1–2 garments, as images or only described, + instructions |
 | Débruitage | Denoise | Size, steps, guidance, seed, up to 4 references |
 | Décodage VAE | Decode | Latents → image |
+| Supprimer l'arrière-plan | Remove background | Generated or loaded image → transparent PNG |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
 | Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
 
@@ -192,6 +194,14 @@ A **référence** (reference) input also accepts the *image* output of a **Déco
 - The second pass starts for each image of the first one as soon as it is finished. With 2 images in the first pass and 1 in the second, you get 2 final images.
 - The first pass's images are saved too. If they are already connected to an **Enregistrer l'image** node, they are generated only once.
 - Only one generated image as a reference per generation, and not together with a **Lot d'images** (image batch) node: connect the batch to the first pass instead.
+
+### Background removal
+
+The **Supprimer l'arrière-plan** (remove background) node cuts out the subject: the result is a PNG with a transparent background and a soft edge (hair).
+
+- Connect the output of a **Décodage VAE** node to cut out the generated image, or a **loaded image** (or a **Lot d'images** batch) to cut out photos without generating anything.
+- The BiRefNet lite model (MIT license, ~215 MB) is downloaded on first use into `models/background/`. It runs on the CPU, about 5 s per image, and takes no VRAM away from generation.
+- A cut-out image can be the reference of another generation: its transparency is replaced by white there.
 
 ### Face analysis
 

@@ -70,7 +70,7 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
             if out is None:
                 raise CompileError(f"{spec.title} : sortie source « {src.output} » inconnue",
                                    node_id)
-            if out.type not in nodes.accepted_types(declared[name].type):
+            if out.type not in declared[name].types:
                 raise CompileError(
                     f"{spec.title} : « {declared[name].label} » attend {declared[name].type},"
                     f" reçoit {out.type}", node_id)

@@ -586,6 +586,63 @@
     canvas.setDirty(true, true);
   }
 
+  // --- Lien relâché dans le vide : nœuds compatibles ----------------------------------
+
+  const typesOf = (t) => String(t || "").split(",").filter(Boolean);
+
+  /** Nœuds qu'on peut brancher au bout d'un lien tiré depuis une sortie de type
+   * `type` (fromOutput) ou depuis une entrée acceptant `type` (sinon). Les ports du
+   * type exact d'abord, puis les entrées obligatoires, puis l'ordre du schéma. */
+  function compatibleNodes(type, fromOutput) {
+    const wanted = typesOf(type);
+    const out = [];
+    schema.nodes.forEach((spec, order) => {
+      const ports = fromOutput ? spec.inputs : spec.outputs;
+      const matching = ports.filter((p) => typesOf(p.type).some((t) => wanted.includes(t)));
+      if (!matching.length) return;
+      const port = matching.find((p) => typesOf(p.type)[0] === wanted[0] && !p.optional)
+        || matching.find((p) => typesOf(p.type)[0] === wanted[0]) || matching[0];
+      const exact = typesOf(port.type)[0] === wanted[0];
+      out.push({ spec, port, order, rank: (exact ? 0 : 2) + (port.optional ? 1 : 0),
+        label: matching.length > 1 || !exact || ports.length > 1
+          ? `${spec.title} · ${port.label}` : spec.title });
+    });
+    return out.sort((a, b) => a.rank - b.rank || a.order - b.order);
+  }
+
+  function showCompatibleMenu(opts) {
+    const fromOutput = !!opts.nodeFrom;
+    const node = fromOutput ? opts.nodeFrom : opts.nodeTo;
+    let slot = fromOutput ? opts.slotFrom : opts.slotTo;
+    const index = typeof slot === "number" ? slot
+      : (fromOutput ? node.outputs : node.inputs).indexOf(slot);
+    slot = (fromOutput ? node.outputs : node.inputs)[index];
+    if (!slot) return false;
+    const e = opts.e;
+    const items = compatibleNodes(slot.type, fromOutput).map((c) => ({
+      content: escapeHtml(c.label),
+      callback: () => {
+        const created = LiteGraph.createNode(`${c.spec.category}/${c.spec.type}`);
+        graph.add(created);
+        const size = created.size || [200, 100];
+        created.pos = fromOutput ? [e.canvasX + 20, e.canvasY - 20]
+          : [e.canvasX - size[0] - 20, e.canvasY - 20];
+        if (fromOutput) node.connect(index, created, c.port.name);
+        else created.connect(created.findOutputSlot(c.port.name), node, index);
+        canvas.setDirty(true, true);
+      },
+    }));
+    if (!items.length) items.push({ content: "aucun nœud compatible", disabled: true });
+    items.push(null, {
+      content: "Rechercher…",
+      callback: () => canvas.showSearchBox(e, fromOutput
+        ? { node_from: node, slot_from: slot, type_filter_in: slot.type }
+        : { node_to: node, slot_from: slot, type_filter_out: slot.type }),
+    });
+    new LiteGraph.ContextMenu(items, { event: e, title: `Relier « ${slot.label || slot.name} » à…` });
+    return false;
+  }
+
   function addImageNode(info, pos) {
     const spec = schema.nodes.find((n) => isUploadNode(n));
     const node = LiteGraph.createNode(`${spec.category}/${spec.type}`);
@@ -1780,6 +1837,8 @@
     graph = new LGraph();
     canvas = new LGraphCanvas("#graph", graph);
     canvas.allow_searchbox = true;
+    // Lien relâché dans le vide : menu des nœuds compatibles (au lieu de « Add Node »).
+    canvas.showConnectionMenu = showCompatibleMenu;
     canvas.show_info = false;
     canvas.render_canvas_border = false;
     canvas.onDrawForeground = syncTextareas;

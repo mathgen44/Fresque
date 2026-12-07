@@ -25,6 +25,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
   - en enchaîner plusieurs, chacun avec une force de −4 à 4 ;
   - formats : ComfyUI / ai-toolkit, kohya et diffusers.
+- **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
 - **Galerie** :
   - toutes les images, avec leur prompt, graine, modèle, références et LoRA ;
@@ -147,7 +148,7 @@ models:
 
 ## Utiliser l'éditeur
 
-Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Pendant l'exécution, **■ Arrêter** l'interrompt : les images en attente sont abandonnées, et celle en cours de génération s'arrête à l'étape suivante (en général en moins d'une seconde). Les images déjà terminées sont conservées. Double-cliquer sur une image l'ouvre en grand.
+Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. Relâcher un lien dans le vide (tiré d'une sortie ou d'une entrée) ouvre la liste des nœuds compatibles : celui qu'on choisit est créé à cet endroit et relié. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Pendant l'exécution, **■ Arrêter** l'interrompt : les images en attente sont abandonnées, et celle en cours de génération s'arrête à l'étape suivante (en général en moins d'une seconde). Les images déjà terminées sont conservées. Double-cliquer sur une image l'ouvre en grand.
 
 La chaîne de base est :
 
@@ -177,6 +178,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Essayage virtuel | Personne + 1 ou 2 vêtements, en image ou seulement décrits, + consignes |
 | Débruitage | Taille, étapes, guidage, graine, jusqu'à 4 références |
 | Décodage VAE | Latents → image |
+| Supprimer l'arrière-plan | Image générée ou chargée → PNG transparent |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
 | Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
 
@@ -189,6 +191,14 @@ Une entrée **référence** accepte aussi la sortie *image* d'un **Décodage VAE
 - La seconde passe démarre pour chaque image de la première dès qu'elle est terminée. Avec 2 images en première passe et 1 en seconde, on obtient 2 images finales.
 - Les images de la première passe sont enregistrées elles aussi. Si elles sont déjà reliées à un **Enregistrer l'image**, elles ne sont produites qu'une fois.
 - Une seule image produite en référence par génération, et pas en même temps qu'un **Lot d'images** : relier plutôt le lot à la première passe.
+
+### Suppression de l'arrière-plan
+
+Le nœud **Supprimer l'arrière-plan** détoure le sujet : le résultat est un PNG dont l'arrière-plan est transparent, avec un contour progressif (cheveux).
+
+- Relier la sortie d'un **Décodage VAE** pour détourer l'image générée, ou une **image chargée** (ou un **Lot d'images**) pour détourer des photos sans rien générer.
+- Le modèle BiRefNet lite (licence MIT, ~215 Mo) est téléchargé au premier usage dans `models/background/`. Il tourne sur le processeur, environ 5 s par image, sans prendre de VRAM à la génération.
+- Une image détourée peut servir de référence à une autre génération : la transparence y est remplacée par du blanc.
 
 ### Analyse des visages
 

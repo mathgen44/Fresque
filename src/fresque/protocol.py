@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 API_PREFIX = "/v1"
 META_HEADER = "X-Fresque-Meta"  # métadonnées JSON accompagnant un résultat binaire
@@ -19,6 +19,7 @@ class StepKind(StrEnum):
     DENOISE = "denoise"  # embeddings → latents (safetensors)
     DECODE = "decode"    # latents → image (PNG)
     ANALYZE = "analyze"  # image → analyse des visages (JSON), sur CPU, facultative
+    MATTE = "matte"  # image → image sans arrière-plan (PNG RGBA), sur CPU, facultative
 
 
 STEP_ORDER = (StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE)
@@ -27,8 +28,17 @@ MODEL_STEPS = frozenset(STEP_ORDER)
 
 
 def job_steps(request: GenerateRequest) -> tuple[StepKind, ...]:
-    """Étapes d'une génération : encode → denoise → decode, puis l'analyse si demandée."""
-    return STEP_ORDER + ((StepKind.ANALYZE,) if request.analyze_faces else ())
+    """Étapes d'une génération : encode → denoise → decode, puis le détourage et
+    l'analyse si demandés. Une image existante (`source_image`) est seulement détourée."""
+    if request.source_image:
+        steps: tuple[StepKind, ...] = (StepKind.MATTE,)
+    else:
+        steps = STEP_ORDER + ((StepKind.MATTE,) if request.remove_background else ())
+    return steps + ((StepKind.ANALYZE,) if request.analyze_faces else ())
+
+
+# Étapes qui produisent l'image du job (la dernière l'emporte).
+IMAGE_STEPS = (StepKind.DECODE, StepKind.MATTE)
 
 
 class State(StrEnum):
@@ -51,7 +61,7 @@ class LoraSpec(BaseModel):
 
 
 class GenerateRequest(BaseModel):
-    prompt: str = Field(min_length=1)
+    prompt: str = ""  # obligatoire, sauf pour traiter une image existante
     model: str = "black-forest-labs/FLUX.2-klein-4B"
     width: int = Field(1024, ge=256, le=2048, multiple_of=16)
     height: int = Field(1024, ge=256, le=2048, multiple_of=16)
@@ -68,6 +78,16 @@ class GenerateRequest(BaseModel):
     face_reference: str | None = None
     # LoRA appliqués au transformer pendant le débruitage, dans l'ordre.
     loras: list[LoraSpec] = Field(default_factory=list, max_length=8)
+    # Suppression de l'arrière-plan de l'image produite (PNG transparent).
+    remove_background: bool = False
+    # Image envoyée à traiter telle quelle, sans génération (détourage seulement).
+    source_image: str | None = None
+
+    @model_validator(mode="after")
+    def _prompt_needed(self):
+        if not self.source_image and not self.prompt:
+            raise ValueError("le prompt est vide")
+        return self
 
 
 class TaskView(BaseModel):

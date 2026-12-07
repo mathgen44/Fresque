@@ -206,6 +206,7 @@ class Worker:
         gate: EngineGate | None = None,
         leader: Worker | None = None,
         analyzer_factory=None,
+        remover_factory=None,
         loras_provider=None,
         sampler=None,
         metrics_s: float = 1.5,
@@ -221,7 +222,8 @@ class Worker:
         partage le moteur et suit la pause du worker principal.
 
         `analyzer_factory()` : crée l'analyseur de visages (étape « analyze »), au
-        premier besoin. `loras_provider()` : {nom: chemin} des LoRA présents, relu
+        premier besoin ; `remover_factory()` de même pour le détourage (« matte »).
+        `loras_provider()` : {nom: chemin} des LoRA présents, relu
         avec les modèles."""
         import httpx
 
@@ -231,6 +233,8 @@ class Worker:
         self.leader = leader
         self.analyzer_factory = analyzer_factory or (leader.analyzer_factory if leader else None)
         self._analyzer = None
+        self.remover_factory = remover_factory or (leader.remover_factory if leader else None)
+        self._remover = None
         self.engine_factory = engine_factory
         self.models_provider = models_provider
         self.loras_provider = loras_provider or (leader.loras_provider if leader else None)
@@ -290,7 +294,8 @@ class Worker:
         """Voie d'encodage de cette machine : un second worker, enregistré à part, qui
         encode les prompts sur le CPU pendant que ce worker débruite sur le GPU. Elle
         prend aussi l'analyse des visages (CPU). Ce worker abandonne ces rôles."""
-        cpu_roles = [r for r in (StepKind.ENCODE, StepKind.ANALYZE) if r in self.reg.roles]
+        cpu_roles = [r for r in (StepKind.ENCODE, StepKind.ANALYZE, StepKind.MATTE)
+                     if r in self.reg.roles]
         reg = self.reg.model_copy(update={
             "name": self.reg.name + suffix, "roles": cpu_roles, "estimates": {},
         })
@@ -546,6 +551,8 @@ class Worker:
         req = task.request
         if task.kind == StepKind.ANALYZE:
             return self._analyze(task)
+        if task.kind == StepKind.MATTE:
+            return self._matte(task)
         timings = StageTimings()
         if task.kind == StepKind.ENCODE:
             return tensor_to_bytes(self.engine.encode(req.prompt, timings))
@@ -590,7 +597,28 @@ class Worker:
         """Image de référence, pour le débruitage."""
         from PIL import Image
 
-        return Image.open(io.BytesIO(self._upload(image_id))).convert("RGB")
+        image = Image.open(io.BytesIO(self._upload(image_id)))
+        if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+            # Image détourée : fond blanc plutôt que les couleurs cachées sous la
+            # transparence.
+            image = image.convert("RGBA")
+            white = Image.new("RGBA", image.size, (255, 255, 255, 255))
+            return Image.alpha_composite(white, image).convert("RGB")
+        return image.convert("RGB")
+
+    def _matte(self, task: TaskAssignment) -> bytes:
+        """Suppression de l'arrière-plan (image produite, ou image envoyée), sur CPU."""
+        if self._remover is None:
+            if self.remover_factory is None:
+                from pathlib import Path
+
+                from fresque.background import BackgroundRemover
+
+                self.remover_factory = lambda: BackgroundRemover(Path("models") / "background")
+            self._remover = self.remover_factory()
+        source = task.request.source_image
+        data = self._upload(source) if source and not task.input_blob else self._input(task)
+        return self._remover.remove(data)
 
     def _analyze(self, task: TaskAssignment) -> bytes:
         """Analyse des visages de l'image produite (PNG reçu), sur CPU."""

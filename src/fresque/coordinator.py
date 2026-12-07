@@ -33,6 +33,7 @@ from pathlib import Path
 
 from fresque.protocol import (
     API_PREFIX,
+    IMAGE_STEPS,
     MODEL_STEPS,
     GenerateRequest,
     Heartbeat,
@@ -55,7 +56,7 @@ METRICS_STALE_S = 10.0
 
 # Durées par défaut tant qu'un worker n'a rien mesuré (s).
 DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0,
-                     StepKind.ANALYZE: 0.3}
+                     StepKind.ANALYZE: 0.3, StepKind.MATTE: 5.0}
 # Coût d'un changement de machine entre deux étapes d'un job (envoi + téléchargement
 # des embeddings ~7,5 Mo ou des latents ~1 Mo sur le réseau local).
 TRANSFER_S = 0.2
@@ -209,7 +210,8 @@ class Coordinator:
 
     @staticmethod
     def _decode_task(job: Job) -> Task:
-        return next(t for t in job.tasks if t.kind == StepKind.DECODE)
+        """Tâche qui produit l'image du job : le décodage, ou le détourage qui suit."""
+        return [t for t in job.tasks if t.kind in IMAGE_STEPS][-1]
 
     def preview(self, task_id: str) -> bytes:
         task = self.tasks.get(task_id)
@@ -391,7 +393,7 @@ class Coordinator:
         task.output_blob = output_blob_id(task.id)
         self.blobs[task.output_blob] = data
         w.busy_with, w.completed = None, w.completed + 1
-        if task.kind == StepKind.DECODE:
+        if task is self._decode_task(job):
             self._save_image(job, data)
         elif task.kind == StepKind.ANALYZE:
             job.analysis = analysis

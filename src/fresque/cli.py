@@ -230,6 +230,10 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     if StepKind.ANALYZE in roles and importlib.util.find_spec("cv2") is None:
         print("[!] OpenCV absent : pas d'analyse des visages sur ce worker", file=sys.stderr)
         roles.remove(StepKind.ANALYZE)
+    if StepKind.MATTE in roles and importlib.util.find_spec("onnxruntime") is None:
+        print("[!] onnxruntime absent : pas de suppression d'arrière-plan sur ce worker",
+              file=sys.stderr)
+        roles.remove(StepKind.MATTE)
     cfg, profile, plan, engine = build_engine(args, components)
     reg = WorkerRegistration(
         name=args.name or platform.node(),
@@ -257,6 +261,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         engine_factory=lambda model: build_engine(args, components, model=model)[3],
         models_provider=available_models,
         analyzer_factory=lambda: _face_analyzer(cfg),
+        remover_factory=lambda: _background_remover(cfg),
         loras_provider=lambda: {n: f.path for n, f in lora.scan(model_roots(cfg)).items()
                                 if f.problem is None},
     )
@@ -278,6 +283,12 @@ def _face_analyzer(cfg):
     from fresque.faces import FaceAnalyzer
 
     return FaceAnalyzer(cfg.models_path / "faces")
+
+
+def _background_remover(cfg):
+    from fresque.background import BackgroundRemover
+
+    return BackgroundRemover(cfg.models_path / "background")
 
 
 def _run_workers(workers) -> None:
@@ -461,9 +472,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_worker_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
-        p.add_argument("--roles", default="encode,denoise,decode,analyze",
+        p.add_argument("--roles", default="encode,denoise,decode,analyze,matte",
                        help="étapes acceptées, parmi encode,denoise,decode,analyze"
-                       " (analyse des visages)")
+                       " (analyse des visages),matte (suppression de l'arrière-plan)")
         p.add_argument("--shared", action="store_true",
                        help="poste partagé : pause quand une autre application occupe le GPU")
         p.add_argument("--no-encode-lane", action="store_true",

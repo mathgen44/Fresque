@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from fresque.protocol import GenerateRequest, StepKind
@@ -129,6 +129,11 @@ class Port:
     type: str
     label: str
     optional: bool = False  # peut rester non reliée
+    accepts: tuple[str, ...] = ()  # types acceptés, si différents de `accepted_types`
+
+    @property
+    def types(self) -> tuple[str, ...]:
+        return self.accepts or accepted_types(self.type)
 
 
 @dataclass
@@ -164,7 +169,7 @@ class NodeSpec:
             "type": self.type, "title": self.title, "category": self.category,
             "description": self.description, "step": self.step.value if self.step else None,
             "terminal": self.terminal,
-            "inputs": [{"name": p.name, "type": ",".join(accepted_types(p.type)),
+            "inputs": [{"name": p.name, "type": ",".join(p.types),
                         "label": p.label, "optional": p.optional} for p in self.inputs],
             "outputs": [{"name": p.name, "type": p.type, "label": p.label} for p in self.outputs],
             "widgets": [widget(w) for w in self.widgets],
@@ -180,8 +185,9 @@ def node(type_: str, *, title: str, category: str, description: str = "",
          widgets: list[Widget] | None = None, step: StepKind | None = None,
          terminal: bool = False):
     """Déclare un nœud. `inputs` / `outputs` : {nom: (type, libellé)}, ou pour une
-    entrée facultative (type, libellé, True). La fonction décorée reçoit les entrées
-    (None si non reliée) et les widgets par nom et renvoie un dict de sorties."""
+    entrée facultative (type, libellé, True) ; en 4e position, les types acceptés.
+    La fonction décorée reçoit les entrées (None si non reliée) et les widgets par nom
+    et renvoie un dict de sorties."""
 
     def register(fn):
         if type_ in REGISTRY:
@@ -232,8 +238,7 @@ def as_reference(value: Any) -> Any:
     """Une image produite, reliée à une entrée « référence », devient une référence en
     attente de cette image."""
     if isinstance(value, Image):
-        lat = value.latent
-        return Reference("", lat.width, lat.height, value.node_id, source=value)
+        return Reference("", *value.size, value.node_id, source=value)
     return value
 
 
@@ -271,9 +276,17 @@ class FaceCheck:
 
 @dataclass(frozen=True)
 class Image:
-    latent: Latent
+    latent: Latent | None  # None : image chargée (`source`), pas générée
     node_id: str
     faces: FaceCheck | None = None
+    background: str | None = None  # nœud qui supprime l'arrière-plan, le cas échéant
+    source: Reference | None = None  # image chargée (ou lot) traitée sans génération
+
+    @property
+    def size(self) -> tuple[int, int]:
+        if self.latent is None:
+            return self.source.width, self.source.height
+        return self.latent.width, self.latent.height
 
 
 @dataclass
@@ -517,6 +530,27 @@ def try_on(_id, modele: Model, personne: Reference, article, article_2, consigne
     return {"conditionnement": Conditioning(modele, prompt, _id, refs)}
 
 
+# --- Retouche ------------------------------------------------------------------------------
+
+
+@node("RemoveBackground", title="Supprimer l'arrière-plan", category="Retouche",
+      description="Détoure le sujet : l'arrière-plan devient transparent (PNG). Relier la "
+                  "sortie d'un Décodage VAE, ou une image chargée (ou un lot) pour la "
+                  "détourer sans génération. Modèle BiRefNet, sur le processeur "
+                  "(~215 Mo téléchargés au premier usage).",
+      inputs={"image": (IMAGE, "image", False, (IMAGE, REFERENCE))},
+      outputs={"image": (IMAGE, "image")},
+      step=StepKind.MATTE)
+def remove_background(_id, image):
+    if isinstance(image, Reference):
+        return {"image": Image(None, _id, background=_id, source=image)}
+    if image.background is not None:
+        raise ValueError("l'arrière-plan est déjà supprimé par un autre nœud")
+    if image.faces is not None:
+        raise ValueError("supprimer l'arrière-plan avant l'analyse des visages")
+    return {"image": replace(image, background=_id)}
+
+
 # --- Analyse ------------------------------------------------------------------------------
 
 
@@ -532,19 +566,47 @@ def try_on(_id, modele: Model, personne: Reference, article, article_2, consigne
 def face_analyze(_id, image: Image, reference: Reference | None = None):
     if image.faces is not None:
         raise ValueError("l'image est déjà analysée par un autre nœud")
-    return {"image": Image(image.latent, image.node_id, FaceCheck(_id, reference))}
+    return {"image": replace(image, faces=FaceCheck(_id, reference))}
 
 
 def _batch_items(image: Image) -> tuple[str | None, tuple[Reference, ...]]:
     """Lot d'images en amont (au plus un) : (nœud du lot, ses images)."""
-    lat = image.latent
-    refs = list(lat.references)
+    refs = list(image.latent.references) if image.latent else [image.source]
     if image.faces and image.faces.reference:
         refs.append(image.faces.reference)
     batches = {r.node_id: r.batch for r in refs if r.batch}
     if len(batches) > 1:
         raise ValueError("un seul « Lot d'images » par chaîne de génération")
     return next(iter(batches.items()), (None, ()))
+
+
+def _extra_steps(image: Image) -> dict[StepKind, str]:
+    steps = {}
+    if image.background is not None:
+        steps[StepKind.MATTE] = image.background
+    if image.faces is not None:
+        steps[StepKind.ANALYZE] = image.faces.node_id
+    return steps
+
+
+def _loaded_image_output(image: Image, prefixe, batch_node, items, face_ref) -> Output:
+    """Image chargée (ou lot), traitée sans génération : détourage, analyse."""
+    if image.source.source is not None:
+        raise ValueError("relier l'image produite directement, sans passer par une référence")
+
+    def pick(ref, item):
+        return item if item is not None and ref.node_id == batch_node else ref
+
+    requests = [
+        GenerateRequest(
+            source_image=pick(image.source, item).image_id,
+            prefix=prefixe.strip() or "fresque", remove_background=True,
+            analyze_faces=image.faces is not None,
+            face_reference=pick(face_ref, item).image_id if face_ref else None)
+        for item in items or (None,)
+    ]
+    return Output(requests=requests, step_nodes=_extra_steps(image), prefix=prefixe,
+                  batch_node=batch_node, image=image)
 
 
 @node("SaveImage", title="Enregistrer l'image", category="Sorties",
@@ -558,11 +620,13 @@ def save_image(_id, image: Image, prefixe):
 def image_output(image: Image, prefixe: str) -> Output:
     """Demandes de génération qui produisent `image`."""
     lat = image.latent
-    cond = lat.conditioning
     batch_node, items = _batch_items(image)
     face_ref = image.faces.reference if image.faces else None
     if face_ref is not None and face_ref.source is not None:
         raise ValueError("le visage de référence doit être une image chargée")
+    if lat is None:
+        return _loaded_image_output(image, prefixe, batch_node, items, face_ref)
+    cond = lat.conditioning
     sources = [i for i, r in enumerate(lat.references) if r.source is not None]
     if len(sources) > 1:
         raise ValueError("une seule image produite en référence par génération")
@@ -585,11 +649,10 @@ def image_output(image: Image, prefixe: str) -> Output:
                 prefix=prefixe.strip() or "fresque", images=[r.image_id for r in refs],
                 loras=[{"name": n, "strength": f} for n, f in cond.model.loras],
                 analyze_faces=image.faces is not None,
-                face_reference=pick(face_ref).image_id if face_ref else None))
+                face_reference=pick(face_ref).image_id if face_ref else None,
+                remove_background=image.background is not None))
     step_nodes = {StepKind.ENCODE: cond.node_id, StepKind.DENOISE: lat.node_id,
-                  StepKind.DECODE: image.node_id}
-    if image.faces is not None:
-        step_nodes[StepKind.ANALYZE] = image.faces.node_id
+                  StepKind.DECODE: image.node_id, **_extra_steps(image)}
     return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe,
                   batch_node=batch_node, image=image,
                   source=lat.references[sources[0]].source if sources else None,
