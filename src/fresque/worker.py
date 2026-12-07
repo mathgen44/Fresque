@@ -554,6 +554,8 @@ class Worker:
         if task.kind == StepKind.MATTE:
             return self._matte(task)
         timings = StageTimings()
+        if task.kind == StepKind.FACE:
+            return self._face_detail(task, timings)
         if task.kind == StepKind.ENCODE:
             return tensor_to_bytes(self.engine.encode(req.prompt, timings))
         if task.kind == StepKind.DENOISE:
@@ -620,8 +622,8 @@ class Worker:
         data = self._upload(source) if source and not task.input_blob else self._input(task)
         return self._remover.remove(data)
 
-    def _analyze(self, task: TaskAssignment) -> bytes:
-        """Analyse des visages de l'image produite (PNG reçu), sur CPU."""
+    def _faces(self):
+        """Analyseur de visages (YuNet + SFace), créé au premier besoin."""
         if self._analyzer is None:
             if self.analyzer_factory is None:
                 from pathlib import Path
@@ -630,9 +632,38 @@ class Worker:
 
                 self.analyzer_factory = lambda: FaceAnalyzer(Path("models") / "faces")
             self._analyzer = self.analyzer_factory()
+        return self._analyzer
+
+    def _analyze(self, task: TaskAssignment) -> bytes:
+        """Analyse des visages de l'image produite (PNG reçu), sur CPU."""
         ref = task.request.face_reference
-        result = self._analyzer.analyze(self._input(task), self._upload(ref) if ref else None)
+        result = self._faces().analyze(self._input(task), self._upload(ref) if ref else None)
         return json.dumps(result).encode()
+
+    def _face_detail(self, task: TaskAssignment, timings) -> bytes:
+        """Visage de l'image produite régénéré en gros plan, puis recollé."""
+        from PIL import Image
+
+        from fresque.face_detail import refine
+
+        req, spec = task.request, task.request.face_detail
+        loras = [(self._lora_path(s.name), s.strength) for s in req.loras] \
+            if spec.loras and req.loras else []
+
+        def generate(images, width, height, prompt):
+            embeds = self.engine.encode(prompt, timings)
+            latents = self.engine.denoise(
+                embeds, width=width, height=height, steps=spec.steps, guidance=req.guidance,
+                seed=req.seed, timings=timings, images=images, loras=loras,
+                progress=lambda f, preview=None: self._report_progress(
+                    task.task_id, f, preview))
+            return self.engine.decode(latents, timings)
+
+        image = Image.open(io.BytesIO(self._input(task))).convert("RGB")
+        reference = self._reference(spec.reference) if spec.reference else None
+        out = refine(image, detect=self._faces().boxes, generate=generate,
+                     reference=reference, margin=spec.margin, extra=spec.prompt)
+        return self._png(out, task)
 
     def _report_progress(self, task_id: str, fraction: float,
                          preview: bytes | None = None) -> None:

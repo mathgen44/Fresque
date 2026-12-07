@@ -227,9 +227,13 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     # toujours présent en RAM : le débruitage utilise ses statistiques).
     components = tuple(ROLE_COMPONENTS[r] for r in StepKind
                        if r in roles and r in ROLE_COMPONENTS)
-    if StepKind.ANALYZE in roles and importlib.util.find_spec("cv2") is None:
-        print("[!] OpenCV absent : pas d'analyse des visages sur ce worker", file=sys.stderr)
-        roles.remove(StepKind.ANALYZE)
+    if StepKind.FACE in roles:  # détail du visage : encodage, débruitage et décodage
+        components = tuple(ROLE_COMPONENTS.values())
+    if importlib.util.find_spec("cv2") is None:
+        for role in (StepKind.ANALYZE, StepKind.FACE):
+            if role in roles:
+                print(f"[!] OpenCV absent : pas d'étape {role} sur ce worker", file=sys.stderr)
+                roles.remove(role)
     if StepKind.MATTE in roles and importlib.util.find_spec("onnxruntime") is None:
         print("[!] onnxruntime absent : pas de suppression d'arrière-plan sur ce worker",
               file=sys.stderr)
@@ -472,9 +476,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_worker_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
-        p.add_argument("--roles", default="encode,denoise,decode,analyze,matte",
+        p.add_argument("--roles", default="encode,denoise,decode,analyze,matte,face",
                        help="étapes acceptées, parmi encode,denoise,decode,analyze"
-                       " (analyse des visages),matte (suppression de l'arrière-plan)")
+                       " (analyse des visages),matte (suppression de l'arrière-plan),"
+                       "face (détail du visage)")
         p.add_argument("--shared", action="store_true",
                        help="poste partagé : pause quand une autre application occupe le GPU")
         p.add_argument("--no-encode-lane", action="store_true",

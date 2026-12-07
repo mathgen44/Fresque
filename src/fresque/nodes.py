@@ -275,11 +275,24 @@ class FaceCheck:
 
 
 @dataclass(frozen=True)
+class FaceDetail:
+    """Visage régénéré en gros plan (avec ou sans visage de référence)."""
+
+    node_id: str
+    reference: Reference | None
+    steps: int
+    margin: float
+    prompt: str
+    loras: bool
+
+
+@dataclass(frozen=True)
 class Image:
     latent: Latent | None  # None : image chargée (`source`), pas générée
     node_id: str
     faces: FaceCheck | None = None
     background: str | None = None  # nœud qui supprime l'arrière-plan, le cas échéant
+    face_detail: FaceDetail | None = None
     source: Reference | None = None  # image chargée (ou lot) traitée sans génération
 
     @property
@@ -551,6 +564,35 @@ def remove_background(_id, image):
     return {"image": replace(image, background=_id)}
 
 
+@node("FaceDetail", title="Détail du visage", category="Retouche",
+      description="Régénère en gros plan le visage de l'image produite, puis le recolle à "
+                  "sa place (recalé, couleurs ajustées, bord progressif) : plus de détails "
+                  "et, avec un visage de référence (Charger une image), plus de "
+                  "ressemblance. La pose de la référence n'importe pas : seuls ses traits "
+                  "sont repris. Relier la sortie d'un Décodage VAE.",
+      inputs={"image": (IMAGE, "image produite"),
+              "reference": (REFERENCE, "visage de référence", True)},
+      outputs={"image": (IMAGE, "image")},
+      widgets=[
+          Int("etapes", "étapes", 4, 1, 50),
+          Float("marge", "marge autour du visage", 2.0, 1.2, 4.0, 0.1),
+          Toggle("loras", "appliquer les LoRA", False),
+          Text("consignes", "consignes", "", multiline=True),
+      ],
+      step=StepKind.FACE)
+def face_detail(_id, image: Image, etapes, marge, loras, consignes,
+                reference: Reference | None = None):
+    if image.latent is None:
+        raise ValueError("relier une image générée (sortie d'un Décodage VAE)")
+    if image.face_detail is not None:
+        raise ValueError("le visage est déjà retouché par un autre nœud")
+    if image.background is not None or image.faces is not None:
+        raise ValueError("placer le détail du visage avant la suppression de l'arrière-plan "
+                         "et l'analyse des visages")
+    return {"image": replace(image, face_detail=FaceDetail(
+        _id, reference, etapes, marge, consignes.strip(), loras))}
+
+
 # --- Analyse ------------------------------------------------------------------------------
 
 
@@ -574,6 +616,8 @@ def _batch_items(image: Image) -> tuple[str | None, tuple[Reference, ...]]:
     refs = list(image.latent.references) if image.latent else [image.source]
     if image.faces and image.faces.reference:
         refs.append(image.faces.reference)
+    if image.face_detail and image.face_detail.reference:
+        refs.append(image.face_detail.reference)
     batches = {r.node_id: r.batch for r in refs if r.batch}
     if len(batches) > 1:
         raise ValueError("un seul « Lot d'images » par chaîne de génération")
@@ -582,6 +626,8 @@ def _batch_items(image: Image) -> tuple[str | None, tuple[Reference, ...]]:
 
 def _extra_steps(image: Image) -> dict[StepKind, str]:
     steps = {}
+    if image.face_detail is not None:
+        steps[StepKind.FACE] = image.face_detail.node_id
     if image.background is not None:
         steps[StepKind.MATTE] = image.background
     if image.faces is not None:
@@ -622,7 +668,9 @@ def image_output(image: Image, prefixe: str) -> Output:
     lat = image.latent
     batch_node, items = _batch_items(image)
     face_ref = image.faces.reference if image.faces else None
-    if face_ref is not None and face_ref.source is not None:
+    detail = image.face_detail
+    detail_ref = detail.reference if detail else None
+    if any(r is not None and r.source is not None for r in (face_ref, detail_ref)):
         raise ValueError("le visage de référence doit être une image chargée")
     if lat is None:
         return _loaded_image_output(image, prefixe, batch_node, items, face_ref)
@@ -650,7 +698,11 @@ def image_output(image: Image, prefixe: str) -> Output:
                 loras=[{"name": n, "strength": f} for n, f in cond.model.loras],
                 analyze_faces=image.faces is not None,
                 face_reference=pick(face_ref).image_id if face_ref else None,
-                remove_background=image.background is not None))
+                remove_background=image.background is not None,
+                face_detail=None if detail is None else {
+                    "reference": pick(detail_ref).image_id if detail_ref else None,
+                    "steps": detail.steps, "margin": detail.margin,
+                    "prompt": detail.prompt, "loras": detail.loras}))
     step_nodes = {StepKind.ENCODE: cond.node_id, StepKind.DENOISE: lat.node_id,
                   StepKind.DECODE: image.node_id, **_extra_steps(image)}
     return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe,

@@ -49,6 +49,7 @@ from fresque.protocol import (
     WorkerView,
     job_steps,
     output_blob_id,
+    uses_loras,
 )
 
 METRICS_HISTORY = 80  # ~2 minutes à une mesure toutes les 1,5 s
@@ -56,7 +57,8 @@ METRICS_STALE_S = 10.0
 
 # Durées par défaut tant qu'un worker n'a rien mesuré (s).
 DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0,
-                     StepKind.ANALYZE: 0.3, StepKind.MATTE: 5.0}
+                     StepKind.ANALYZE: 0.3, StepKind.MATTE: 5.0,
+                     StepKind.FACE: 8.0}
 # Coût d'un changement de machine entre deux étapes d'un job (envoi + téléchargement
 # des embeddings ~7,5 Mo ou des latents ~1 Mo sur le réseau local).
 TRANSFER_S = 0.2
@@ -563,6 +565,7 @@ class Coordinator:
         models = dict(model_at)  # modèle chargé sur chaque worker au fil du plan
         wanted = job.request.model
         loras = {spec.name for spec in job.request.loras}
+        req = job.request
         steps = []
         for task in tasks:
             uses_model = task.kind in MODEL_STEPS
@@ -570,8 +573,8 @@ class Coordinator:
                 n for n in avail
                 if task.kind in self.workers[n].reg.roles
                 and (not uses_model or wanted in self.workers[n].models)
-                # Les LoRA ne servent qu'au débruitage : il faut en avoir les fichiers.
-                and (task.kind != StepKind.DENOISE or loras <= set(self.workers[n].reg.loras))
+                # Les étapes qui appliquent les LoRA en demandent les fichiers.
+                and (not uses_loras(req, task.kind) or loras <= set(self.workers[n].reg.loras))
             ]
             # Une tâche ratée va de préférence à un autre worker capable.
             capable = [n for n in capable if n not in task.failed_on] or capable

@@ -20,25 +20,37 @@ class StepKind(StrEnum):
     DECODE = "decode"    # latents → image (PNG)
     ANALYZE = "analyze"  # image → analyse des visages (JSON), sur CPU, facultative
     MATTE = "matte"  # image → image sans arrière-plan (PNG RGBA), sur CPU, facultative
+    FACE = "face"  # image → image au visage régénéré en gros plan (modèle), facultative
 
 
 STEP_ORDER = (StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE)
 # Étapes qui exécutent le modèle demandé (les autres n'en dépendent pas).
-MODEL_STEPS = frozenset(STEP_ORDER)
+MODEL_STEPS = frozenset(STEP_ORDER + (StepKind.FACE,))
 
 
 def job_steps(request: GenerateRequest) -> tuple[StepKind, ...]:
-    """Étapes d'une génération : encode → denoise → decode, puis le détourage et
-    l'analyse si demandés. Une image existante (`source_image`) est seulement détourée."""
+    """Étapes d'une génération : encode → denoise → decode, puis le détail du visage,
+    le détourage et l'analyse si demandés. Une image existante (`source_image`) est
+    seulement détourée."""
     if request.source_image:
         steps: tuple[StepKind, ...] = (StepKind.MATTE,)
     else:
-        steps = STEP_ORDER + ((StepKind.MATTE,) if request.remove_background else ())
+        steps = (STEP_ORDER
+                 + ((StepKind.FACE,) if request.face_detail else ())
+                 + ((StepKind.MATTE,) if request.remove_background else ()))
     return steps + ((StepKind.ANALYZE,) if request.analyze_faces else ())
 
 
 # Étapes qui produisent l'image du job (la dernière l'emporte).
-IMAGE_STEPS = (StepKind.DECODE, StepKind.MATTE)
+IMAGE_STEPS = (StepKind.DECODE, StepKind.FACE, StepKind.MATTE)
+
+
+def uses_loras(request: GenerateRequest, kind: StepKind) -> bool:
+    """L'étape applique-t-elle les LoRA de la demande (il en faut alors les fichiers) ?"""
+    if not request.loras:
+        return False
+    return kind == StepKind.DENOISE or (
+        kind == StepKind.FACE and request.face_detail is not None and request.face_detail.loras)
 
 
 class State(StrEnum):
@@ -60,6 +72,16 @@ class LoraSpec(BaseModel):
     strength: float = Field(1.0, ge=-4.0, le=4.0)
 
 
+class FaceDetailSpec(BaseModel):
+    """Détail du visage : le visage de l'image produite régénéré en gros plan."""
+
+    reference: str | None = None  # image envoyée : visage dont reprendre les traits
+    steps: int = Field(4, ge=1, le=50)
+    margin: float = Field(2.0, ge=1.2, le=4.0)  # découpe : fois la taille du visage
+    prompt: str = Field("", max_length=1000)  # consignes en plus
+    loras: bool = False  # appliquer aussi les LoRA du modèle
+
+
 class GenerateRequest(BaseModel):
     prompt: str = ""  # obligatoire, sauf pour traiter une image existante
     model: str = "black-forest-labs/FLUX.2-klein-4B"
@@ -78,6 +100,8 @@ class GenerateRequest(BaseModel):
     face_reference: str | None = None
     # LoRA appliqués au transformer pendant le débruitage, dans l'ordre.
     loras: list[LoraSpec] = Field(default_factory=list, max_length=8)
+    # Visage régénéré en gros plan après le décodage.
+    face_detail: FaceDetailSpec | None = None
     # Suppression de l'arrière-plan de l'image produite (PNG transparent).
     remove_background: bool = False
     # Image envoyée à traiter telle quelle, sans génération (détourage seulement).

@@ -104,6 +104,23 @@ class FaceAnalyzer:
         # Le plus grand visage d'abord.
         return sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
 
+    def boxes(self, image) -> list[tuple[float, ...]]:
+        """Visages d'une image PIL, du plus grand au plus petit, en pixels d'origine :
+        cadre (x, y, w, h) puis 5 points (œil droit, œil gauche, nez, coins droit et
+        gauche de la bouche), en (x, y)."""
+        import cv2
+        import numpy as np
+
+        bgr = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+        h, w = bgr.shape[:2]
+        scale = min(1.0, DETECT_MAX_SIDE / max(h, w))
+        if scale < 1.0:
+            bgr = cv2.resize(bgr, (round(w * scale), round(h * scale)),
+                             interpolation=cv2.INTER_AREA)
+        with self._lock:
+            faces = self._faces(bgr)
+        return [tuple(float(v) / scale for v in f[:14]) for f in faces]
+
     def _feature(self, image, face):
         return self._recognizer.feature(self._recognizer.alignCrop(image, face))
 

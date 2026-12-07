@@ -25,6 +25,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
   - en enchaîner plusieurs, chacun avec une force de −4 à 4 ;
   - formats : ComfyUI / ai-toolkit, kohya et diffusers.
+- **Détail du visage** : le visage de l'image produite est régénéré en gros plan puis recollé, pour plus de détails et, avec un visage de référence, plus de ressemblance.
 - **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
 - **Galerie** :
@@ -178,6 +179,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Essayage virtuel | Personne + 1 ou 2 vêtements, en image ou seulement décrits, + consignes |
 | Débruitage | Taille, étapes, guidage, graine, jusqu'à 4 références |
 | Décodage VAE | Latents → image |
+| Détail du visage | Visage régénéré en gros plan, avec un visage de référence facultatif |
 | Supprimer l'arrière-plan | Image générée ou chargée → PNG transparent |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
 | Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
@@ -191,6 +193,18 @@ Une entrée **référence** accepte aussi la sortie *image* d'un **Décodage VAE
 - La seconde passe démarre pour chaque image de la première dès qu'elle est terminée. Avec 2 images en première passe et 1 en seconde, on obtient 2 images finales.
 - Les images de la première passe sont enregistrées elles aussi. Si elles sont déjà reliées à un **Enregistrer l'image**, elles ne sont produites qu'une fois.
 - Une seule image produite en référence par génération, et pas en même temps qu'un **Lot d'images** : relier plutôt le lot à la première passe.
+
+### Détail du visage
+
+Dans une image en pied, le visage ne couvre que quelques centaines de pixels : ses traits sont peu détaillés et la ressemblance avec la référence s'en ressent. Le nœud **Détail du visage** corrige cela :
+
+1. Il découpe le visage de l'image produite, avec une marge, et l'agrandit (768 px).
+2. Il régénère ce gros plan en gardant son cadrage, sa pose, son expression et sa lumière. Avec un **visage de référence**, il reprend les traits de cette personne. La référence est d'abord recadrée sur son visage ; sa pose n'importe pas, car son visage n'est jamais recollé.
+3. Il recale le résultat sur le visage d'origine grâce à 5 points (yeux, nez, coins de la bouche). Le modèle cadre souvent le visage un peu plus grand, et l'échelle, la position et la rotation sont ainsi compensées. Il ajuste ensuite les couleurs, puis recolle le visage avec un bord progressif. Les cheveux d'origine restent en place.
+
+À placer entre le **Décodage VAE** et, s'il y en a, la suppression de l'arrière-plan et l'analyse des visages. Réglages : étapes, marge autour du visage, consignes en plus, et **appliquer les LoRA** (désactivé par défaut, car un LoRA de contrôle, de profondeur par exemple, gênerait le gros plan).
+
+Essai sur Klein 9B (personne en pied, 1024×1280, une référence) : ressemblance de 0,86 sans le nœud et de 0,92 avec, pour environ 5 s de plus. Sans visage détecté, l'image passe inchangée.
 
 ### Suppression de l'arrière-plan
 

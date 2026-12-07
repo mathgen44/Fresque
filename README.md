@@ -28,6 +28,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
   - drop `.safetensors` files into `models/loras/`;
   - chain several with a strength from −4 to 4;
   - formats: ComfyUI / ai-toolkit, kohya and diffusers.
+- **Face detail**: the face of the generated image is regenerated as a close-up and pasted back, for more detail and, with a reference face, a closer likeness.
 - **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
 - **Gallery**:
@@ -181,6 +182,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Essayage virtuel | Virtual try-on | Person + 1–2 garments, as images or only described, + instructions |
 | Débruitage | Denoise | Size, steps, guidance, seed, up to 4 references |
 | Décodage VAE | Decode | Latents → image |
+| Détail du visage | Face detail | Face regenerated as a close-up, optional reference face |
 | Supprimer l'arrière-plan | Remove background | Generated or loaded image → transparent PNG |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
 | Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
@@ -194,6 +196,18 @@ A **référence** (reference) input also accepts the *image* output of a **Déco
 - The second pass starts for each image of the first one as soon as it is finished. With 2 images in the first pass and 1 in the second, you get 2 final images.
 - The first pass's images are saved too. If they are already connected to an **Enregistrer l'image** node, they are generated only once.
 - Only one generated image as a reference per generation, and not together with a **Lot d'images** (image batch) node: connect the batch to the first pass instead.
+
+### Face detail
+
+In a full-body image the face covers only a few hundred pixels, so its features lack detail and the likeness to the reference suffers. The **Détail du visage** (face detail) node fixes that:
+
+1. It cuts out the face of the generated image, with a margin, and enlarges it (768 px).
+2. It regenerates this close-up, keeping its framing, pose, expression and lighting. With a **reference face**, it takes on that person's features. The reference is first cropped to its face; its pose does not matter, because its face is never pasted.
+3. It aligns the result with the original face using 5 points (eyes, nose, mouth corners). The model often frames the face a little larger, and this compensates the scale, position and rotation. It then matches the colors and pastes the face back with a soft edge. The original hair stays in place.
+
+Place it between **Décodage VAE** and, if present, the background removal and face analysis. Settings: steps, margin around the face, extra instructions, and **appliquer les LoRA** (apply the LoRAs; off by default, because a control LoRA such as a depth one would get in the way of the close-up).
+
+Test on Klein 9B (full-body person, 1024×1280, one reference): likeness 0.86 without the node and 0.92 with it, for about 5 s more. When no face is found, the image passes through unchanged.
 
 ### Background removal
 
