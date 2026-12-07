@@ -203,6 +203,8 @@ Pour faire reprendre à la personne générée le visage d'une photo, dans une a
 1. **Gros plan** : sur une photo en pied, le visage ne fait que quelques centaines de pixels. Un gros plan carré de ce visage est donc ajouté aux références du débruitage, et le prompt le cite (« Image N is a close-up of the same person's face »). Il occupe une des 4 places de référence.
 2. **Guidage par estimation** : à chaque étape, le modèle estime l'image finale. Le nœud y repère le visage, ne décode que cette zone, puis la compare au visage de référence (SFace, rejoué en PyTorch pour en obtenir le gradient). Il corrige ensuite légèrement les latents vers cette identité. Le gros modèle n'est jamais dérivé. La pose, la tenue et le décor restent ceux de la génération.
 
+Le visage de référence peut aussi être une image produite par une autre étape, par exemple une photo (ou un **Lot d'images**) passée par **Supprimer l'arrière-plan**. La même image détourée peut alors servir à la fois de référence du **Débruitage** et de visage de référence : chaque photo est détourée, puis sert aux deux. C'est vrai aussi pour le visage de référence de l'**Analyse des visages** et du **Détail du visage**.
+
 Réglages : **force du guidage** (6 par défaut, 0 pour le gros plan seul) et **gros plan du visage**. Le nœud fonctionne avec les LoRA, dont refcontrol_depth.
 
 Essais sur Klein 9B (personnes synthétiques en pied, nouvelle tenue et nouvelle pose, 4 graines, ressemblance SFace avec la photo) :

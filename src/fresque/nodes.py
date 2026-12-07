@@ -328,8 +328,11 @@ class Output:
     # Les demandes sont alors des modèles, lancés une fois par image de `source`, avec
     # cette image à la place `source_slot` de `images` (et sa taille si `fit_source`).
     source: Image | None = None
-    source_slot: int = 0
+    source_slot: int | None = 0  # None : l'image ne sert pas de référence au débruitage
     fit_source: bool = False
+    # Autres champs de la demande remplis par cette image : "identity" (Identité du
+    # visage), "face_reference" (Analyse des visages), "face_detail" (Détail du visage).
+    source_fields: tuple[str, ...] = ()
     intermediate: bool = False  # étape sans « Enregistrer l'image » (passe précédente)
 
 
@@ -485,8 +488,6 @@ CLOSE_UP_PROMPT = (" Image {n} is a close-up of the same person's face: reproduc
 def face_identity(_id, conditionnement: Conditioning, visage: Reference, force, gros_plan):
     if conditionnement.identity is not None:
         raise ValueError("une seule « Identité du visage » par génération")
-    if visage.source is not None:
-        raise ValueError("le visage de référence doit être une image chargée")
     return {"conditionnement": replace(conditionnement, identity=Identity(
         _id, visage, force, gros_plan))}
 
@@ -717,15 +718,24 @@ def image_output(image: Image, prefixe: str) -> Output:
     face_ref = image.faces.reference if image.faces else None
     detail = image.face_detail
     detail_ref = detail.reference if detail else None
-    if any(r is not None and r.source is not None for r in (face_ref, detail_ref)):
-        raise ValueError("le visage de référence doit être une image chargée")
     if lat is None:
+        if any(r is not None and r.source is not None for r in (face_ref, detail_ref)):
+            raise ValueError("le visage de référence doit être une image chargée")
         return _loaded_image_output(image, prefixe, batch_node, items, face_ref)
     cond = lat.conditioning
+    ident = cond.identity
     sources = [i for i, r in enumerate(lat.references) if r.source is not None]
-    if len(sources) > 1:
+    # Image produite (passe précédente : génération, détourage…) servant de référence ou
+    # de visage de référence : une seule par génération, éventuellement à plusieurs
+    # endroits.
+    fields = {"identity": ident.reference if ident else None,
+              "face_reference": face_ref, "face_detail": detail_ref}
+    fields = {k: r for k, r in fields.items() if r is not None and r.source is not None}
+    produced = {replace(r.source, faces=None) for r in
+                [*(lat.references[i] for i in sources), *fields.values()]}
+    if len(sources) > 1 or len(produced) > 1:
         raise ValueError("une seule image produite en référence par génération")
-    if sources and batch_node is not None:
+    if produced and batch_node is not None:
         raise ValueError("une image produite et un « Lot d'images » ne peuvent pas servir "
                          "de références à la même génération (relier le lot à la passe "
                          "précédente)")
@@ -737,7 +747,6 @@ def image_output(image: Image, prefixe: str) -> Output:
         refs = [pick(r) for r in lat.references]
         width, height = reference_size(refs[0]) if lat.fit_reference else (lat.width,
                                                                            lat.height)
-        ident = cond.identity
         text = cond.prompt
         if ident and ident.close_up:
             text = text.rstrip() + CLOSE_UP_PROMPT.format(n=len(refs) + 1)
@@ -763,6 +772,7 @@ def image_output(image: Image, prefixe: str) -> Output:
                   StepKind.DECODE: image.node_id, **_extra_steps(image)}
     return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe,
                   batch_node=batch_node, image=image,
-                  source=lat.references[sources[0]].source if sources else None,
-                  source_slot=sources[0] if sources else 0,
-                  fit_source=bool(sources and lat.fit_reference and sources[0] == 0))
+                  source=next(iter(produced)) if produced else None,
+                  source_slot=sources[0] if sources else None,
+                  fit_source=bool(sources and lat.fit_reference and sources[0] == 0),
+                  source_fields=tuple(fields))

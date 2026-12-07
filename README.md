@@ -206,6 +206,8 @@ To make the generated person keep the face of a photo, in other clothes and anot
 1. **Close-up**: in a full-body photo the face is only a few hundred pixels. A square close-up of that face is therefore added to the denoise references, and the prompt mentions it ("Image N is a close-up of the same person's face"). It takes one of the 4 reference slots.
 2. **Guidance by estimation**: at each step, the model estimates the final image. The node finds the face in it, decodes only that area, and compares it with the reference face (SFace, replayed in PyTorch to get its gradient). It then nudges the latents slightly toward that identity. The large model is never differentiated. The pose, clothes and setting stay those of the generation.
 
+The reference face can also be an image produced by another step, for example a photo (or a **Lot d'images** batch) passed through **Supprimer l'arrière-plan** (remove background). The same cut-out image can then be both the **Débruitage** reference and the reference face: each photo is cut out, then used for both. The same goes for the reference face of **Analyse des visages** (face analysis) and **Détail du visage** (face detail).
+
 Settings: **force du guidage** (guidance strength; 6 by default, 0 for the close-up only) and **gros plan du visage** (face close-up). The node works with LoRAs, including refcontrol_depth.
 
 Tests on Klein 9B (synthetic full-body people, new clothes and new pose, 4 seeds, SFace likeness with the photo):

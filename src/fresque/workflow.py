@@ -302,9 +302,17 @@ class Runs:
         for nxt in run.followers[key]:
             out = run.outputs[nxt]
             for template in out.requests:
-                images = list(template.images)
-                images[out.source_slot] = info["id"]
-                update = {"images": images}
+                update = {}
+                if out.source_slot is not None:
+                    images = list(template.images)
+                    images[out.source_slot] = info["id"]
+                    update["images"] = images
+                for name in out.source_fields:
+                    if name == "face_reference":
+                        update[name] = info["id"]
+                    else:  # identity, face_detail : la référence de la spécification
+                        spec = getattr(template, name)
+                        update[name] = spec.model_copy(update={"reference": info["id"]})
                 if out.fit_source:
                     ref = nodes.Reference(info["id"], *self.uploads.size(info["id"]), "")
                     update["width"], update["height"] = nodes.reference_size(ref)

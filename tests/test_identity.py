@@ -94,3 +94,39 @@ def test_gros_plan_compte_dans_les_references(tmp_path):
         r = client.post("/v1/runs", json=_identity_workflow(ref, refs=4))
         assert r.status_code == 422
         assert "gros plan" in r.json()["detail"]
+
+
+def test_lot_detoure_en_reference_et_en_visage(tmp_path):
+    """Lot de 2 photos → détourage → référence du débruitage et visage de référence :
+    chaque photo détourée remplit les deux, une génération par photo."""
+    from test_background import FakeRemover
+
+    app = create_app(Coordinator(), workflows_dir=tmp_path / "wf", inputs_dir=tmp_path / "in")
+    with TestClient(app) as client:
+        a = client.post("/v1/uploads?name=a.png", content=png(8, 8)).json()["id"]
+        b = client.post("/v1/uploads?name=b.png", content=png(8, 8)).json()["id"]
+        engine = RefEngine()
+        reg = WorkerRegistration(name="pc", model=MODEL, roles=[
+            StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE, StepKind.MATTE])
+        w = Worker("", reg, engine, lease_wait_s=0.2, client=client,
+                   analyzer_factory=FakeFaces, remover_factory=FakeRemover)
+        w.base = ""
+        w.register()
+        wf = _identity_workflow(a, refs=1)
+        wf["nodes"]["8"] = {"type": "ImageBatch", "widgets": {"images": [a, b]}}
+        wf["nodes"]["10"] = {"type": "RemoveBackground",
+                             "inputs": {"image": {"node": "8", "output": "image"}}}
+        wf["nodes"]["3"]["inputs"]["reference_1"] = {"node": "10", "output": "image"}
+        wf["nodes"]["9"]["inputs"]["visage"] = {"node": "10", "output": "image"}
+        run = client.post("/v1/runs", json=wf)
+        assert run.status_code == 201, run.text
+        while w.run_once():
+            pass
+        view = client.get(f"/v1/runs/{run.json()['id']}").json()
+        assert view["state"] == "done", view
+        jobs = [client.get(f"/v1/jobs/{j}").json()["request"] for j in view["jobs"]]
+        gens = [r for r in jobs if not r["source_image"]]
+        assert len(gens) == 2
+        for r in gens:  # la photo détourée, envoyée, aux deux endroits
+            assert r["images"][0] == r["identity"]["reference"] not in (a, b, "")
+        assert len(engine.refs) == 2
