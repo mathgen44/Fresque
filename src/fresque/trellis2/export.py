@@ -7,8 +7,10 @@ Remplace ``o_voxel.postprocess.to_glb`` (CuMesh, nvdiffrast, flex_gemm) :
 3. rastérisation des triangles dans l'espace UV, en PyTorch sur le GPU ;
 4. échantillonnage trilinéaire des voxels de texture à la position 3D de
    chaque texel (couleur, métal, rugosité, alpha) ;
-5. dilatation des textures pour éviter les coutures noires ;
-6. écriture du GLB (glTF 2.0 binaire) sans bibliothèque tierce.
+5. cuisson du relief du maillage complet : carte de normales (espace tangent) et
+   occlusion ambiante (voir ``bake``) ;
+6. dilatation des textures pour éviter les coutures noires ;
+7. écriture du GLB (glTF 2.0 binaire) sans bibliothèque tierce.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from . import bake
 from .voxels import SparseIndex, sample_trilinear
 
 log = logging.getLogger("fresque.trellis2")
@@ -222,8 +225,15 @@ def write_glb(
     base_color: np.ndarray,
     metal_rough: np.ndarray,
     double_sided: bool = True,
+    tangents=None,
+    normal_map: np.ndarray | None = None,
+    occlusion: bool = False,
 ) -> None:
-    """Écrit un GLB : un maillage, un matériau PBR opaque à deux textures.
+    """Écrit un GLB : un maillage, un matériau PBR opaque.
+
+    Textures : couleur (JPEG), occlusion/rugosité/métal (PNG : R, G, B — R n'est lu
+    que si ``occlusion``), et si ``normal_map`` est donnée, carte de normales en
+    espace tangent (JPEG), avec les tangentes des sommets.
 
     Comme la référence de Microsoft, le matériau est toujours opaque : l'alpha
     prédit (verre…) n'est pas fiable et le mode « BLEND » trie mal les faces.
@@ -256,9 +266,33 @@ def write_glb(
     pos = add_accessor(positions.astype(np.float32), "VEC3", 5126, 34962, minmax=True)
     nor = add_accessor(normals.astype(np.float32), "VEC3", 5126, 34962)
     tex = add_accessor(uvs.astype(np.float32), "VEC2", 5126, 34962)
+    attributes = {"POSITION": pos, "NORMAL": nor, "TEXCOORD_0": tex}
+    if normal_map is not None:
+        attributes["TANGENT"] = add_accessor(tangents.astype(np.float32), "VEC4", 5126, 34962)
     idx = add_accessor(indices.astype(np.uint32).reshape(-1), "SCALAR", 5125, 34963)
-    img_color = add_view(color_bytes)
-    img_mr = add_view(mr_bytes)
+    images = [
+        {"bufferView": add_view(color_bytes), "mimeType": color_mime},
+        {"bufferView": add_view(mr_bytes), "mimeType": "image/png"},
+    ]
+    material = {
+        "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": 0},
+            "metallicRoughnessTexture": {"index": 1},
+            "metallicFactor": 1.0,
+            "roughnessFactor": 1.0,
+        },
+        "alphaMode": "OPAQUE",
+        "doubleSided": double_sided,
+    }
+    if occlusion:  # même image que métal/rugosité, canal R
+        material["occlusionTexture"] = {"index": 1}
+    if normal_map is not None:
+        # JPEG de haute qualité : le PNG d'une carte de normales détaillée pèse ~8 Mo
+        # en 2K, pour une différence invisible à l'éclairage.
+        images.append(
+            {"bufferView": add_view(_jpeg(normal_map, quality=95)), "mimeType": "image/jpeg"}
+        )
+        material["normalTexture"] = {"index": 2}
 
     gltf = {
         "asset": {"version": "2.0", "generator": "Fresque (TRELLIS.2)"},
@@ -269,31 +303,17 @@ def write_glb(
             {
                 "primitives": [
                     {
-                        "attributes": {"POSITION": pos, "NORMAL": nor, "TEXCOORD_0": tex},
+                        "attributes": attributes,
                         "indices": idx,
                         "material": 0,
                     }
                 ]
             }
         ],
-        "materials": [
-            {
-                "pbrMetallicRoughness": {
-                    "baseColorTexture": {"index": 0},
-                    "metallicRoughnessTexture": {"index": 1},
-                    "metallicFactor": 1.0,
-                    "roughnessFactor": 1.0,
-                },
-                "alphaMode": "OPAQUE",
-                "doubleSided": double_sided,
-            }
-        ],
+        "materials": [material],
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
-        "images": [
-            {"bufferView": img_color, "mimeType": color_mime},
-            {"bufferView": img_mr, "mimeType": "image/png"},
-        ],
-        "textures": [{"source": 0, "sampler": 0}, {"source": 1, "sampler": 0}],
+        "images": images,
+        "textures": [{"source": i, "sampler": 0} for i in range(len(images))],
         "accessors": accessors,
         "bufferViews": views,
         "buffers": [{"byteLength": sum(len(c) for c in chunks)}],
@@ -320,8 +340,13 @@ def to_glb(
     texture_size: int = 2048,
     device="cuda",
     progress=None,
+    normal_map: bool = True,
+    occlusion: bool = True,
 ) -> dict:
-    """Simplifie, déplie, texture et écrit ``result`` (``pipeline.Result``) en GLB."""
+    """Simplifie, déplie, texture et écrit ``result`` (``pipeline.Result``) en GLB.
+
+    ``normal_map``, ``occlusion`` : cuit aussi la carte de normales et l'occlusion
+    ambiante du maillage complet."""
     say = progress or (lambda s: None)
     t = {}
     clock = time.perf_counter()
@@ -334,8 +359,13 @@ def to_glb(
 
     dev = torch.device(device)
     say("simplification")
-    v, f = clean(result.vertices.float().cpu(), result.faces.cpu())
-    v, f = simplify(v.numpy(), f.numpy(), target_faces)
+    hv, hf = clean(result.vertices.float().cpu(), result.faces.cpu())
+    # Faces orientées vers l'extérieur (volume signé positif) : les lecteurs glTF
+    # s'y fient pour l'éclairage, l'occlusion pour lancer ses rayons hors du volume.
+    a, b, c = (hv[hf[:, i]].double() for i in range(3))
+    if (a * torch.cross(b, c, dim=1)).sum() < 0:
+        hf = hf[:, [0, 2, 1]]
+    v, f = simplify(hv.numpy(), hf.numpy(), target_faces)
     lap("simplification")
 
     say("dépliage UV")
@@ -361,21 +391,67 @@ def to_glb(
     tex = (tex.clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
     lap("textures")
 
+    # UV telles qu'écrites dans le GLB (v retourné) : les tangentes suivent +u et +v.
+    uv_out = uv.copy()
+    uv_out[:, 1] = 1 - uv_out[:, 1]
+    tangents = nmap_out = None
+    ao = np.full((texture_size, texture_size), 255, np.uint8)
+    if normal_map or occlusion:
+        say("relief")
+        hvt, hft = hv.to(dev), hf.to(dev)
+    if normal_map:
+        index = SparseIndex(coords)
+        tangents = bake.vertex_tangents(vt, ft, torch.from_numpy(uv_out).to(dev), normals)
+        base = torch.nn.functional.normalize(
+            (normals[ft[fid]] * bary[mask].unsqueeze(-1)).sum(dim=1), dim=1
+        )
+        detail = bake.detail_normals_at(pos, base, hvt, hft, coords, result.resolution, index)
+        nts = bake.tangent_space_normals(detail, fid, bary[mask], ft, normals, tangents)
+        nmap = torch.zeros(texture_size, texture_size, 3, device=dev)
+        nmap[mask] = nts * 0.5 + 0.5
+        nmap = dilate(nmap, mask.float())
+        nmap_out = (nmap.clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+        lap("normales")
+    if occlusion:
+        # Occlusion : variation lente, calculée à demi-résolution puis agrandie.
+        size_ao = max(256, texture_size // 2)
+        grid = bake.fill_interior(
+            bake.occupancy_grid(hvt, hft, max(128, min(512, result.resolution // 4)))
+        )
+        fa, ba = rasterize_uv(ut, ft, size_ao)
+        ma = fa >= 0
+        tri = ft[fa[ma]]
+        w = ba[ma].unsqueeze(-1)
+        pa = (vt[tri] * w).sum(dim=1)
+        na = torch.nn.functional.normalize((normals[tri] * w).sum(dim=1), dim=1)
+        occ = torch.zeros(size_ao, size_ao, 1, device=dev)
+        occ[ma] = bake.ambient_occlusion(pa, na, grid).unsqueeze(1)
+        occ = dilate(occ, ma.float())
+        occ = torch.nn.functional.interpolate(
+            occ.permute(2, 0, 1)[None], size=(texture_size, texture_size), mode="bilinear",
+            align_corners=False,
+        )[0, 0]
+        ao = (occ.clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+        del grid
+        lap("occlusion")
+
     say("écriture du GLB")
     base_color = np.concatenate([tex[..., 0:3], tex[..., 5:6]], axis=-1)
-    metal_rough = np.concatenate(
-        [np.zeros_like(tex[..., 3:4]), tex[..., 4:5], tex[..., 3:4]], axis=-1
-    )
+    metal_rough = np.concatenate([ao[..., None], tex[..., 4:5], tex[..., 3:4]], axis=-1)
     # glTF : y vers le haut. TRELLIS : z vers le haut.
     pos_out = np.stack([v2[:, 0], v2[:, 2], -v2[:, 1]], axis=1)
     n = normals.cpu().numpy()
     nor_out = np.stack([n[:, 0], n[:, 2], -n[:, 1]], axis=1)
-    uv_out = uv.copy()
-    uv_out[:, 1] = 1 - uv_out[:, 1]
     # L'image est stockée ligne 0 en haut : le texel (i, j) a été rastérisé en v = (i+0,5)/S,
     # on la retourne pour que v = 1 - (i+0,5)/S tombe sur la bonne ligne.
+    tan_out = None
+    if tangents is not None:
+        tg = tangents.cpu().numpy()
+        tan_out = np.stack([tg[:, 0], tg[:, 2], -tg[:, 1], tg[:, 3]], axis=1)
     write_glb(
-        Path(path), pos_out, nor_out, uv_out, f2, base_color[::-1].copy(), metal_rough[::-1].copy()
+        Path(path), pos_out, nor_out, uv_out, f2, base_color[::-1].copy(),
+        metal_rough[::-1].copy(), tangents=tan_out,
+        normal_map=None if nmap_out is None else nmap_out[::-1].copy(), occlusion=occlusion,
     )
     lap("écriture")
     t["faces"] = int(f2.shape[0])

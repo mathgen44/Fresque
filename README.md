@@ -31,7 +31,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Face identity**: the generated person keeps the face of a reference photo as closely as possible, in other clothes and another pose. The face is guided during denoising, with no pasting.
 - **Body shape**: the person keeps the shape of their body in a new pose, through a 3D body model (SAM 3D Body + MHR) fitted to their photo.
 - **Face detail**: the face of the generated image is regenerated as a close-up and pasted back, for more detail and, with a reference face, a closer likeness.
-- **Image to 3D** (TRELLIS.2, node editor and command line): a textured 3D model (GLB, PBR materials) from one image, in about 1.5 minutes and 3.5 GB of VRAM, with no compiled CUDA extension.
+- **Image to 3D** (TRELLIS.2, node editor and command line): a textured 3D model (GLB, PBR materials, normal map and ambient occlusion) from one image, in about 1.5 minutes and 3.5 GB of VRAM, with no compiled CUDA extension.
 - **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
 - **Gallery**:
@@ -332,9 +332,16 @@ Décodage VAE ───────┘   (or any retouch node, or an image batch
 ```
 
 - the input is a generated image (output of **Décodage VAE** or a retouch node), a loaded image, or an **image batch** (one model per image). A generated image that is also saved with **Enregistrer l'image** is generated once;
-- settings: seed, resolution (1024, or 1536 for a finer shape), face count after simplification, texture size (1024, 2048 or 4096);
-- the save node shows the cut-out image; **double-click** it to open the 3D viewer: drag to rotate, right-click to pan, wheel to zoom, double-click to reframe, plain gray view without texture, **Download GLB** button. The viewer is built into the editor (WebGL2, no library);
+- settings: seed, resolution (1024, or 1536 for a finer shape), face count after simplification, texture size (1024, 2048 or 4096), **relief** (on by default, see below);
+- the save node shows the cut-out image; **double-click** it to open the 3D viewer: drag to rotate, right-click to pan, wheel to zoom, double-click to reframe, plain gray view without texture, relief on or off, **Download GLB** button. The viewer is built into the editor (WebGL2, no library);
 - the `.glb` file is written to the images folder (`<prefix>_<time>_g<seed>_<job>.glb`).
+
+**Relief.** The exported mesh is simplified (200,000 faces instead of several million), which smooths out engravings, seams and sharp edges. Fresque bakes them back into two textures of the GLB, read by every glTF viewer (Blender, Windows 3D Viewer, three.js…):
+
+- a **normal map** (tangent space, with the vertex tangents): the orientation of the full mesh, averaged in the texture voxels and projected onto the simplified mesh. It is averaged without regard to face direction, so thin double walls (glass, sheet metal) do not cancel out;
+- **ambient occlusion**, stored in the red channel of the metal/roughness texture: 32 rays per texel are marched through an occupancy grid of the full mesh, on both sides of the surface, and hollows get darker.
+
+Baking adds about 1 second. With the normal map in JPEG, the lantern GLB grows from 15 to 22.5 MB. Untick **relief** (or pass `--no-relief`) for a lighter file.
 
 The step (`mesh3d` worker role) runs on the GPU, one step at a time. If less than 9 GB of VRAM is free (12 GB at 1536), the image model moves to RAM first; otherwise Windows overflows into shared memory and everything slows down. TRELLIS.2 takes about 15 GB of RAM while loaded: it stays loaded while 3D jobs follow each other and is released after 5 minutes without one. On the RTX 5070 Ti, a 3D job takes 82 s once loaded, plus about 35 s of loading for the first one.
 
@@ -343,6 +350,7 @@ The step (`mesh3d` worker role) runs on the GPU, one step at a time. If less tha
 ```powershell
 fresque.bat image3d photo.png                        # 1024 voxels, 200,000 faces, 2K textures
 fresque.bat image3d photo.png --resolution 1536 --faces 400000 --texture 4096
+fresque.bat image3d photo.png --no-relief           # no normal map, no occlusion
 ```
 
 The subject is cut out with the same BiRefNet as **Supprimer l'arrière-plan**; an image with transparency is used as is. The model is written to `outputs/` as `<date>_<seed>.glb` and opens in Windows 3D Viewer, Blender or any glTF viewer.

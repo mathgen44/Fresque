@@ -117,6 +117,7 @@ class Mesh3DSpec(BaseModel):
     resolution: int = Field(1024)  # 1024 ou 1536 : finesse de la forme
     faces: int = Field(200_000, ge=10_000, le=2_000_000)  # faces après simplification
     texture: int = Field(2048)  # 1024, 2048 ou 4096 pixels de côté
+    relief: bool = True  # carte de normales et occlusion ambiante du maillage complet
 
     @model_validator(mode="after")
     def _choices(self):

@@ -192,8 +192,8 @@ def encodes_on_cpu(engine) -> bool:
 
 # Avancement du modèle 3D à chaque étape annoncée par TRELLIS.2 puis par l'export
 # (préparation, structure, forme 512, forme fine, texture, décodage, simplification,
-# dépliage UV, textures, écriture), d'après les durées mesurées à 1024.
-MESH3D_STAGES = (0.01, 0.04, 0.12, 0.3, 0.55, 0.78, 0.86, 0.9, 0.95, 0.99)
+# dépliage UV, textures, relief, écriture), d'après les durées mesurées à 1024.
+MESH3D_STAGES = (0.01, 0.04, 0.12, 0.3, 0.55, 0.78, 0.86, 0.9, 0.94, 0.96, 0.99)
 # VRAM libre voulue pour TRELLIS.2, par résolution : au-dessous, le moteur de génération
 # rend la sienne (sinon, sous Windows, le calcul déborde en RAM partagée : 80 s → 130 s).
 MESH3D_VRAM_MIB = {1024: 9000, 1536: 12000}
@@ -726,7 +726,8 @@ class Worker:
                 with tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / "model.glb"
                     to_glb(result, path, target_faces=spec.faces, texture_size=spec.texture,
-                           device=str(pipe.device), progress=progress)
+                           device=str(pipe.device), progress=progress,
+                           normal_map=spec.relief, occlusion=spec.relief)
                     return path.read_bytes()
             finally:
                 self.executing = False

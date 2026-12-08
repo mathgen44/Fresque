@@ -28,7 +28,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Identité du visage** : la personne générée reprend au plus près le visage d'une photo de référence, dans une autre tenue et une autre pose. Le visage est guidé pendant le débruitage, sans collage.
 - **Morphologie** : la personne garde la silhouette de son corps dans une nouvelle pose, grâce à un modèle 3D du corps (SAM 3D Body + MHR) ajusté sur sa photo.
 - **Détail du visage** : le visage de l'image produite est régénéré en gros plan puis recollé, pour plus de détails et, avec un visage de référence, plus de ressemblance.
-- **Image vers 3D** (TRELLIS.2, dans l'éditeur de nœuds et en ligne de commande) : un modèle 3D texturé (GLB, matériaux PBR) à partir d'une image, en 1 min 30 environ et 3,5 Go de VRAM, sans extension CUDA compilée.
+- **Image vers 3D** (TRELLIS.2, dans l'éditeur de nœuds et en ligne de commande) : un modèle 3D texturé (GLB, matériaux PBR, carte de normales et occlusion ambiante) à partir d'une image, en 1 min 30 environ et 3,5 Go de VRAM, sans extension CUDA compilée.
 - **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
 - **Galerie** :
@@ -329,9 +329,16 @@ Décodage VAE ───────┘   (ou un nœud de retouche, ou un lot d'i
 ```
 
 - en entrée : une image générée (sortie d'un **Décodage VAE** ou d'une retouche), une image chargée, ou un **lot d'images** (un modèle par image). Une image générée qui est aussi enregistrée avec **Enregistrer l'image** n'est générée qu'une fois ;
-- réglages : graine, résolution (1024, ou 1536 pour une forme plus fine), nombre de faces après simplification, taille des textures (1024, 2048 ou 4096) ;
-- le nœud d'enregistrement affiche l'image détourée ; un **double-clic** ouvre le visualiseur 3D : glisser pour tourner, clic droit pour déplacer, molette pour zoomer, double-clic pour recadrer, vue grise sans texture, bouton **Télécharger le GLB**. Le visualiseur est intégré à l'éditeur (WebGL2, sans bibliothèque) ;
+- réglages : graine, résolution (1024, ou 1536 pour une forme plus fine), nombre de faces après simplification, taille des textures (1024, 2048 ou 4096), **relief** (activé par défaut, voir plus bas) ;
+- le nœud d'enregistrement affiche l'image détourée ; un **double-clic** ouvre le visualiseur 3D : glisser pour tourner, clic droit pour déplacer, molette pour zoomer, double-clic pour recadrer, vue grise sans texture, relief activé ou non, bouton **Télécharger le GLB**. Le visualiseur est intégré à l'éditeur (WebGL2, sans bibliothèque) ;
 - le fichier `.glb` est écrit dans le dossier des images (`<préfixe>_<heure>_g<graine>_<job>.glb`).
+
+**Relief.** Le maillage exporté est simplifié (200 000 faces au lieu de plusieurs millions), ce qui efface gravures, coutures et arêtes vives. Fresque les recuit dans deux textures du GLB, lues par tous les lecteurs glTF (Blender, Visionneuse 3D de Windows, three.js…) :
+
+- une **carte de normales** (espace tangent, avec les tangentes des sommets) : l'orientation du maillage complet, moyennée dans les voxels de texture et projetée sur le maillage simplifié. La moyenne ne dépend pas du sens des faces : les parois doubles très minces (verre, tôle) ne s'annulent pas ;
+- l'**occlusion ambiante**, rangée dans le canal rouge de la texture métal/rugosité : 32 rayons par texel avancent dans une grille d'occupation du maillage complet, des deux côtés de la surface, et les creux s'assombrissent.
+
+La cuisson ajoute environ 1 seconde. Avec la carte de normales en JPEG, le GLB de la lanterne passe de 15 à 22,5 Mo. Décocher **relief** (ou `--no-relief`) donne un fichier plus léger.
 
 L'étape (rôle `mesh3d` du worker) tourne sur le GPU, une étape à la fois. S'il reste moins de 9 Go de VRAM libre (12 Go en 1536), le modèle d'image passe d'abord en RAM : sinon Windows déborde en mémoire partagée et tout ralentit. TRELLIS.2 occupe environ 15 Go de RAM une fois chargé : il le reste tant que les tâches 3D se suivent et il est libéré après 5 minutes sans tâche 3D. Sur la RTX 5070 Ti, une tâche 3D prend 82 s une fois TRELLIS.2 chargé, plus environ 35 s de chargement pour la première.
 
@@ -340,6 +347,7 @@ L'étape (rôle `mesh3d` du worker) tourne sur le GPU, une étape à la fois. S'
 ```powershell
 fresque.bat image3d photo.png                        # 1024 voxels, 200 000 faces, textures 2K
 fresque.bat image3d photo.png --resolution 1536 --faces 400000 --texture 4096
+fresque.bat image3d photo.png --no-relief           # sans carte de normales ni occlusion
 ```
 
 Le sujet est détouré avec le même BiRefNet que **Supprimer l'arrière-plan** ; une image avec transparence est utilisée telle quelle. Le modèle est écrit dans `outputs/` sous le nom `<date>_<graine>.glb` et s'ouvre dans la Visionneuse 3D de Windows, Blender ou tout lecteur glTF.

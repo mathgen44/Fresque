@@ -321,6 +321,7 @@ class Mesh3D:
     resolution: int
     faces: int
     texture: int
+    relief: bool = True
 
 
 @dataclass(frozen=True)
@@ -763,7 +764,7 @@ def _extra_steps(image: Image) -> dict[StepKind, str]:
 def _mesh_spec(image: Image) -> dict | None:
     m = image.mesh
     return None if m is None else {"seed": m.seed, "resolution": m.resolution,
-                                   "faces": m.faces, "texture": m.texture}
+                                   "faces": m.faces, "texture": m.texture, "relief": m.relief}
 
 
 def _loaded_image_output(image: Image, prefixe, batch_node, items, face_ref) -> Output:
@@ -886,8 +887,10 @@ def image_output(image: Image, prefixe: str) -> Output:
       description="Modèle 3D texturé (GLB, matériaux PBR) tiré d'une image : relier la sortie "
                   "d'un Décodage VAE, d'une retouche, ou une image chargée (ou un lot). Le "
                   "sujet est détouré puis reconstruit par TRELLIS.2 sur le GPU (~1 min 30 à "
-                  "la résolution 1024, ~2 min 45 à 1536). Poids à placer dans models/ "
-                  "(voir le README).",
+                  "la résolution 1024, ~2 min 45 à 1536). « Relief » : les détails fins du "
+                  "maillage complet (gravures, arêtes) sont gardés dans une carte de "
+                  "normales, et les creux assombris (occlusion ambiante). Poids à placer "
+                  "dans models/ (voir le README).",
       inputs={"image": (IMAGE, "image", False, (IMAGE, REFERENCE))},
       outputs={"modele3d": (MESH, "modèle 3D")},
       widgets=[
@@ -895,10 +898,11 @@ def image_output(image: Image, prefixe: str) -> Output:
           Combo("resolution", "résolution", "1024", ("1024", "1536")),
           Int("faces", "faces", 200_000, 10_000, 2_000_000, 10_000),
           Combo("texture", "texture", "2048", ("1024", "2048", "4096")),
+          Toggle("relief", "relief (normales, occlusion)", True),
       ],
       step=StepKind.MESH3D)
-def image_to_3d(_id, image, graine, resolution, faces, texture):
-    mesh = Mesh3D(_id, graine, int(resolution), faces, int(texture))
+def image_to_3d(_id, image, graine, resolution, faces, texture, relief=True):
+    mesh = Mesh3D(_id, graine, int(resolution), faces, int(texture), relief)
     if isinstance(image, Reference):
         if image.source is not None:
             raise ValueError("relier l'image produite directement, sans passer par une "

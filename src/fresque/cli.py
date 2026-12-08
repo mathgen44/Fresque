@@ -211,6 +211,7 @@ def _cmd_image3d(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{args.seed}.glb"
     export = to_glb(result, path, target_faces=args.faces, texture_size=args.texture, device=device,
+                    normal_map=not args.no_relief, occlusion=not args.no_relief,
                     progress=say)
     summary = {
         "total_s": round(time.perf_counter() - t0, 1), "generation": result.timings,
@@ -538,6 +539,8 @@ def build_parser() -> argparse.ArgumentParser:
     i3d.add_argument("--faces", type=int, default=200_000, help="nombre de faces du maillage final")
     i3d.add_argument("--texture", type=int, default=2048, choices=[1024, 2048, 4096],
                      help="taille des textures")
+    i3d.add_argument("--no-relief", action="store_true",
+                     help="sans carte de normales ni occlusion ambiante (GLB plus léger)")
     i3d.add_argument("--weights", action="append",
                      help="dossier des poids TRELLIS.2 (défaut : dossiers des modèles)")
     i3d.set_defaults(func=_cmd_image3d)

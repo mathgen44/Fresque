@@ -1,8 +1,9 @@
 /* Visualiseur de modèles 3D (GLB) de Fresque : WebGL2, sans dépendance.
  *
- * Fait pour les GLB produits par « Image vers 3D » (un maillage, une texture de
- * couleur, une texture métal/rugosité), mais lit tout glTF binaire simple : chaque
- * primitive triangulée avec positions, normales et coordonnées de texture.
+ * Fait pour les GLB produits par « Image vers 3D » (un maillage ; textures de
+ * couleur, métal/rugosité, normales et occlusion), mais lit tout glTF binaire
+ * simple : chaque primitive triangulée avec positions, normales et coordonnées de
+ * texture, tangentes facultatives.
  *
  * Souris : glisser pour tourner, clic droit (ou Maj) + glisser pour déplacer, molette
  * pour zoomer, double-clic pour recadrer. Le modèle tourne seul jusqu'au premier geste.
@@ -11,21 +12,21 @@
   "use strict";
 
   const VERT = `#version 300 es
-  in vec3 aPos; in vec3 aNormal; in vec2 aUv;
+  in vec3 aPos; in vec3 aNormal; in vec2 aUv; in vec4 aTangent;
   uniform mat4 uProj, uView;
-  out vec3 vPos; out vec3 vNormal; out vec2 vUv;
+  out vec3 vPos; out vec3 vNormal; out vec2 vUv; out vec4 vTangent;
   void main() {
-    vPos = aPos; vNormal = aNormal; vUv = aUv;
+    vPos = aPos; vNormal = aNormal; vUv = aUv; vTangent = aTangent;
     gl_Position = uProj * uView * vec4(aPos, 1.0);
   }`;
 
   // Lumière d'atelier : ciel/sol, une lumière principale et un contre-jour, GGX.
   const FRAG = `#version 300 es
   precision highp float;
-  in vec3 vPos; in vec3 vNormal; in vec2 vUv;
-  uniform sampler2D uColor, uMetalRough;
+  in vec3 vPos; in vec3 vNormal; in vec2 vUv; in vec4 vTangent;
+  uniform sampler2D uColor, uMetalRough, uNormalMap, uOcclusion;
   uniform vec4 uBaseColor; uniform vec2 uMR;  // facteurs du matériau
-  uniform bool uTextured, uHasColor, uHasMR;
+  uniform bool uTextured, uHasColor, uHasMR, uRelief, uHasNormalMap, uHasOcclusion;
   uniform vec3 uEye;
   out vec4 outColor;
   const float PI = 3.14159265;
@@ -45,7 +46,16 @@
   void main() {
     vec3 n = normalize(vNormal);
     vec3 v = normalize(uEye - vPos);
-    if (dot(n, v) < 0.0) n = -n;  // faces vues de dos (matériau double face)
+    float facing = dot(n, v) < 0.0 ? -1.0 : 1.0;  // faces vues de dos (double face)
+    if (uRelief && uHasNormalMap && dot(vTangent.xyz, vTangent.xyz) > 0.0) {
+      // Repère tangent glTF : bitangente = normale × tangente × w.
+      vec3 t = normalize(vTangent.xyz - n * dot(n, vTangent.xyz));
+      vec3 b = cross(n, t) * vTangent.w;
+      vec3 m = texture(uNormalMap, vUv).xyz * 2.0 - 1.0;
+      n = normalize(t * m.x + b * m.y + n * m.z);
+    }
+    n *= facing;
+    float ao = (uRelief && uHasOcclusion) ? texture(uOcclusion, vUv).r : 1.0;
     vec4 base = uBaseColor;
     float metal = uMR.x, rough = uMR.y;
     if (uTextured) {
@@ -60,7 +70,7 @@
            + light(n, v, normalize(vec3(-0.7, 0.3, -0.8)), vec3(1.0), albedo, metal, rough);
     float sky = 0.5 + 0.5 * n.y;
     vec3 ambient = mix(vec3(0.20, 0.19, 0.18), vec3(0.42, 0.45, 0.50), sky);
-    c += ambient * albedo * (1.0 - 0.6 * metal) + ambient * 0.25 * metal * albedo;
+    c += (ambient * albedo * (1.0 - 0.6 * metal) + ambient * 0.25 * metal * albedo) * ao;
     c = c / (c + vec3(1.0));  // tone mapping de Reinhard
     outColor = vec4(pow(c * 1.6, vec3(1.0 / 2.2)), 1.0);
   }`;
@@ -121,16 +131,23 @@
         if ((p.mode ?? 4) !== 4 || p.attributes.POSITION == null) continue;
         const mat = p.material != null ? json.materials[p.material] : {};
         const pbr = mat.pbrMetallicRoughness || {};
+        const mrIndex = pbr.metallicRoughnessTexture && pbr.metallicRoughnessTexture.index;
+        const occIndex = mat.occlusionTexture && mat.occlusionTexture.index;
         primitives.push({
           positions: accessor(p.attributes.POSITION),
           normals: p.attributes.NORMAL != null ? accessor(p.attributes.NORMAL) : null,
           uvs: p.attributes.TEXCOORD_0 != null ? accessor(p.attributes.TEXCOORD_0) : null,
+          tangents: p.attributes.TANGENT != null ? accessor(p.attributes.TANGENT) : null,
           indices: p.indices != null ? accessor(p.indices) : null,
           baseColor: pbr.baseColorFactor || [1, 1, 1, 1],
           metallic: pbr.metallicFactor ?? 1,
           roughness: pbr.roughnessFactor ?? 1,
           colorImage: await image(pbr.baseColorTexture && pbr.baseColorTexture.index),
-          mrImage: await image(pbr.metallicRoughnessTexture && pbr.metallicRoughnessTexture.index),
+          mrImage: await image(mrIndex),
+          normalImage: await image(mat.normalTexture && mat.normalTexture.index),
+          // Occlusion rangée dans le canal R de l'image métal/rugosité (cas courant).
+          occlusionInMR: occIndex != null && occIndex === mrIndex,
+          occlusionImage: occIndex != null && occIndex !== mrIndex ? await image(occIndex) : null,
         });
       }
     }
@@ -186,11 +203,13 @@
       this.program = this.link(VERT, FRAG);
       this.loc = {};
       for (const name of ["uProj", "uView", "uColor", "uMetalRough", "uBaseColor", "uMR",
-        "uTextured", "uHasColor", "uHasMR", "uEye"]) {
+        "uTextured", "uHasColor", "uHasMR", "uEye", "uNormalMap", "uOcclusion", "uRelief",
+        "uHasNormalMap", "uHasOcclusion"]) {
         this.loc[name] = gl.getUniformLocation(this.program, name);
       }
       this.parts = [];
       this.textured = true;
+      this.relief = true;
       this.autoRotate = true;
       this.reset();
       this.bindInput();
@@ -213,6 +232,7 @@
       gl.bindAttribLocation(prog, 0, "aPos");
       gl.bindAttribLocation(prog, 1, "aNormal");
       gl.bindAttribLocation(prog, 2, "aUv");
+      gl.bindAttribLocation(prog, 3, "aTangent");
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
       return prog;
@@ -262,6 +282,8 @@
         attrib(1, p.normals || computeNormals(p.positions, p.indices), 3);
         if (p.uvs) attrib(2, p.uvs, 2);
         else gl.vertexAttrib2f(2, 0, 0);
+        if (p.tangents) attrib(3, p.tangents, 4);
+        else gl.vertexAttrib4f(3, 0, 0, 0, 0);
         let count = p.positions.length / 3;
         let type = null;
         if (p.indices) {
@@ -275,9 +297,13 @@
         }
         gl.bindVertexArray(null);
         this.triangles += count / 3;
+        const mr = this.texture(p.mrImage, false);
         this.parts.push({
           vao, buffers, count, type,
-          color: this.texture(p.colorImage, true), mr: this.texture(p.mrImage, false),
+          color: this.texture(p.colorImage, true), mr,
+          normal: p.tangents ? this.texture(p.normalImage, false) : null,
+          occlusion: p.occlusionInMR ? mr : this.texture(p.occlusionImage, false),
+          ownOcclusion: !p.occlusionInMR,
           baseColor: p.baseColor, metallic: p.metallic, roughness: p.roughness,
         });
       }
@@ -293,6 +319,8 @@
         p.buffers.forEach((b) => gl.deleteBuffer(b));
         if (p.color) gl.deleteTexture(p.color);
         if (p.mr) gl.deleteTexture(p.mr);
+        if (p.normal) gl.deleteTexture(p.normal);
+        if (p.occlusion && p.ownOcclusion) gl.deleteTexture(p.occlusion);
       }
       this.parts = [];
     }
@@ -376,16 +404,25 @@
       gl.uniform3fv(this.loc.uEye, eye);
       gl.uniform1i(this.loc.uColor, 0);
       gl.uniform1i(this.loc.uMetalRough, 1);
+      gl.uniform1i(this.loc.uNormalMap, 2);
+      gl.uniform1i(this.loc.uOcclusion, 3);
+      gl.uniform1i(this.loc.uRelief, this.relief ? 1 : 0);
       for (const p of this.parts) {
         gl.uniform1i(this.loc.uTextured, this.textured ? 1 : 0);
         gl.uniform1i(this.loc.uHasColor, p.color ? 1 : 0);
         gl.uniform1i(this.loc.uHasMR, p.mr ? 1 : 0);
+        gl.uniform1i(this.loc.uHasNormalMap, p.normal ? 1 : 0);
+        gl.uniform1i(this.loc.uHasOcclusion, p.occlusion ? 1 : 0);
         gl.uniform4fv(this.loc.uBaseColor, p.baseColor);
         gl.uniform2f(this.loc.uMR, p.metallic, p.roughness);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, p.color);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, p.mr);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, p.normal);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, p.occlusion);
         gl.bindVertexArray(p.vao);
         if (p.type) gl.drawElements(gl.TRIANGLES, p.count, p.type, 0);
         else gl.drawArrays(gl.TRIANGLES, 0, p.count);
@@ -417,6 +454,7 @@
           <span class="spacer"></span>
           <select id="viewer3d-pick" hidden title="Modèle affiché"></select>
           <label class="viewer3d-toggle"><input type="checkbox" id="viewer3d-textured" checked> texture</label>
+          <label class="viewer3d-toggle" title="Carte de normales et occlusion ambiante"><input type="checkbox" id="viewer3d-relief" checked> relief</label>
           <a id="viewer3d-download" class="button" download>Télécharger le GLB</a>
           <button id="viewer3d-close" title="Fermer (Échap)">Fermer</button>
         </header>
@@ -431,6 +469,9 @@
     modal.querySelector("#viewer3d-close").onclick = close;
     modal.querySelector("#viewer3d-textured").onchange = (e) => {
       if (viewer) viewer.textured = e.target.checked;
+    };
+    modal.querySelector("#viewer3d-relief").onchange = (e) => {
+      if (viewer) viewer.relief = e.target.checked;
     };
     modal.querySelector("#viewer3d-pick").onchange = (e) => show(e.target.value);
     document.addEventListener("keydown", (e) => {
@@ -453,6 +494,7 @@
       viewer.load(await parseGlb(buffer));
       viewer.autoRotate = true;
       viewer.textured = modal.querySelector("#viewer3d-textured").checked;
+      viewer.relief = modal.querySelector("#viewer3d-relief").checked;
       info.textContent = `${Math.round(viewer.triangles).toLocaleString("fr-FR")} triangles · `
         + `${(buffer.byteLength / 2 ** 20).toFixed(1)} Mo`;
       status.hidden = true;
