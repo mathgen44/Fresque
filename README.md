@@ -131,9 +131,9 @@ Fresque recognizes each file by its content:
 
 - architecture and size (4B or 9B);
 - BFL or diffusers layout;
-- ComfyUI FP8 / NVFP4 checkpoints, which are decompressed and quantized again to suit your GPU.
+- ComfyUI FP8 / NVFP4 / INT8 checkpoints (including `int8_convrot`), which are decompressed and quantized again to suit your GPU.
 
-It also pairs the model with a compatible text encoder.
+It also pairs the model with a compatible text encoder: preferably a text-only Qwen3 (e.g. `qwen_3_8b_fp8mixed`), unquantized if one is available. Qwen3-VL encoders (e.g. `qwen3vl_8b_int8_convrot`, meant for other models in ComfyUI) are only a last resort, loaded without their vision part, because Klein was trained with text-only Qwen3.
 
 To use the models of an existing ComfyUI install without copying them, add their folder to `config.local.yaml`:
 

@@ -111,6 +111,85 @@ def test_decompression_fp8_comfyui(tmp_path):
     assert torch.allclose(sd["lin.weight"].float(), w, rtol=0.1, atol=0.05)
 
 
+def _int8_convrot(w, group=256):
+    """Quantifie comme ComfyUI (`int8_convrot`) : rotation de Hadamard par blocs de
+    colonnes (W @ Hᵀ), puis INT8 avec une échelle par ligne."""
+    h4 = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]],
+                      dtype=torch.float32)
+    h = h4
+    while h.shape[0] < group:
+        h = torch.kron(h, h4)
+    h = h / group ** 0.5
+    rot = (w.reshape(w.shape[0], -1, group) @ h.T).reshape(w.shape)
+    scale = rot.abs().amax(dim=1, keepdim=True) / 127
+    return torch.round(rot / scale).to(torch.int8), scale
+
+
+def _comfy_quant(conf: dict):
+    import json
+
+    return torch.tensor(list(json.dumps(conf).encode()), dtype=torch.uint8)
+
+
+def test_decompression_int8_convrot_comfyui(tmp_path):
+    from fresque.pipelines.sources import read_state_dict
+
+    torch.manual_seed(0)
+    w = torch.randn(8, 512) * 0.02
+    q, scale = _int8_convrot(w)
+    plain_q, plain_scale = torch.round(w / (w.abs().max() / 127)).to(torch.int8),         w.abs().max() / 127
+    save_file({
+        "a.weight": q, "a.weight_scale": scale,
+        "a.comfy_quant": _comfy_quant({"format": "int8_tensorwise", "convrot": True,
+                                       "convrot_groupsize": 256}),
+        "b.weight": plain_q, "b.weight_scale": plain_scale.reshape(1),
+        "b.comfy_quant": _comfy_quant({"format": "int8_tensorwise"}),
+        "norm.weight": torch.ones(8, dtype=torch.bfloat16),
+    }, tmp_path / "i8.safetensors")
+    sd = read_state_dict(tmp_path / "i8.safetensors")
+    assert set(sd) == {"a.weight", "b.weight", "norm.weight"}
+    assert sd["a.weight"].dtype == torch.bfloat16 and sd["a.weight"].requires_grad is False
+    # Sans la rotation inverse, l'erreur serait de l'ordre des poids eux-mêmes.
+    assert (sd["a.weight"].float() - w).abs().max() < 0.002
+    assert (sd["b.weight"].float() - w).abs().max() < 0.002
+
+
+def test_int8_de_format_inconnu_refuse_clairement(tmp_path):
+    from fresque.pipelines.sources import read_state_dict
+
+    save_file({"a.weight": torch.zeros(4, 4, dtype=torch.int8),
+               "a.weight_scale": torch.ones(4, 1),
+               "a.comfy_quant": _comfy_quant({"format": "w4a8_int8"})},
+              tmp_path / "x.safetensors")
+    with pytest.raises(ValueError, match="non pris en charge"):
+        read_state_dict(tmp_path / "x.safetensors")
+
+
+def test_encodeur_qwen3_vl_en_dernier_recours(models):
+    """Cas d'un dossier ComfyUI : `qwen3vl_8b_int8_convrot` (Qwen3-VL, INT8) passait
+    avant `qwen_3_8b_fp8mixed` par ordre alphabétique."""
+    from safetensors.torch import load_file
+
+    _flux2_bfl(models / "diffusion_models" / "k.safetensors", txt=96)
+    vl = models / "text_encoders" / "a-qwen3vl-int8.safetensors"
+    _qwen3(vl, hidden=32)
+    t = load_file(vl)
+    t["model.layers.0.mlp.gate_proj.weight"] = torch.zeros(96, 32, dtype=torch.int8)
+    t["model.layers.0.mlp.gate_proj.weight_scale"] = torch.ones(96, 1)
+    t["model.visual.blocks.0.attn.qkv.weight"] = torch.zeros(4, 4, dtype=torch.bfloat16)
+    save_file(t, vl)
+    info = catalog.inspect_file(vl, "text_encoder")
+    assert info.config["vision"] and info.fp8  # INT8 : à décompresser
+    assert catalog.scan([models]).find("k").text_encoder.name == "a-qwen3vl-int8"  # seul
+    fp8 = models / "text_encoders" / "b-qwen3-fp8.safetensors"
+    _qwen3(fp8, hidden=32)
+    t = load_file(fp8)
+    t["model.layers.0.mlp.gate_proj.weight"] = t["model.layers.0.mlp.gate_proj.weight"].to(
+        torch.float8_e4m3fn)
+    save_file(t, fp8)
+    assert catalog.scan([models]).find("k").text_encoder.name == "b-qwen3-fp8"
+
+
 def test_facteurs_nvfp4_dans_l_ordre_de_cublas():
     """Réarrangement de cuBLAS (tel que ComfyUI l'écrit), puis remise à plat."""
     from fresque.pipelines.sources import _from_blocked

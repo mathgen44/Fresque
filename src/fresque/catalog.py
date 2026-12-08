@@ -10,7 +10,7 @@ le dossier `models` d'une installation ComfyUI existante) :
 
 Chaque fichier est reconnu en lisant seulement son en-tête (noms et formes des
 tenseurs) : architecture, dimensions, format (original BFL, diffusers, FP8 de
-ComfyUI). Un modèle de débruitage devient un modèle utilisable dès qu'un encodeur
+ComfyUI, INT8 « convrot » de ComfyUI). Un modèle de débruitage devient un modèle utilisable dès qu'un encodeur
 compatible est présent (dimension d'entrée du texte = 3 × taille de l'encodeur) ;
 sans VAE compatible, celui de FLUX.2 (commun à toute la famille) est utilisé.
 
@@ -68,7 +68,7 @@ class ModelFile:
     layout: str  # bfl | diffusers | hf | ldm
     config: dict  # dimensions déduites des tenseurs
     bf16_mib: int  # taille une fois décompressé en BF16
-    fp8: bool  # poids en FP8 (ComfyUI) à décompresser au chargement
+    fp8: bool  # poids quantifiés (FP8, NVFP4, INT8 de ComfyUI) à décompresser au chargement
 
     @property
     def name(self) -> str:
@@ -159,6 +159,9 @@ def _detect_qwen3(h: dict) -> dict | None:
     vocab, hidden = emb["shape"]
     return {
         "prefix": prefix,
+        # Qwen3-VL (tour de vision en plus) : modèle de langage réentraîné, différent du
+        # Qwen3 texte avec lequel Klein a été entraîné ; seulement en dernier recours.
+        "vision": any(k.startswith(("model.visual.", "visual.")) for k in h),
         "hidden_size": hidden, "vocab_size": vocab, "head_dim": head_dim,
         "num_hidden_layers": _layers(h, f"{prefix}layers"),
         "num_attention_heads": q["shape"][0] // head_dim,
@@ -189,8 +192,10 @@ def inspect_file(path: Path, kind: str) -> ModelFile | str:
         out, packed = tensors[k]["shape"]
         tensors[k] = {**tensors[k], "dtype": "NVFP4", "shape": [out, packed * 2]}
     bf16 = sum(_numel(v["shape"]) * 2 for v in tensors.values()
-               if v["dtype"] in ("BF16", "F16", "F32", "F8_E4M3", "F8_E5M2", "NVFP4"))
-    fp8 = bool(nvfp4) or any(v["dtype"].startswith("F8") for v in h.values())
+               if v["dtype"] in ("BF16", "F16", "F32", "F8_E4M3", "F8_E5M2", "NVFP4", "I8"))
+    # FP8, NVFP4 ou INT8 (ComfyUI, ex. `int8_convrot`) : décompressés au chargement.
+    fp8 = bool(nvfp4) or any(v["dtype"].startswith("F8") or v["dtype"] == "I8"
+                             for v in h.values())
     if kind == "transformer":
         found = _detect_transformer(tensors)
         if found is None:
@@ -269,8 +274,9 @@ def scan(roots: list[Path]) -> Catalog:
             catalog.ignored.append((tr.path, f"aucun encodeur compatible (Qwen3 de taille "
                                              f"{needed // 3} attendu dans text_encoders/)"))
             continue
-        # Préférence : encodeur non quantifié (plus fidèle), puis le premier par nom.
-        te = sorted(encoders, key=lambda f: (f.fp8, f.name))[0]
+        # Préférence : Qwen3 texte plutôt que Qwen3-VL, puis encodeur non quantifié
+        # (plus fidèle), puis le premier par nom.
+        te = sorted(encoders, key=lambda f: (f.config.get("vision", False), f.fp8, f.name))[0]
         vae = next((v for v in by_kind["vae"]
                     if v.config["bn_channels"] == tr.config["in_channels"]), None)
         name = tr.name

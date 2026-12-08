@@ -128,9 +128,9 @@ Fresque reconnaît chaque fichier à son contenu :
 
 - architecture et taille (4B ou 9B) ;
 - disposition BFL ou diffusers ;
-- fichiers FP8 / NVFP4 de ComfyUI, décompressés puis quantifiés à nouveau selon votre GPU.
+- fichiers FP8 / NVFP4 / INT8 (dont `int8_convrot`) de ComfyUI, décompressés puis quantifiés à nouveau selon votre GPU.
 
-Il associe aussi au modèle un encodeur de texte compatible.
+Il associe aussi au modèle un encodeur de texte compatible : de préférence un Qwen3 texte (ex. `qwen_3_8b_fp8mixed`), non quantifié s'il y en a un. Les encodeurs Qwen3-VL (ex. `qwen3vl_8b_int8_convrot`, prévus pour d'autres modèles dans ComfyUI) ne servent qu'en dernier recours, sans leur partie vision, car Klein a été entraîné avec Qwen3 texte.
 
 Pour réutiliser les modèles d'une installation ComfyUI sans les copier, ajouter son dossier dans `config.local.yaml` :
 

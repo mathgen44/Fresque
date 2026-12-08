@@ -2,7 +2,7 @@
 
   DiffusersSource : un dépôt au format diffusers (Hugging Face, `models/diffusers/`).
   FilesSource     : des fichiers séparés à la manière de ComfyUI (catalogue), y compris
-                    au format d'origine de BFL et en FP8 « mixte » de ComfyUI.
+                    au format d'origine de BFL, en FP8 « mixte » et en INT8 de ComfyUI.
 
 Une source fournit chaque composant en BF16 sur le CPU (l'encodeur déjà tronqué),
 ou vide (paramètres sur `meta`) pour le remplir depuis le cache des poids quantifiés.
@@ -11,6 +11,7 @@ ou vide (paramètres sur `meta`) pour le remplir depuis le cache des poids quant
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from fresque import catalog as cat
@@ -151,9 +152,49 @@ def dequantize_nvfp4(packed, block_scale, global_scale, *, hi_first=False, swizz
     return values * scales.repeat_interleave(16, dim=1) * global_scale.float()
 
 
+def _hadamard(size: int):
+    """Matrice de Hadamard « régulière » normalisée de ComfyUI (ConvRot) : produits de
+    Kronecker de H4 ; symétrique et orthogonale, donc sa propre inverse."""
+    import torch
+
+    if size < 4 or 4 ** round(math.log(size, 4)) != size:
+        raise ValueError(f"taille de groupe ConvRot invalide : {size} (puissance de 4 attendue)")
+    h4 = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]],
+                      dtype=torch.float32)
+    h = h4
+    while h.shape[0] < size:
+        h = torch.kron(h, h4)
+    return h / size ** 0.5
+
+
+def dequantize_int8(q, scale, *, convrot_groupsize: int | None = None):
+    """INT8 de ComfyUI : valeur × échelle (par ligne ou globale). Avec ConvRot, les poids
+    ont été tournés par blocs de colonnes (W @ Hᵀ) avant quantification : on applique la
+    rotation inverse (H est sa propre inverse)."""
+    w = q.float() * scale.float()
+    if convrot_groupsize:
+        out_f, in_f = w.shape
+        if in_f % convrot_groupsize:
+            raise ValueError(f"{in_f} colonnes : non divisible par {convrot_groupsize} (ConvRot)")
+        h = _hadamard(convrot_groupsize)
+        w = (w.reshape(out_f, -1, convrot_groupsize) @ h.T).reshape(out_f, in_f)
+    return w
+
+
+def _comfy_quant(f, keys: set, stem: str) -> dict:
+    """Description de quantification d'une couche ComfyUI (`<couche>.comfy_quant`)."""
+    key = f"{stem}.comfy_quant"
+    if key not in keys:
+        return {}
+    try:
+        return json.loads(bytes(f.get_tensor(key).tolist()))
+    except ValueError:
+        return {}
+
+
 def read_state_dict(path: Path, keep=lambda k: True, rename=lambda k: k) -> dict:
-    """Lit un fichier safetensors en BF16. Le FP8 et le NVFP4 de ComfyUI sont
-    décompressés ; leurs métadonnées de quantification sont ignorées."""
+    """Lit un fichier safetensors en BF16. Le FP8, le NVFP4 et l'INT8 (dont « convrot »)
+    de ComfyUI sont décompressés ; leurs métadonnées de quantification sont ignorées."""
     import torch
     from safetensors import safe_open
 
@@ -165,7 +206,16 @@ def read_state_dict(path: Path, keep=lambda k: True, rename=lambda k: k) -> dict
                 continue
             tensor = f.get_tensor(key)
             stem = key.removesuffix(".weight")
-            if tensor.dtype == torch.uint8 and f"{stem}.weight_scale_2" in keys:
+            if tensor.dtype == torch.int8:
+                quant = _comfy_quant(f, keys, stem)
+                if f"{stem}.weight_scale" not in keys or quant.get("format", "int8_tensorwise")                         not in ("int8_tensorwise", "int8_rowwise"):
+                    raise ValueError(f"{path.name} : {key} en INT8 de format non pris en charge "
+                                     f"({quant.get('format', 'sans échelle')})")
+                tensor = dequantize_int8(
+                    tensor, f.get_tensor(f"{stem}.weight_scale"),
+                    convrot_groupsize=int(quant.get("convrot_groupsize", 256))
+                    if quant.get("convrot") else None)
+            elif tensor.dtype == torch.uint8 and f"{stem}.weight_scale_2" in keys:
                 tensor = dequantize_nvfp4(tensor, f.get_tensor(f"{stem}.weight_scale"),
                                           f.get_tensor(f"{stem}.weight_scale_2"),
                                           hi_first=True, swizzled=True)  # format ComfyUI
@@ -296,7 +346,8 @@ class FilesSource:
                 full = key if prefix else f"model.{key}"
                 if full.startswith("model.layers."):
                     return int(full.split(".")[2]) < TEXT_ENCODER_KEEP_LAYERS
-                return not full.startswith("lm_head.")
+                # Tour de vision de Qwen3-VL : inutile pour encoder un prompt.
+                return not full.startswith(("lm_head.", "model.visual."))
 
             state = read_state_dict(te.path, keep=keep,
                                     rename=lambda k: k if prefix else f"model.{k}")

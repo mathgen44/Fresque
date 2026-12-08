@@ -138,7 +138,7 @@ def kept_tensor(component: str, tensor_name: str) -> bool:
         return True
     if tensor_name.startswith("model.layers."):
         return int(tensor_name.split(".")[2]) < TEXT_ENCODER_KEEP_LAYERS
-    return not tensor_name.startswith(("model.norm.", "lm_head."))
+    return not tensor_name.startswith(("model.norm.", "lm_head.", "model.visual."))
 
 
 def component_sizes_mib(model_dir: Path) -> dict[str, int]:
