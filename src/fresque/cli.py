@@ -212,6 +212,7 @@ def _cmd_image3d(args: argparse.Namespace) -> int:
     path = out_dir / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{args.seed}.glb"
     export = to_glb(result, path, target_faces=args.faces, texture_size=args.texture, device=device,
                     normal_map=not args.no_relief, occlusion=not args.no_relief,
+                    **({"max_hole": 0.0} if args.keep_holes else {}),
                     progress=say)
     summary = {
         "total_s": round(time.perf_counter() - t0, 1), "generation": result.timings,
@@ -541,6 +542,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="taille des textures")
     i3d.add_argument("--no-relief", action="store_true",
                      help="sans carte de normales ni occlusion ambiante (GLB plus léger)")
+    i3d.add_argument("--keep-holes", action="store_true",
+                     help="ne pas boucher les petits trous du maillage")
     i3d.add_argument("--weights", action="append",
                      help="dossier des poids TRELLIS.2 (défaut : dossiers des modèles)")
     i3d.set_defaults(func=_cmd_image3d)

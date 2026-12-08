@@ -38,9 +38,9 @@ def fake_export(monkeypatch):
     calls = []
 
     def to_glb(result, path, *, target_faces, texture_size, device, progress=None,
-               normal_map=True, occlusion=True):
+               normal_map=True, occlusion=True, max_hole=None):
         assert normal_map == occlusion
-        calls.append((result, target_faces, texture_size, normal_map))
+        calls.append((result, target_faces, texture_size, normal_map, max_hole))
         path.write_bytes(GLB)
         return {}
 
@@ -86,7 +86,7 @@ def test_image_generee_puis_modele_3d(tmp_path, fake_export):
         pipe = FakePipe()
         w = _worker(client, pipe)
         wf = _with_3d(basic(), graine=7, resolution="1536", faces=50_000, texture="1024",
-                      relief=False)
+                      relief=False, trous=False)
         del wf["nodes"]["5"]  # sans « Enregistrer l'image »
         run = client.post("/v1/runs", json=wf)
         assert run.status_code == 201, run.text
@@ -96,7 +96,7 @@ def test_image_generee_puis_modele_3d(tmp_path, fake_export):
         view = client.get(f"/v1/runs/{run['id']}").json()
         assert view["state"] == "done", view
         assert pipe.calls == [("RGBA", 7, 1536)]  # image détourée avant la 3D
-        assert fake_export == [("résultat", 50_000, 1024, False)]
+        assert fake_export == [("résultat", 50_000, 1024, False, 0.0)]
         st = view["nodes"]["7"]
         assert view["nodes"]["6"]["done"] == 1
         assert len(st["models"]) == 1 and len(st["images"]) == 1

@@ -727,7 +727,8 @@ class Worker:
                     path = Path(tmp) / "model.glb"
                     to_glb(result, path, target_faces=spec.faces, texture_size=spec.texture,
                            device=str(pipe.device), progress=progress,
-                           normal_map=spec.relief, occlusion=spec.relief)
+                           normal_map=spec.relief, occlusion=spec.relief,
+                           **({} if spec.fill_holes else {"max_hole": 0.0}))
                     return path.read_bytes()
             finally:
                 self.executing = False

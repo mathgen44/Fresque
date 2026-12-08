@@ -2,7 +2,8 @@
 
 Remplace ``o_voxel.postprocess.to_glb`` (CuMesh, nvdiffrast, flex_gemm) :
 
-1. nettoyage et simplification du maillage (fast-simplification, MIT) ;
+1. nettoyage, bouchage des petits trous (voir ``holes``) et simplification du
+   maillage (fast-simplification, MIT) ;
 2. dépliage UV (xatlas, MIT) ;
 3. rastérisation des triangles dans l'espace UV, en PyTorch sur le GPU ;
 4. échantillonnage trilinéaire des voxels de texture à la position 3D de
@@ -26,9 +27,15 @@ import numpy as np
 import torch
 
 from . import bake
+from .holes import fill_holes
 from .voxels import SparseIndex, sample_trilinear
 
 log = logging.getLogger("fresque.trellis2")
+
+# Périmètre maximal des trous bouchés (objet dans [-0,5 ; 0,5]³) : une douzaine de
+# voxels à la résolution 1024. Les défauts de l'extraction sont plus petits ; les
+# perçages voulus (évents d'une tôle mince, ~0,04) plus grands, et restent ouverts.
+MAX_HOLE = 0.012
 
 
 # --- Maillage ---
@@ -342,11 +349,13 @@ def to_glb(
     progress=None,
     normal_map: bool = True,
     occlusion: bool = True,
+    max_hole: float = MAX_HOLE,
 ) -> dict:
     """Simplifie, déplie, texture et écrit ``result`` (``pipeline.Result``) en GLB.
 
     ``normal_map``, ``occlusion`` : cuit aussi la carte de normales et l'occlusion
-    ambiante du maillage complet."""
+    ambiante du maillage complet. ``max_hole`` : périmètre maximal des trous bouchés
+    (objet dans [-0,5 ; 0,5]³) ; 0 pour n'en boucher aucun."""
     say = progress or (lambda s: None)
     t = {}
     clock = time.perf_counter()
@@ -365,6 +374,9 @@ def to_glb(
     a, b, c = (hv[hf[:, i]].double() for i in range(3))
     if (a * torch.cross(b, c, dim=1)).sum() < 0:
         hf = hf[:, [0, 2, 1]]
+    if max_hole > 0:
+        fv, ff, t["trous bouchés"] = fill_holes(hv.numpy(), hf.numpy(), max_hole)
+        hv, hf = torch.from_numpy(fv), torch.from_numpy(ff)
     v, f = simplify(hv.numpy(), hf.numpy(), target_faces)
     lap("simplification")
 

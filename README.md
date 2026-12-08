@@ -343,6 +343,8 @@ Décodage VAE ───────┘   (or any retouch node, or an image batch
 
 Baking adds about 1 second. With the normal map in JPEG, the lantern GLB grows from 15 to 22.5 MB. Untick **relief** (or pass `--no-relief`) for a lighter file.
 
+**Hole filling.** The mesh extracted by TRELLIS.2 is open in places: thousands of small gaps where the sparse grid stops, often on thin walls. Before simplification, Fresque finds the boundary loops (and the open boundary chains that stop on a non-manifold edge), and closes every loop whose perimeter is under 1.2 % of the object's size with a fan of triangles oriented like its neighbours. On the test lantern, 14,523 holes are filled in about 1 second, while the real openings (the vents) stay open. Untick **boucher les petits trous** (or pass `--keep-holes`) to keep the raw mesh.
+
 The step (`mesh3d` worker role) runs on the GPU, one step at a time. If less than 9 GB of VRAM is free (12 GB at 1536), the image model moves to RAM first; otherwise Windows overflows into shared memory and everything slows down. TRELLIS.2 takes about 15 GB of RAM while loaded: it stays loaded while 3D jobs follow each other and is released after 5 minutes without one. On the RTX 5070 Ti, a 3D job takes 82 s once loaded, plus about 35 s of loading for the first one.
 
 `fresque image3d` does the same from the command line. It turns one image into a textured 3D model (GLB with PBR materials: color, metal, roughness) with Microsoft's [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) (MIT license):
@@ -351,6 +353,7 @@ The step (`mesh3d` worker role) runs on the GPU, one step at a time. If less tha
 fresque.bat image3d photo.png                        # 1024 voxels, 200,000 faces, 2K textures
 fresque.bat image3d photo.png --resolution 1536 --faces 400000 --texture 4096
 fresque.bat image3d photo.png --no-relief           # no normal map, no occlusion
+fresque.bat image3d photo.png --keep-holes          # leave the small holes open
 ```
 
 The subject is cut out with the same BiRefNet as **Supprimer l'arrière-plan**; an image with transparency is used as is. The model is written to `outputs/` as `<date>_<seed>.glb` and opens in Windows 3D Viewer, Blender or any glTF viewer.
