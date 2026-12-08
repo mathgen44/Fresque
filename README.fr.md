@@ -28,6 +28,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Identité du visage** : la personne générée reprend au plus près le visage d'une photo de référence, dans une autre tenue et une autre pose. Le visage est guidé pendant le débruitage, sans collage.
 - **Morphologie** : la personne garde la silhouette de son corps dans une nouvelle pose, grâce à un modèle 3D du corps (SAM 3D Body + MHR) ajusté sur sa photo.
 - **Détail du visage** : le visage de l'image produite est régénéré en gros plan puis recollé, pour plus de détails et, avec un visage de référence, plus de ressemblance.
+- **Image vers 3D** (TRELLIS.2, en ligne de commande pour l'instant) : un modèle 3D texturé (GLB, matériaux PBR) à partir d'une image, en 1 min 30 environ et 3,5 Go de VRAM, sans extension CUDA compilée.
 - **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
 - **Galerie** :
@@ -95,8 +96,8 @@ Le modèle par défaut, FLUX.2 Klein 4B, est téléchargé depuis Hugging Face �
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/mathgen44/Fresque.git && cd Fresque
-uv sync --extra cu132 --extra inference --extra quant --extra server   # GPU NVIDIA
-# uv sync --extra cpu --extra inference --extra server                 # sans GPU NVIDIA
+uv sync --extra cu132 --extra inference --extra quant --extra server --extra mesh3d   # GPU NVIDIA
+# uv sync --extra cpu --extra inference --extra server --extra mesh3d                 # sans GPU NVIDIA
 uv run fresque serve
 ```
 
@@ -318,6 +319,33 @@ Le LoRA est appliqué à la volée, sans modifier les poids du modèle :
 
 Un LoRA prévu pour l'autre modèle de base (4B ou 9B) est refusé avec un message clair.
 
+## Image vers 3D
+
+`fresque image3d` transforme une image en modèle 3D texturé (GLB avec matériaux PBR : couleur, métal, rugosité) grâce à [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) de Microsoft (licence MIT) :
+
+```powershell
+fresque.bat image3d photo.png                        # 1024 voxels, 200 000 faces, textures 2K
+fresque.bat image3d photo.png --resolution 1536 --faces 400000 --texture 4096
+```
+
+Le sujet est détouré avec le même BiRefNet que **Supprimer l'arrière-plan** ; une image avec transparence est utilisée telle quelle. Le modèle est écrit dans `outputs/` sous le nom `<date>_<graine>.glb` et s'ouvre dans la Visionneuse 3D de Windows, Blender ou tout lecteur glTF.
+
+Le code officiel demande des extensions CUDA compilées (FlexGEMM, O-Voxel, CuMesh, nvdiffrast), difficiles à construire sous Windows. Fresque garde les définitions des modèles de Microsoft (`src/fresque/trellis2/`, `LICENSE-TRELLIS.txt`) et remplace chaque extension par du PyTorch pur : convolution 3D creuse, attention (SDPA), table des voxels, extraction du maillage, rastérisation UV et cuisson des textures. La simplification du maillage et le dépliage UV utilisent fast-simplification et xatlas (MIT, extra `mesh3d`).
+
+**Poids** (environ 9,6 Go). Fresque les cherche dans `models/` et dans `models.extra_paths` :
+
+- les fichiers réempaquetés par Comfy-Org, qu'une installation ComfyUI a peut-être déjà : [`trellis_2_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/TRELLIS.2/tree/main/diffusion_models) (les quatre modèles de flux, INT8 décompressé au chargement), [`trellis_2_shape_vae_bf16.safetensors`, `trellis_2_texture_vae_bf16.safetensors` et `dino_v3_L_naf_fp32.safetensors`](https://huggingface.co/Comfy-Org/Pixal3D/tree/main) ;
+- ou les fichiers officiels de [microsoft/TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B/tree/main/ckpts) et `ss_dec_conv3d_16l8_fp16` de [microsoft/TRELLIS-image-large](https://huggingface.co/microsoft/TRELLIS-image-large/tree/main/ckpts), plus DINOv3 ViT-L/16 (accès restreint sur Hugging Face).
+
+Mesures sur une RTX 5070 Ti (16 Go), image d'une lanterne, premier lancement (chargement compris) :
+
+| Réglage | Génération | Export | Pic de VRAM |
+|---|---|---|---|
+| 1024, 200 000 faces, textures 2K | 74 s | 12 s | 3,3 Go |
+| 1536, 400 000 faces, textures 4K | 139 s | 26 s | 6,2 Go |
+
+Un seul modèle est sur le GPU à la fois. Les matières transparentes (verre) ressortent opaques, comme dans le pipeline officiel.
+
 ## Performances
 
 Mesures sur une RTX 5070 Ti (16 Go) avec un Ryzen 7 9800X3D, en 1024×1024 et 4 étapes, PyTorch 2.15 (CUDA 13.2) :
@@ -375,6 +403,7 @@ fresque.bat                    # l'application, en poste partagé
 fresque.bat hw                 # profil matériel et formats prévus
 fresque.bat models             # modèles et LoRA trouvés
 fresque.bat generate "un phare sous l'orage, fresque murale" --runs 3
+fresque.bat image3d photo.png  # modèle 3D texturé (GLB)
 fresque.bat submit --count 4 "un phare sous l'orage"
 ```
 
@@ -421,4 +450,6 @@ Les modèles qu'il télécharge ont leur propre licence :
 - FLUX.2 Klein : voir la fiche de chaque modèle ;
 - OpenCV YuNet et SFace : Apache 2.0 ;
 - SAM 3D Body : SAM License de Meta. Fresque en inclut une réimplémentation (`src/fresque/body/sam3d.py`), avec le texte de la licence (`src/fresque/body/LICENSE-SAM.txt`) ;
-- modèle de corps MHR : Apache 2.0, code repris dans `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`).
+- modèle de corps MHR : Apache 2.0, code repris dans `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`) ;
+- TRELLIS.2 : MIT (Microsoft). Son code de modèles est inclus dans `src/fresque/trellis2/` (`LICENSE-TRELLIS.txt`) ;
+- DINOv3 : DINOv3 License de Meta.

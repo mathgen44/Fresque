@@ -29,6 +29,11 @@ quant = [
     "torchao>=0.18",
     "bitsandbytes>=0.50",
 ]
+# Image → 3D (TRELLIS.2) : simplification du maillage et dépliage UV (licences MIT).
+mesh3d = [
+    "fast-simplification>=0.1.7",
+    "xatlas>=0.0.9",
+]
 # Coordinateur (sans PyTorch) et communication des workers.
 server = [
     "fastapi>=0.115",
@@ -77,12 +82,24 @@ packages = ["src/fresque"]
 [tool.fresque.portable]
 # Version portable Windows : extras installés et dépôt de PyTorch. Lu par
 # scripts/build_portable.py et par la mise à jour de la version portable.
-extras = ["cu132", "inference", "quant", "server"]
+extras = ["cu132", "inference", "quant", "server", "mesh3d"]
 torch-index = "https://download.pytorch.org/whl/cu132"
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Code de TRELLIS.2 (Microsoft, MIT) repris tel quel : gardé proche de l'original.
+extend-exclude = [
+    "src/fresque/trellis2/models",
+    "src/fresque/trellis2/pipelines",
+    "src/fresque/trellis2/modules/*.py",
+    "src/fresque/trellis2/modules/attention",
+    "src/fresque/trellis2/modules/transformer",
+    "src/fresque/trellis2/modules/sparse/*.py",
+    "src/fresque/trellis2/modules/sparse/attention",
+    "src/fresque/trellis2/modules/sparse/spatial",
+    "src/fresque/trellis2/modules/sparse/transformer",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

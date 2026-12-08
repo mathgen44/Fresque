@@ -29,7 +29,7 @@ if not defined FRESQUE_TORCH (
     if errorlevel 1 (set "FRESQUE_TORCH=cpu") else (set "FRESQUE_TORCH=cu132")
 )
 
-set "EXTRAS=--extra %FRESQUE_TORCH% --extra inference --extra quant --extra server"
+set "EXTRAS=--extra %FRESQUE_TORCH% --extra inference --extra quant --extra server --extra mesh3d"
 if "%~1"=="" goto app
 uv run %EXTRAS% fresque %*
 exit /b

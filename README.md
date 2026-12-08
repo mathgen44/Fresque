@@ -31,6 +31,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Face identity**: the generated person keeps the face of a reference photo as closely as possible, in other clothes and another pose. The face is guided during denoising, with no pasting.
 - **Body shape**: the person keeps the shape of their body in a new pose, through a 3D body model (SAM 3D Body + MHR) fitted to their photo.
 - **Face detail**: the face of the generated image is regenerated as a close-up and pasted back, for more detail and, with a reference face, a closer likeness.
+- **Image to 3D** (TRELLIS.2, command line for now): a textured 3D model (GLB, PBR materials) from one image, in about 1.5 minutes and 3.5 GB of VRAM, with no compiled CUDA extension.
 - **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
 - **Gallery**:
@@ -98,8 +99,8 @@ The default model, FLUX.2 Klein 4B, is downloaded from Hugging Face on the first
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/mathgen44/Fresque.git && cd Fresque
-uv sync --extra cu132 --extra inference --extra quant --extra server   # NVIDIA GPU
-# uv sync --extra cpu --extra inference --extra server                 # no NVIDIA GPU
+uv sync --extra cu132 --extra inference --extra quant --extra server --extra mesh3d   # NVIDIA GPU
+# uv sync --extra cpu --extra inference --extra server --extra mesh3d                 # no NVIDIA GPU
 uv run fresque serve
 ```
 
@@ -321,6 +322,33 @@ The LoRA is applied on the fly, without changing the model weights:
 
 A LoRA made for the other base model (4B vs 9B) is rejected with a clear error.
 
+## Image to 3D
+
+`fresque image3d` turns one image into a textured 3D model (GLB with PBR materials: color, metal, roughness) with Microsoft's [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) (MIT license):
+
+```powershell
+fresque.bat image3d photo.png                        # 1024 voxels, 200,000 faces, 2K textures
+fresque.bat image3d photo.png --resolution 1536 --faces 400000 --texture 4096
+```
+
+The subject is cut out with the same BiRefNet as **Supprimer l'arrière-plan**; an image with transparency is used as is. The model is written to `outputs/` as `<date>_<seed>.glb` and opens in Windows 3D Viewer, Blender or any glTF viewer.
+
+The official code needs compiled CUDA extensions (FlexGEMM, O-Voxel, CuMesh, nvdiffrast) that are hard to build on Windows. Fresque keeps Microsoft's model definitions (`src/fresque/trellis2/`, `LICENSE-TRELLIS.txt`) and replaces every extension with plain PyTorch: sparse 3D convolution, attention (SDPA), voxel hash map, mesh extraction, UV rasterization and texture baking. Mesh simplification and UV unwrapping use fast-simplification and xatlas (MIT, `mesh3d` extra).
+
+**Weights** (about 9.6 GB). Fresque looks for them in `models/` and in `models.extra_paths`:
+
+- the files repackaged by Comfy-Org, which a ComfyUI install may already have: [`trellis_2_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/TRELLIS.2/tree/main/diffusion_models) (the four flow models, INT8 decompressed on load), [`trellis_2_shape_vae_bf16.safetensors`, `trellis_2_texture_vae_bf16.safetensors` and `dino_v3_L_naf_fp32.safetensors`](https://huggingface.co/Comfy-Org/Pixal3D/tree/main);
+- or the official files of [microsoft/TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B/tree/main/ckpts) and `ss_dec_conv3d_16l8_fp16` from [microsoft/TRELLIS-image-large](https://huggingface.co/microsoft/TRELLIS-image-large/tree/main/ckpts), plus DINOv3 ViT-L/16 (gated on Hugging Face).
+
+Measured on an RTX 5070 Ti (16 GB), lantern image, first run (loading included):
+
+| Setting | Generation | Export | VRAM peak |
+|---|---|---|---|
+| 1024, 200,000 faces, 2K textures | 74 s | 12 s | 3.3 GB |
+| 1536, 400,000 faces, 4K textures | 139 s | 26 s | 6.2 GB |
+
+Only one model is on the GPU at a time. Transparent materials (glass) come out opaque, as in the official pipeline.
+
 ## Performance
 
 Measured on an RTX 5070 Ti (16 GB) with a Ryzen 7 9800X3D, at 1024×1024 with 4 steps, PyTorch 2.15 (CUDA 13.2):
@@ -378,6 +406,7 @@ fresque.bat                    # the app, in shared-PC mode
 fresque.bat hw                 # hardware profile and planned formats
 fresque.bat models             # models and LoRAs found
 fresque.bat generate "a lighthouse in a storm, mural painting" --runs 3
+fresque.bat image3d photo.png  # textured 3D model (GLB)
 fresque.bat submit --count 4 "a lighthouse in a storm"
 ```
 
@@ -424,4 +453,6 @@ The models it downloads have their own licenses:
 - FLUX.2 Klein: see each model card;
 - OpenCV YuNet and SFace: Apache 2.0;
 - SAM 3D Body: Meta's SAM License. Fresque includes a reimplementation (`src/fresque/body/sam3d.py`) with the license text (`src/fresque/body/LICENSE-SAM.txt`);
-- MHR body model: Apache 2.0, code adapted in `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`).
+- MHR body model: Apache 2.0, code adapted in `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`);
+- TRELLIS.2: MIT (Microsoft). Its model code is included in `src/fresque/trellis2/` (`LICENSE-TRELLIS.txt`);
+- DINOv3: Meta's DINOv3 License.

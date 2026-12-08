@@ -210,7 +210,7 @@ class Updater:
             src = next(p for p in (tmp / "src").iterdir() if (p / "pyproject.toml").is_file())
             cfg = tomllib.loads((src / "pyproject.toml").read_text(encoding="utf-8"))
             portable = cfg.get("tool", {}).get("fresque", {}).get("portable", {})
-            extras = portable.get("extras", ["inference", "quant", "server"])
+            extras = portable.get("extras", ["inference", "quant", "server", "mesh3d"])
             reqs = tmp / "requirements.txt"
             self.runner([uv, "export", "--frozen", "--no-dev", "--no-hashes",
                          "--no-emit-project", *[a for e in extras for a in ("--extra", e)],

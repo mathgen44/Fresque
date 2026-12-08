@@ -185,6 +185,44 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_image3d(args: argparse.Namespace) -> int:
+    """Image → modèle 3D texturé (GLB) avec TRELLIS.2, sur cette machine."""
+    import torch
+    from PIL import Image
+
+    from fresque.background import BackgroundRemover
+    from fresque.trellis2.export import to_glb
+    from fresque.trellis2.pipeline import Trellis2, WeightFiles
+
+    cfg = load_config(args.config)
+    roots = ([Path(p) for p in args.weights] if args.weights
+             else [cfg.models_path, *cfg.models_extra_paths])
+    weights = WeightFiles.find(roots)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    remover = BackgroundRemover(cfg.models_path / "background")
+    pipe = Trellis2(weights, device=device, mask_fn=remover.mask)
+    say = lambda s: print(f"  {s}…", flush=True)  # noqa: E731
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    t0 = time.perf_counter()
+    result = pipe.run(Image.open(args.image), seed=args.seed, resolution=args.resolution,
+                      progress=say)
+    out_dir = cfg.outputs_path
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{args.seed}.glb"
+    export = to_glb(result, path, target_faces=args.faces, texture_size=args.texture, device=device,
+                    progress=say)
+    summary = {
+        "total_s": round(time.perf_counter() - t0, 1), "generation": result.timings,
+        "export": export,
+        "resolution": result.resolution,
+        "vram_peak_mib": torch.cuda.max_memory_allocated() // 2**20 if device == "cuda" else None,
+    }
+    print(f"Modèle 3D → {path}")
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
 def _cmd_coordinator(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -484,6 +522,19 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--runs", type=int, default=1, help="nombre d'images (graines successives)")
     _add_engine_args(gen)
     gen.set_defaults(func=_cmd_generate)
+
+    i3d = sub.add_parser("image3d",
+                         help="crée un modèle 3D texturé (GLB) depuis une image (TRELLIS.2)")
+    i3d.add_argument("image")
+    i3d.add_argument("--seed", type=int, default=42)
+    i3d.add_argument("--resolution", type=int, default=1024, choices=[1024, 1536],
+                     help="résolution de la grille de voxels (1536 : plus fin, plus lent)")
+    i3d.add_argument("--faces", type=int, default=200_000, help="nombre de faces du maillage final")
+    i3d.add_argument("--texture", type=int, default=2048, choices=[1024, 2048, 4096],
+                     help="taille des textures")
+    i3d.add_argument("--weights", action="append",
+                     help="dossier des poids TRELLIS.2 (défaut : dossiers des modèles)")
+    i3d.set_defaults(func=_cmd_image3d)
 
     def add_worker_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
