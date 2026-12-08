@@ -190,7 +190,7 @@ def test_morphologie_avec_photo_de_pose(tmp_path):
         # Carte (taille de l'image), puis la photo de la personne ; LoRA de profondeur.
         assert engine.refs == [[(640, 480), (300, 600)]]
         assert engine.loras == [[(Path("depth.safetensors"), 0.8)]]
-        assert fake.estimated == [((300, 600), 1.0), ((640, 480), 0)]
+        assert fake.estimated == [((300, 600), 0.3), ((640, 480), 0)]
 
 
 def test_morphologie_sans_pose_esquisse_d_abord(tmp_path):
@@ -204,7 +204,7 @@ def test_morphologie_sans_pose_esquisse_d_abord(tmp_path):
         assert engine.refs == [[(300, 600)], [(512, 768), (300, 600)]]
         assert engine.loras[0] == [] and engine.loras[1][0][1] == 1.0 or \
             engine.loras[1] == [(Path("depth.safetensors"), 0.8)]
-        assert [f for _, f in fake.estimated] == [1.0, 0]
+        assert [f for _, f in fake.estimated] == [0.3, 0]
 
 
 def test_morphologie_compte_dans_les_references(tmp_path):

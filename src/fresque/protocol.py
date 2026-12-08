@@ -101,7 +101,7 @@ class MorphologySpec(BaseModel):
     person: str  # image envoyée : la personne, en pied
     pose: str | None = None  # image envoyée : pose à prendre ; None : esquisse du prompt
     strength: float = Field(1.0, ge=0.0, le=2.0)  # force du LoRA de profondeur
-    fit: float = Field(1.0, ge=0.0, le=4.0)  # ajustement de la forme sur la silhouette
+    fit: float = Field(0.3, ge=0.0, le=4.0)  # ajustement de la forme sur la silhouette
     # Esquisse (sans photo de pose) : génération rapide du prompt, dont la pose est reprise.
     draft_steps: int = Field(4, ge=1, le=20)
     draft_prompt: str = Field("", max_length=4000)

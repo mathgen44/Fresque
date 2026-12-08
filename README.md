@@ -253,7 +253,7 @@ Place it between **Encodage du prompt** (or **Identité du visage**) and **Débr
 Settings:
 
 - **force** (strength): strength of the depth LoRA (1 by default);
-- **ajustement** (fit): strength of the silhouette fit (1 by default, 0 for the raw estimate);
+- **ajustement** (fit): strength of the silhouette fit (0.3 by default, 0 for the raw estimate). Above 0.3, round bodies gain nothing more and tend to come out too round; for a slim person, 0 works as well;
 - **esquisse** (draft): number of draft steps, without a pose photo.
 
 With "taille de la référence" (reference size), the image takes the size of the pose photo.

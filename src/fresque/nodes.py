@@ -541,7 +541,7 @@ def shift_images(text: str, delta: int) -> str:
               "pose": (REFERENCE, "pose (photo)", True)},
       outputs={"conditionnement": (CONDITIONING, "conditionnement")},
       widgets=[Float("force", "force du LoRA de profondeur", 1.0, 0.0, 2.0, 0.05),
-               Float("ajustement", "ajustement sur la silhouette", 1.0, 0.0, 4.0, 0.1),
+               Float("ajustement", "ajustement sur la silhouette", 0.3, 0.0, 4.0, 0.1),
                Int("esquisse", "étapes de l'esquisse", 4, 1, 20)])
 def morphology(_id, conditionnement: Conditioning, personne: Reference, force, ajustement,
                esquisse, pose: Reference | None = None):

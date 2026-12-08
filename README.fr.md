@@ -250,7 +250,7 @@ Le nœud **Morphologie** fait reprendre à la personne générée la **silhouett
 Réglages :
 
 - **force** : force du LoRA de profondeur (1 par défaut) ;
-- **ajustement** : force de l'ajustement sur la silhouette (1 par défaut, 0 pour l'estimation brute) ;
+- **ajustement** : force de l'ajustement sur la silhouette (0,3 par défaut, 0 pour l'estimation brute). Au-delà de 0,3, les corps ronds ne gagnent plus rien et tendent à s'arrondir trop ; pour une personne mince, 0 convient aussi ;
 - **esquisse** : nombre d'étapes de l'esquisse, sans photo de pose.
 
 Avec « taille de la référence », l'image prend la taille de la photo de pose.
