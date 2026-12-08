@@ -264,7 +264,7 @@ Required files:
 - the Klein 9B **refcontrol_depth** LoRA, in `models/loras/`;
 - the MHR body model files (about 700 MB once unpacked), downloaded from GitHub on first use into `models/body/mhr/`.
 
-The model takes about 2.2 GB of VRAM; estimation takes 0.1 s and the fit about 3 s per person (cached while the photo does not change).
+The model takes about 2.2 GB of VRAM; estimation takes 0.1 s and the fit about 3 s per person (cached while the photo does not change). Cutting out the person uses the same BiRefNet model as **Supprimer l'arrière-plan**, loaded only once.
 
 Tests on Klein 9B (synthetic people, round and slim builds, standing and sitting):
 

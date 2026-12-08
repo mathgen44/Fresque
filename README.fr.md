@@ -261,7 +261,7 @@ Fichiers nécessaires :
 - le LoRA **refcontrol_depth** de Klein 9B, dans `models/loras/` ;
 - les fichiers du modèle de corps MHR (environ 700 Mo une fois décompressés), téléchargés au premier usage depuis GitHub dans `models/body/mhr/`.
 
-Le modèle tient environ 2,2 Go de VRAM ; l'estimation prend 0,1 s et l'ajustement environ 3 s par personne (gardés en cache tant que la photo ne change pas).
+Le modèle tient environ 2,2 Go de VRAM ; l'estimation prend 0,1 s et l'ajustement environ 3 s par personne (gardés en cache tant que la photo ne change pas). Le détourage de la personne utilise le même modèle BiRefNet que **Supprimer l'arrière-plan**, chargé une seule fois.
 
 Essais sur Klein 9B (personnes synthétiques, corpulence ronde et mince, debout et assises) :
 

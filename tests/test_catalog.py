@@ -137,7 +137,8 @@ def test_decompression_int8_convrot_comfyui(tmp_path):
     torch.manual_seed(0)
     w = torch.randn(8, 512) * 0.02
     q, scale = _int8_convrot(w)
-    plain_q, plain_scale = torch.round(w / (w.abs().max() / 127)).to(torch.int8),         w.abs().max() / 127
+    plain_scale = w.abs().max() / 127
+    plain_q = torch.round(w / plain_scale).to(torch.int8)
     save_file({
         "a.weight": q, "a.weight_scale": scale,
         "a.comfy_quant": _comfy_quant({"format": "int8_tensorwise", "convrot": True,

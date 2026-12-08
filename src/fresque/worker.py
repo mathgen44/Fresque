@@ -243,7 +243,8 @@ class Worker:
         self._analyzer = None
         self._sface = None  # SFace en PyTorch (guidage d'identité), créé au premier besoin
         self.remover_factory = remover_factory or (leader.remover_factory if leader else None)
-        self._remover = None
+        self._remover = None  # BiRefNet ; celui du leader s'il y en a un (`_background`)
+        self._shared_lock = threading.Lock()
         self.body_factory = body_factory or (leader.body_factory if leader else None)
         self._body = None
         self.engine_factory = engine_factory
@@ -630,17 +631,24 @@ class Worker:
 
     def _matte(self, task: TaskAssignment) -> bytes:
         """Suppression de l'arrière-plan (image produite, ou image envoyée), sur CPU."""
-        if self._remover is None:
-            if self.remover_factory is None:
-                from pathlib import Path
-
-                from fresque.background import BackgroundRemover
-
-                self.remover_factory = lambda: BackgroundRemover(Path("models") / "background")
-            self._remover = self.remover_factory()
         source = task.request.source_image
         data = self._upload(source) if source and not task.input_blob else self._input(task)
-        return self._remover.remove(data)
+        return self._background().remove(data)
+
+    def _background(self):
+        """BiRefNet, créé au premier besoin et partagé par les voies de la machine
+        (détourage et silhouette de « Morphologie ») : une seule copie en mémoire."""
+        owner = self.leader or self
+        with owner._shared_lock:
+            if owner._remover is None:
+                if self.remover_factory is None:
+                    from pathlib import Path
+
+                    from fresque.background import BackgroundRemover
+
+                    self.remover_factory = lambda: BackgroundRemover(Path("models") / "background")
+                owner._remover = self.remover_factory()
+            return owner._remover
 
     def _faces(self):
         """Analyseur de visages (YuNet + SFace), créé au premier besoin."""
@@ -668,14 +676,14 @@ class Worker:
 
                 from fresque.body import BodyEstimator, find_checkpoint
 
-                def factory():
+                def factory(remover):
                     ckpt = find_checkpoint(Path("models"))
                     if ckpt is None:
                         raise ValueError(MISSING_BODY_MODEL)
-                    return BodyEstimator(ckpt, Path("models"))
+                    return BodyEstimator(ckpt, Path("models"), remover=remover)
 
                 self.body_factory = factory
-            self._body = self.body_factory()
+            self._body = self.body_factory(self._background())
         return self._body
 
     def _depth_lora(self):

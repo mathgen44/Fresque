@@ -10,9 +10,10 @@ le dossier `models` d'une installation ComfyUI existante) :
 
 Chaque fichier est reconnu en lisant seulement son en-tête (noms et formes des
 tenseurs) : architecture, dimensions, format (original BFL, diffusers, FP8 de
-ComfyUI, INT8 « convrot » de ComfyUI). Un modèle de débruitage devient un modèle utilisable dès qu'un encodeur
-compatible est présent (dimension d'entrée du texte = 3 × taille de l'encodeur) ;
-sans VAE compatible, celui de FLUX.2 (commun à toute la famille) est utilisé.
+ComfyUI, INT8 « convrot » de ComfyUI). Un modèle de débruitage devient un modèle
+utilisable dès qu'un encodeur compatible est présent (dimension d'entrée du texte
+= 3 × taille de l'encodeur) ; sans VAE compatible, celui de FLUX.2 (commun à toute
+la famille) est utilisé.
 
 Les dépôts au format diffusers (téléchargés depuis Hugging Face dans
 `models/huggingface/`, ou copiés dans `models/diffusers/<nom>/`) sont aussi listés.

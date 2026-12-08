@@ -58,7 +58,9 @@ class Body:
 class BodyEstimator:
     """SAM 3D Body + rig MHR, sur le GPU s'il a la place, sinon sur le CPU."""
 
-    def __init__(self, checkpoint: Path, models: Path, device: str | None = None):
+    def __init__(self, checkpoint: Path, models: Path, device: str | None = None,
+                 remover=None):
+        """`remover` : BiRefNet déjà chargé (partagé avec le détourage), sinon créé ici."""
         import torch
 
         from fresque.background import BackgroundRemover
@@ -74,7 +76,7 @@ class BodyEstimator:
         dtype = torch.bfloat16 if device == "cuda" else torch.float32
         self.model = sam3d.load(Path(checkpoint), Path(models) / "body" / "mhr", device,
                                 backbone_dtype=dtype)
-        self.remover = BackgroundRemover(Path(models) / "background")
+        self.remover = remover or BackgroundRemover(Path(models) / "background")
         self._lock = threading.Lock()
         self._cache: dict[tuple, Body] = {}
         log.info("SAM 3D Body chargé (%s)", device)

@@ -208,7 +208,9 @@ def read_state_dict(path: Path, keep=lambda k: True, rename=lambda k: k) -> dict
             stem = key.removesuffix(".weight")
             if tensor.dtype == torch.int8:
                 quant = _comfy_quant(f, keys, stem)
-                if f"{stem}.weight_scale" not in keys or quant.get("format", "int8_tensorwise")                         not in ("int8_tensorwise", "int8_rowwise"):
+                fmt = quant.get("format", "int8_tensorwise")
+                if f"{stem}.weight_scale" not in keys or fmt not in ("int8_tensorwise",
+                                                                     "int8_rowwise"):
                     raise ValueError(f"{path.name} : {key} en INT8 de format non pris en charge "
                                      f"({quant.get('format', 'sans échelle')})")
                 tensor = dequantize_int8(

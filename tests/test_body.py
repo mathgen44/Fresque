@@ -159,7 +159,7 @@ def _run(client, wf, fake_body):
     reg = WorkerRegistration(name="pc", model=MODEL, roles=[
         StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE])
     w = Worker("", reg, engine, lease_wait_s=0.2, client=client,
-               body_factory=lambda: fake_body,
+               remover_factory=object, body_factory=lambda remover: fake_body,
                loras_provider=lambda: {"klein/flux2_klein_9b_refcontrol_depth.safetensors":
                                        Path("depth.safetensors")})
     w.base = ""
@@ -214,3 +214,16 @@ def test_morphologie_compte_dans_les_references(tmp_path):
         r = client.post("/v1/runs", json=_morphology_workflow(person, refs=3))
         assert r.status_code == 422
         assert "Morphologie" in r.json()["detail"]
+
+
+def test_birefnet_partage_entre_les_voies():
+    """Détourage (voie d'encodage) et Morphologie (voie principale) : une seule copie."""
+    made, received = [], []
+    reg = WorkerRegistration(name="pc", model=MODEL, roles=[StepKind.DENOISE])
+    w = Worker("", reg, LoraEngine(), lease_wait_s=0.2, client=object(),
+               remover_factory=lambda: made.append(object()) or made[-1],
+               body_factory=lambda remover: received.append(remover) or object())
+    lane = w.encoder_lane(client=object())
+    assert lane._background() is w._background() is made[0]
+    w._body_estimator()
+    assert received == made and len(made) == 1
