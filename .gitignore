@@ -6,7 +6,7 @@ config.local.yaml
 !.env.example
 
 # --- Modèles, sorties, caches de génération ---
-models/
+/models/
 outputs/
 inputs/
 cache/
