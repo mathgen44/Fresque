@@ -11,7 +11,10 @@ avec les adaptations de Fresque :
 - les poids viennent soit du dépôt officiel ``microsoft/TRELLIS.2-4B``, soit
   des fichiers réempaquetés par Comfy-Org (mêmes tenseurs, préfixés, INT8
   « convrot » décompressé au chargement) ;
-- un seul modèle à la fois sur le GPU.
+- un seul modèle à la fois sur le GPU ;
+- plusieurs vues du même objet : à chaque pas, la prédiction du modèle est la
+  moyenne de ses prédictions pour chaque vue (le mode « multidiffusion » de
+  TRELLIS, premier du nom).
 """
 
 from __future__ import annotations
@@ -501,6 +504,25 @@ def prepare_image(image, mask_fn: Callable | None):
 
 # --- Pipeline ---
 
+MAX_VIEWS = 4
+
+
+class AveragedViews:
+    """Modèle de flux conditionné par plusieurs vues : appelé avec une liste de
+    conditionnements, il renvoie la moyenne de ses prédictions pour chacun."""
+
+    def __init__(self, model):
+        self.model = model
+
+    def __call__(self, x, t, cond, **kwargs):
+        if not isinstance(cond, list):
+            return self.model(x, t, cond, **kwargs)
+        out = self.model(x, t, cond[0], **kwargs)
+        for c in cond[1:]:
+            out = out + self.model(x, t, c, **kwargs)
+        return out / len(cond)
+
+
 
 @dataclass
 class Result:
@@ -552,6 +574,7 @@ class Trellis2:
     def run(
         self,
         image,
+        views=(),
         seed: int = 42,
         resolution: int = 1024,
         max_tokens: int = 49152,
@@ -577,16 +600,19 @@ class Trellis2:
             params[k]["steps"] = n
         dev = self.device
 
-        say("préparation de l'image")
-        image = prepare_image(image, self.mask_fn)
+        # `views` : autres photos du même objet (de dos, de côté…), en plus de `image`.
+        images = [image, *views]
+        if len(images) > MAX_VIEWS:
+            raise ValueError(f"au plus {MAX_VIEWS} vues")
+        say("préparation de l'image" if len(images) == 1 else f"{len(images)} vues")
+        images = [prepare_image(im, self.mask_fn) for im in images]
         dino = self.dino()
         dino.model.to(dev)
-        cond_512 = dino(image, 512, dev)
-        cond_1024 = dino(image, 1024, dev)
+        feats = {r: [dino(im, r, dev) for im in images] for r in (512, 1024)}
         dino.model.to("cpu")
         conds = {
-            r: {"cond": c, "neg_cond": torch.zeros_like(c)}
-            for r, c in ((512, cond_512), (1024, cond_1024))
+            r: {"cond": c if len(c) > 1 else c[0], "neg_cond": torch.zeros_like(c[0])}
+            for r, c in feats.items()
         }
         lap("conditionnement")
 
@@ -596,7 +622,9 @@ class Trellis2:
             noise = torch.randn(
                 1, flow.in_channels, flow.resolution, flow.resolution, flow.resolution
             ).to(dev)
-            z = sampler.sample(flow, noise, **conds[512], **params["ss"], verbose=False).samples
+            z = sampler.sample(
+                AveragedViews(flow), noise, **conds[512], **params["ss"], verbose=False
+            ).samples
         with self.on_gpu("ss_dec") as dec:
             occ = dec(z) > 0
         occ = torch.nn.functional.max_pool3d(occ.float(), 2, 2, 0) > 0.5  # 64 → 32
@@ -612,7 +640,7 @@ class Trellis2:
                 feats=torch.randn(coords.shape[0], flow.in_channels).to(dev), coords=coords
             )
             slat = sampler.sample(
-                flow, noise, **conds[512], **params["shape"], verbose=False
+                AveragedViews(flow), noise, **conds[512], **params["shape"], verbose=False
             ).samples
         slat = slat * shape_std + shape_mean
         with self.on_gpu("shape_dec") as dec:
@@ -632,7 +660,7 @@ class Trellis2:
                 feats=torch.randn(coords.shape[0], flow.in_channels).to(dev), coords=coords
             )
             slat = sampler.sample(
-                flow, noise, **conds[1024], **params["shape"], verbose=False
+                AveragedViews(flow), noise, **conds[1024], **params["shape"], verbose=False
             ).samples
         shape_slat = slat * shape_std + shape_mean
         lap("forme haute résolution")
@@ -646,7 +674,12 @@ class Trellis2:
                 ).to(dev)
             )
             tex = sampler.sample(
-                flow, noise, concat_cond=normed, **conds[1024], **params["tex"], verbose=False
+                AveragedViews(flow),
+                noise,
+                concat_cond=normed,
+                **conds[1024],
+                **params["tex"],
+                verbose=False,
             ).samples
         tex = (
             tex * torch.tensor(TEX_NORM["std"], device=dev)[None]

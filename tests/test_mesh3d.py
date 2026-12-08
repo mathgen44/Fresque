@@ -26,8 +26,9 @@ class FakePipe:
     def __init__(self):
         self.calls = []
 
-    def run(self, image, seed, resolution, progress=None):
+    def run(self, image, seed, resolution, progress=None, views=()):
         self.calls.append((image.mode, seed, resolution))
+        self.views = [v.size for v in views]
         for label in ("structure", "forme", "texture"):
             progress(label)
         return "résultat"
@@ -174,3 +175,51 @@ def test_trellis_libere_apres_inactivite(tmp_path, fake_export, monkeypatch):
         monkeypatch.setattr(worker_module, "MESH3D_KEEP_S", 0)
         w._drop_idle_trellis()
         assert w._trellis is None
+
+
+def test_vues_supplementaires(tmp_path, fake_export):
+    with TestClient(_setup(tmp_path)) as client:
+        ids = [client.post(f"/v1/uploads?name=v{i}.png", content=png(8 + i, 8, (9, 9, 9))
+                           ).json()["id"] for i in range(3)]
+        pipe = FakePipe()
+        w = _worker(client, pipe)
+        wf = {"nodes": {
+            "1": {"type": "LoadImage", "widgets": {"image": ids[0]}},
+            "2": {"type": "LoadImage", "widgets": {"image": ids[1]}},
+            "3": {"type": "LoadImage", "widgets": {"image": ids[2]}},
+            "4": {"type": "ImageTo3D", "inputs": {
+                "image": {"node": "1", "output": "image"},
+                "vue2": {"node": "2", "output": "image"},
+                "vue4": {"node": "3", "output": "image"}}},
+            "5": {"type": "SaveModel3D",
+                  "inputs": {"modele3d": {"node": "4", "output": "modele3d"}}},
+        }}
+        run = client.post("/v1/runs", json=wf)
+        assert run.status_code == 201, run.text
+        while w.run_once():
+            pass
+        view = client.get(f"/v1/runs/{run.json()['id']}").json()
+        assert view["state"] == "done", view
+        assert pipe.views == [(9, 8), (10, 8)]  # dans l'ordre, sans l'image principale
+
+
+def test_vue_produite_refusee(tmp_path):
+    wf = _with_3d(basic())
+    wf["nodes"]["6"]["inputs"]["vue2"] = {"node": "4", "output": "image"}
+    with TestClient(_setup(tmp_path)) as client:
+        run = client.post("/v1/runs", json=wf)
+        assert run.status_code == 422 and "Charger une image" in run.json()["detail"], run.text
+
+
+def test_moyenne_des_vues():
+    torch = pytest.importorskip("torch")
+    from fresque.trellis2.pipeline import AveragedViews
+
+    def model(x, t, cond, scale=1.0):
+        return x * cond * scale
+
+    avg = AveragedViews(model)
+    x = torch.ones(2)
+    assert torch.equal(avg(x, 0, torch.tensor(3.0)), torch.full((2,), 3.0))  # une vue
+    out = avg(x, 0, [torch.tensor(1.0), torch.tensor(2.0), torch.tensor(6.0)], scale=2.0)
+    assert torch.allclose(out, torch.full((2,), 6.0))

@@ -342,6 +342,8 @@ La cuisson ajoute environ 1 seconde. Avec la carte de normales en JPEG, le GLB d
 
 **Bouchage des trous.** Le maillage extrait par TRELLIS.2 est ouvert par endroits : des milliers de petites lacunes là où la grille creuse s'interrompt, souvent sur les parois fines. Avant la simplification, Fresque repère les boucles de bord (et les chaînes de bord ouvertes qui s'arrêtent sur une arête non manifold) et referme chaque boucle dont le périmètre reste sous 1,2 % de la taille de l'objet par un éventail de triangles orientés comme leurs voisins. Sur la lanterne d'essai, 14 523 trous sont bouchés en 1 seconde environ, et les vraies ouvertures (les aérations) restent ouvertes. Décocher **boucher les petits trous** (ou `--keep-holes`) garde le maillage brut.
 
+**Plusieurs vues.** Avec une seule photo, le dos de l'objet est imaginé par le modèle. Jusqu'à trois autres photos du même objet (de dos, de côté…) se relient aux entrées **vue 2**, **vue 3** et **vue 4** de **Image vers 3D**, chacune par son propre nœud **Charger une image** (ou `--view`, une fois par photo). Chaque vue est détourée et encodée à part, puis à chaque pas de l'échantillonnage la prédiction du modèle est la moyenne de ses prédictions pour chaque vue (le mode « multidiffusion » du premier TRELLIS). Les vues n'ont pas besoin d'angle de prise de vue, mais elles doivent montrer le même objet. Sur un robot jouet portant une plaque de métal dans le dos, le modèle tiré d'une seule vue a le dos rouge uni, celui qui a reçu une vue de dos retrouve la plaque. Chaque vue ajoute une vingtaine de secondes (106 s au lieu de 88 s avec deux vues, modèle chargé).
+
 L'étape (rôle `mesh3d` du worker) tourne sur le GPU, une étape à la fois. S'il reste moins de 9 Go de VRAM libre (12 Go en 1536), le modèle d'image passe d'abord en RAM : sinon Windows déborde en mémoire partagée et tout ralentit. TRELLIS.2 occupe environ 15 Go de RAM une fois chargé : il le reste tant que les tâches 3D se suivent et il est libéré après 5 minutes sans tâche 3D. Sur la RTX 5070 Ti, une tâche 3D prend 82 s une fois TRELLIS.2 chargé, plus environ 35 s de chargement pour la première.
 
 `fresque image3d` fait la même chose en ligne de commande. Elle transforme une image en modèle 3D texturé (GLB avec matériaux PBR : couleur, métal, rugosité) grâce à [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) de Microsoft (licence MIT) :
@@ -351,6 +353,7 @@ fresque.bat image3d photo.png                        # 1024 voxels, 200 000 face
 fresque.bat image3d photo.png --resolution 1536 --faces 400000 --texture 4096
 fresque.bat image3d photo.png --no-relief           # sans carte de normales ni occlusion
 fresque.bat image3d photo.png --keep-holes          # laisse les petits trous ouverts
+fresque.bat image3d face.png --view dos.png         # plusieurs vues du même objet
 ```
 
 Le sujet est détouré avec le même BiRefNet que **Supprimer l'arrière-plan** ; une image avec transparence est utilisée telle quelle. Le modèle est écrit dans `outputs/` sous le nom `<date>_<graine>.glb` et s'ouvre dans la Visionneuse 3D de Windows, Blender ou tout lecteur glTF.

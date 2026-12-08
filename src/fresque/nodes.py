@@ -323,6 +323,7 @@ class Mesh3D:
     texture: int
     relief: bool = True
     fill_holes: bool = True
+    views: tuple[str, ...] = ()  # autres vues du même objet (images envoyées)
 
 
 @dataclass(frozen=True)
@@ -766,7 +767,7 @@ def _mesh_spec(image: Image) -> dict | None:
     m = image.mesh
     return None if m is None else {"seed": m.seed, "resolution": m.resolution,
                                    "faces": m.faces, "texture": m.texture, "relief": m.relief,
-                                   "fill_holes": m.fill_holes}
+                                   "fill_holes": m.fill_holes, "views": list(m.views)}
 
 
 def _loaded_image_output(image: Image, prefixe, batch_node, items, face_ref) -> Output:
@@ -893,9 +894,14 @@ def image_output(image: Image, prefixe: str) -> Output:
                   "maillage complet (gravures, arêtes) sont gardés dans une carte de "
                   "normales, et les creux assombris (occlusion ambiante). « Boucher les "
                   "petits trous » : les défauts du maillage sont refermés, les perçages "
-                  "voulus restent ouverts. Poids à placer "
-                  "dans models/ (voir le README).",
-      inputs={"image": (IMAGE, "image", False, (IMAGE, REFERENCE))},
+                  "voulus restent ouverts. « Vue 2 » à « vue 4 » (facultatives) : autres "
+                  "photos du même objet (de dos, de côté…), pour reconstruire ce que "
+                  "l'image principale ne montre pas ; chaque vue ajoute du temps de calcul. "
+                  "Poids à placer dans models/ (voir le README).",
+      inputs={"image": (IMAGE, "image", False, (IMAGE, REFERENCE)),
+              "vue2": (REFERENCE, "vue 2", True),
+              "vue3": (REFERENCE, "vue 3", True),
+              "vue4": (REFERENCE, "vue 4", True)},
       outputs={"modele3d": (MESH, "modèle 3D")},
       widgets=[
           Int("graine", "graine", 42, 0, 2**31 - 1),
@@ -906,8 +912,15 @@ def image_output(image: Image, prefixe: str) -> Output:
           Toggle("trous", "boucher les petits trous", True),
       ],
       step=StepKind.MESH3D)
-def image_to_3d(_id, image, graine, resolution, faces, texture, relief=True, trous=True):
-    mesh = Mesh3D(_id, graine, int(resolution), faces, int(texture), relief, trous)
+def image_to_3d(_id, image, graine, resolution, faces, texture, relief=True, trous=True,
+                vue2=None, vue3=None, vue4=None):
+    views = [v for v in (vue2, vue3, vue4) if v is not None]
+    for v in views:
+        if v.source is not None or v.batch:
+            raise ValueError("les vues supplémentaires doivent être des images chargées "
+                             "une à une (« Charger une image »)")
+    mesh = Mesh3D(_id, graine, int(resolution), faces, int(texture), relief, trous,
+                  tuple(v.image_id for v in views))
     if isinstance(image, Reference):
         if image.source is not None:
             raise ValueError("relier l'image produite directement, sans passer par une "

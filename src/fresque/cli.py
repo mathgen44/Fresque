@@ -205,8 +205,8 @@ def _cmd_image3d(args: argparse.Namespace) -> int:
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
     t0 = time.perf_counter()
-    result = pipe.run(Image.open(args.image), seed=args.seed, resolution=args.resolution,
-                      progress=say)
+    result = pipe.run(Image.open(args.image), views=[Image.open(v) for v in args.view],
+                      seed=args.seed, resolution=args.resolution, progress=say)
     out_dir = cfg.outputs_path
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{args.seed}.glb"
@@ -534,6 +534,8 @@ def build_parser() -> argparse.ArgumentParser:
     i3d = sub.add_parser("image3d",
                          help="crée un modèle 3D texturé (GLB) depuis une image (TRELLIS.2)")
     i3d.add_argument("image")
+    i3d.add_argument("--view", action="append", default=[],
+                     help="autre photo du même objet (de dos, de côté…) ; jusqu'à 3")
     i3d.add_argument("--seed", type=int, default=42)
     i3d.add_argument("--resolution", type=int, default=1024, choices=[1024, 1536],
                      help="résolution de la grille de voxels (1536 : plus fin, plus lent)")

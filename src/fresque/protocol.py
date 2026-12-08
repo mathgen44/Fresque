@@ -119,6 +119,8 @@ class Mesh3DSpec(BaseModel):
     texture: int = Field(2048)  # 1024, 2048 ou 4096 pixels de côté
     relief: bool = True  # carte de normales et occlusion ambiante du maillage complet
     fill_holes: bool = True  # petits trous du maillage refermés
+    # Autres vues du même objet (images envoyées) : de dos, de côté…
+    views: list[str] = Field(default_factory=list, max_length=3)
 
     @model_validator(mode="after")
     def _choices(self):

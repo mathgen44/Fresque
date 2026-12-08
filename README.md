@@ -345,6 +345,8 @@ Baking adds about 1 second. With the normal map in JPEG, the lantern GLB grows f
 
 **Hole filling.** The mesh extracted by TRELLIS.2 is open in places: thousands of small gaps where the sparse grid stops, often on thin walls. Before simplification, Fresque finds the boundary loops (and the open boundary chains that stop on a non-manifold edge), and closes every loop whose perimeter is under 1.2 % of the object's size with a fan of triangles oriented like its neighbours. On the test lantern, 14,523 holes are filled in about 1 second, while the real openings (the vents) stay open. Untick **boucher les petits trous** (or pass `--keep-holes`) to keep the raw mesh.
 
+**Several views.** A single photo leaves the back of the object to the model's imagination. Connect up to three more photos of the same object (back, side…) to the **vue 2**, **vue 3** and **vue 4** inputs of **Image vers 3D**, each from its own **Charger une image** node (or pass `--view` once per photo). Every view is cut out and encoded on its own, then at each sampling step the model's prediction is the average of its predictions for each view (the "multidiffusion" mode of the first TRELLIS). The views need no camera angle, but they must show the same object. On a toy robot with a metal plate on its back, the single-view model has a plain red back, the model with a back view gets the plate. Each extra view adds about 20 seconds (106 s instead of 88 s with two views, model loaded).
+
 The step (`mesh3d` worker role) runs on the GPU, one step at a time. If less than 9 GB of VRAM is free (12 GB at 1536), the image model moves to RAM first; otherwise Windows overflows into shared memory and everything slows down. TRELLIS.2 takes about 15 GB of RAM while loaded: it stays loaded while 3D jobs follow each other and is released after 5 minutes without one. On the RTX 5070 Ti, a 3D job takes 82 s once loaded, plus about 35 s of loading for the first one.
 
 `fresque image3d` does the same from the command line. It turns one image into a textured 3D model (GLB with PBR materials: color, metal, roughness) with Microsoft's [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) (MIT license):
@@ -354,6 +356,7 @@ fresque.bat image3d photo.png                        # 1024 voxels, 200,000 face
 fresque.bat image3d photo.png --resolution 1536 --faces 400000 --texture 4096
 fresque.bat image3d photo.png --no-relief           # no normal map, no occlusion
 fresque.bat image3d photo.png --keep-holes          # leave the small holes open
+fresque.bat image3d front.png --view back.png       # several views of the same object
 ```
 
 The subject is cut out with the same BiRefNet as **Supprimer l'arrière-plan**; an image with transparency is used as is. The model is written to `outputs/` as `<date>_<seed>.glb` and opens in Windows 3D Viewer, Blender or any glTF viewer.

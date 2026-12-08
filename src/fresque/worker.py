@@ -709,6 +709,7 @@ class Worker:
         spec = task.request.mesh3d
         image = Image.open(io.BytesIO(self._input(task)))
         image.load()
+        views = [Image.open(io.BytesIO(self._upload(v))) for v in spec.views]
         pipe = self._mesh3d_pipe()
         stages = iter(MESH3D_STAGES)
 
@@ -721,7 +722,7 @@ class Worker:
             self.executing = True
             try:
                 self._make_room(MESH3D_VRAM_MIB[spec.resolution])
-                result = pipe.run(image, seed=spec.seed, resolution=spec.resolution,
+                result = pipe.run(image, views=views, seed=spec.seed, resolution=spec.resolution,
                                   progress=progress)
                 with tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / "model.glb"
