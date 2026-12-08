@@ -16,6 +16,7 @@
     "Sorties": ["#2f4a40", "#25332d"],
     "Entrées": ["#3a4a2f", "#2b3326"],
     "Analyse": ["#4a3a2f", "#332a25"],
+    "3D": ["#2f4552", "#263239"],
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -521,7 +522,8 @@
       ctx.fillStyle = "#8a909c";
       ctx.font = "12px system-ui, sans-serif";
       const msg = this.fstatus && this.fstatus.error ? this.fstatus.error
-        : upload ? "glisser une image ici, ou « Envoyer une image… »" : "l'image apparaîtra ici";
+        : upload ? "glisser une image ici, ou « Envoyer une image… »"
+        : is3d(this.fspec) ? "le modèle 3D apparaîtra ici" : "l'image apparaîtra ici";
       wrapText(ctx, msg, 8, top + 16, areaW, 16);
       return;
     }
@@ -536,6 +538,17 @@
       ctx.fillStyle = "#e6e6e6";
       ctx.font = "11px system-ui, sans-serif";
       ctx.fillText("aperçu du débruitage", 20, top + h - 9);
+    } else if (this.fmodels && this.fmodels.length) {
+      const label = this.fmodels.length > 1
+        ? `${this.fmodels.length} modèles 3D — double-clic pour les voir`
+        : "modèle 3D — double-clic pour le faire tourner";
+      ctx.font = "11px system-ui, sans-serif";
+      const bw = ctx.measureText(label).width + 16;
+      ctx.fillStyle = "rgba(20,22,26,.85)";
+      roundRect(ctx, 12, top + 4, bw, 18, 9);
+      ctx.fill();
+      ctx.fillStyle = "#90caf9";
+      ctx.fillText(label, 20, top + 17);
     } else if (!upload && this.fimages.length > 1) {
       ctx.fillStyle = "rgba(20,22,26,.85)";
       roundRect(ctx, 12, top + 4, 64, 18, 9);
@@ -562,7 +575,16 @@
     return y + lineHeight;  // ordonnée de la ligne suivante
   }
 
+  /** Nœud terminal qui enregistre un modèle 3D (entrée de type MESH). */
+  function is3d(spec) {
+    return spec.terminal && spec.inputs.some((p) => typesOf(p.type).includes("MESH"));
+  }
+
   function openImage() {
+    if (this.fmodels && this.fmodels.length && window.FresqueViewer3D) {
+      window.FresqueViewer3D.open(this.fmodels, this.title);
+      return;
+    }
     const img = isUploadNode(this.fspec) ? uploadImageOf(this)
       : this.fimages && this.fimages[this.fimages.length - 1];
     if (img) window.open(img.src, "_blank", "noopener");
@@ -1102,7 +1124,7 @@
   // --- Exécution et suivi -------------------------------------------------------------------
 
   function clearStatuses() {
-    for (const node of graph._nodes) { node.fstatus = null; node.fimages = []; node.fpreview = null; }
+    for (const node of graph._nodes) { node.fstatus = null; node.fimages = []; node.fmodels = []; node.fpreview = null; }
   }
 
   /** Tire une nouvelle valeur pour les widgets dont la case « aléatoire » est cochée. */
@@ -1204,6 +1226,7 @@
       const node = graph.getNodeById(Number(id));
       if (!node) continue;
       node.fstatus = st;
+      node.fmodels = st.models || [];
       if (node.fspec.terminal) {
         done += st.done;
         total += st.total;

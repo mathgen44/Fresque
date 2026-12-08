@@ -315,3 +315,37 @@ button.icon { padding: 0 10px; font-size: 16px; }
   button, select { padding: 0 8px; }
   #open-select { max-width: 96px; }
 }
+
+/* --- Visualiseur 3D ------------------------------------------------------------------ */
+.viewer3d-box { width: min(1100px, calc(100% - 32px)); }
+.viewer3d-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: radial-gradient(ellipse at 50% 40%, #3a3f48 0%, #1b1d21 75%);
+}
+#viewer3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+#viewer3d-canvas:active { cursor: grabbing; }
+.viewer3d-status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--muted);
+}
+.viewer3d-status[hidden] { display: none; }
+.viewer3d-help { position: absolute; left: 12px; bottom: 10px; font-size: 12px; pointer-events: none; }
+.viewer3d-toggle { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+.modal-head a.button {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #2c3038;
+  color: var(--text);
+  font-size: 13px;
+  text-decoration: none;
+}
+.modal-head a.button:hover { border-color: #4a505b; }

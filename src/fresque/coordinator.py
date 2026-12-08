@@ -58,7 +58,7 @@ METRICS_STALE_S = 10.0
 # Durées par défaut tant qu'un worker n'a rien mesuré (s).
 DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0,
                      StepKind.ANALYZE: 0.3, StepKind.MATTE: 5.0,
-                     StepKind.FACE: 8.0}
+                     StepKind.FACE: 8.0, StepKind.MESH3D: 90.0}
 # Coût d'un changement de machine entre deux étapes d'un job (envoi + téléchargement
 # des embeddings ~7,5 Mo ou des latents ~1 Mo sur le réseau local).
 TRANSFER_S = 0.2
@@ -94,6 +94,7 @@ class Job:
     file: str | None = None  # image enregistrée (chemin relatif au dossier des images)
     analysis: dict | None = None  # analyse des visages (étape facultative)
     files: dict = field(default_factory=dict)  # images intermédiaires enregistrées
+    model_file: str | None = None  # modèle 3D enregistré (GLB)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -204,6 +205,9 @@ class Coordinator:
             file=job.file,
             analysis=job.analysis,
             files=job.files,
+            model_url=f"{API_PREFIX}/jobs/{job.id}/model"
+            if job.state == State.DONE and self._mesh_task(job) else None,
+            model_file=job.model_file,
         )
 
     def image(self, job_id: str, step: StepKind | None = None) -> bytes:
@@ -217,6 +221,20 @@ class Coordinator:
         if step not in job.request.keep or task is None or task.output_blob not in self.blobs:
             raise CoordinatorError(404, f"aucune image intermédiaire « {step} »")
         return self.blobs[task.output_blob]
+
+    def model(self, job_id: str) -> bytes:
+        """Modèle 3D (GLB) du job."""
+        job = self.job(job_id)
+        if job.state != State.DONE:
+            raise CoordinatorError(409, f"job {job_id} pas terminé ({job.state})")
+        task = self._mesh_task(job)
+        if task is None or task.output_blob not in self.blobs:
+            raise CoordinatorError(404, f"aucun modèle 3D pour le job {job_id}")
+        return self.blobs[task.output_blob]
+
+    @staticmethod
+    def _mesh_task(job: Job) -> Task | None:
+        return next((t for t in job.tasks if t.kind == StepKind.MESH3D), None)
 
     @staticmethod
     def _decode_task(job: Job) -> Task:
@@ -403,7 +421,9 @@ class Coordinator:
         task.output_blob = output_blob_id(task.id)
         self.blobs[task.output_blob] = data
         w.busy_with, w.completed = None, w.completed + 1
-        if task is self._decode_task(job):
+        if task.kind == StepKind.MESH3D:
+            job.model_file = self._save_image(job, data, job.request.prefix, ".glb")
+        elif task is self._decode_task(job) and job.request.mesh3d is None:
             job.file = self._save_image(job, data, job.request.prefix)
         elif task.kind in job.request.keep:
             job.files[task.kind] = self._save_image(job, data, job.request.keep[task.kind])
@@ -416,9 +436,9 @@ class Coordinator:
             self.ready.append(nxt)
         else:
             job.state, job.finished_at = State.DONE, self.clock()
-            image = self._decode_task(job)
+            kept = (self._decode_task(job), self._mesh_task(job))
             for t in job.tasks:  # les intermédiaires ne servent plus
-                if t is not image and t.kind not in job.request.keep:
+                if t not in kept and t.kind not in job.request.keep:
                     self.blobs.pop(t.output_blob, None)
             job.finished.set()
             self._job_ended(job)
@@ -433,17 +453,19 @@ class Coordinator:
             except Exception:  # la suite d'un workflow ne doit pas bloquer ce job
                 logging.getLogger("fresque").exception("suite du job %s", job.id)
 
-    def _save_image(self, job: Job, data: bytes, prefix: str) -> str | None:
-        """Écrit l'image dans `<dossier>/<date>/<préfixe>_<heure>_g<graine>_<job>.png` ;
-        renvoie ce chemin relatif."""
+    def _save_image(self, job: Job, data: bytes, prefix: str,
+                    suffix: str = ".png") -> str | None:
+        """Écrit l'image dans `<dossier>/<date>/<préfixe>_<heure>_g<graine>_<job>.png`
+        (ou le modèle 3D en `.glb`) ; renvoie ce chemin relatif."""
         if self.outputs_dir is None or not job.request.save:
             return None
         from datetime import datetime
         from pathlib import Path
 
         now = datetime.now()
+        seed = job.request.mesh3d.seed if suffix == ".glb" else job.request.seed
         rel = Path(now.strftime("%Y-%m-%d")) / (
-            f"{prefix}_{now:%H%M%S}_g{job.request.seed}_{job.id[:6]}.png"
+            f"{prefix}_{now:%H%M%S}_g{seed}_{job.id[:6]}{suffix}"
         )
         try:
             path = Path(self.outputs_dir) / rel
@@ -739,6 +761,14 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
     def get_image(job_id: str, step: StepKind | None = None):
         return Response(coord.image(job_id, step), media_type="image/png")
 
+    @app.get(f"{API_PREFIX}/jobs/{{job_id}}/model", tags=["jobs"],
+             response_class=Response,
+             responses={200: {"content": {"model/gltf-binary": {}}}})
+    def get_model(job_id: str):
+        return Response(coord.model(job_id), media_type="model/gltf-binary",
+                        headers={"Content-Disposition":
+                                 f'inline; filename="fresque_{job_id}.glb"'})
+
     # Workers
     @app.get(f"{API_PREFIX}/workers", response_model=list[WorkerView], tags=["workers"])
     def list_workers():
@@ -1009,7 +1039,7 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
         from fastapi.responses import HTMLResponse
 
         html = (web / "index.html").read_text(encoding="utf-8")
-        for asset in ("app.css", "app.js"):
+        for asset in ("app.css", "app.js", "viewer3d.js"):
             stamp = int((web / asset).stat().st_mtime)
             html = html.replace(f"/ui/{asset}\"", f"/ui/{asset}?v={stamp}\"")
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

@@ -9,6 +9,7 @@ quand une autre application l'occupe.
 from __future__ import annotations
 
 import contextlib
+import gc
 import io
 import json
 import logging
@@ -189,6 +190,26 @@ def encodes_on_cpu(engine) -> bool:
 # --- Worker ---------------------------------------------------------------------------
 
 
+# Avancement du modèle 3D à chaque étape annoncée par TRELLIS.2 puis par l'export
+# (préparation, structure, forme 512, forme fine, texture, décodage, simplification,
+# dépliage UV, textures, écriture), d'après les durées mesurées à 1024.
+MESH3D_STAGES = (0.01, 0.04, 0.12, 0.3, 0.55, 0.78, 0.86, 0.9, 0.95, 0.99)
+# VRAM libre voulue pour TRELLIS.2, par résolution : au-dessous, le moteur de génération
+# rend la sienne (sinon, sous Windows, le calcul déborde en RAM partagée : 80 s → 130 s).
+MESH3D_VRAM_MIB = {1024: 9000, 1536: 12000}
+MESH3D_KEEP_S = 300  # TRELLIS.2 gardé en RAM tant que des tâches 3D se suivent
+
+
+def default_trellis(roots):
+    """TRELLIS.2 avec les poids trouvés dans `roots` (dossiers de modèles)."""
+    import torch
+
+    from fresque.trellis2.pipeline import Trellis2, WeightFiles
+
+    return Trellis2(WeightFiles.find(list(roots)),
+                    device="cuda" if torch.cuda.is_available() else "cpu")
+
+
 MISSING_BODY_MODEL = (
     "« Morphologie » : modèle SAM 3D Body introuvable. Placer sam-3d-body-dinov3.ckpt "
     "(accès sur demande : huggingface.co/facebook/sam-3d-body-dinov3) dans models/body/, "
@@ -214,6 +235,7 @@ class Worker:
         analyzer_factory=None,
         remover_factory=None,
         body_factory=None,
+        mesh3d_factory=None,
         loras_provider=None,
         sampler=None,
         metrics_s: float = 1.5,
@@ -230,7 +252,8 @@ class Worker:
 
         `analyzer_factory()` : crée l'analyseur de visages (étape « analyze »), au
         premier besoin ; `remover_factory()` de même pour le détourage (« matte »),
-        `body_factory()` pour l'estimation du corps (nœud « Morphologie »).
+        `body_factory()` pour l'estimation du corps (nœud « Morphologie »),
+        `mesh3d_factory()` pour TRELLIS.2 (image → modèle 3D, nœud « Image vers 3D »).
         `loras_provider()` : {nom: chemin} des LoRA présents, relu
         avec les modèles."""
         import httpx
@@ -247,6 +270,9 @@ class Worker:
         self._shared_lock = threading.Lock()
         self.body_factory = body_factory or (leader.body_factory if leader else None)
         self._body = None
+        self.mesh3d_factory = mesh3d_factory or (leader.mesh3d_factory if leader else None)
+        self._trellis = None  # TRELLIS.2 ; celui du leader s'il y en a un (`_mesh3d_pipe`)
+        self._trellis_used = 0.0  # fin de la dernière tâche 3D (libération après un délai)
         self.engine_factory = engine_factory
         self.models_provider = models_provider
         self.loras_provider = loras_provider or (leader.loras_provider if leader else None)
@@ -386,6 +412,8 @@ class Worker:
                     log.info("GPU de nouveau libre : reprise")
                     self._release_pending = False
             self._release_if_pending()
+        if self.leader is None:
+            self._drop_idle_trellis()
         models_changed = self._refresh_models(force=rescanned is not None)
         if rescanned is not None:
             models_changed = True  # listes envoyées même inchangées : réponse à la demande
@@ -511,8 +539,6 @@ class Worker:
 
     def _switch_model(self, model: str) -> None:
         """Décharge le modèle courant et charge `model` (toutes voies arrêtées)."""
-        import gc
-
         if self.engine_factory is None:
             raise RuntimeError(f"ce worker ne sert que {self.reg.model}")
         owner = self.leader or self
@@ -565,6 +591,8 @@ class Worker:
             return self._analyze(task)
         if task.kind == StepKind.MATTE:
             return self._matte(task)
+        if task.kind == StepKind.MESH3D:
+            return self._mesh3d(task)
         timings = StageTimings()
         if task.kind == StepKind.FACE:
             return self._face_detail(task, timings)
@@ -649,6 +677,91 @@ class Worker:
                     self.remover_factory = lambda: BackgroundRemover(Path("models") / "background")
                 owner._remover = self.remover_factory()
             return owner._remover
+
+    def _mesh3d_pipe(self):
+        """TRELLIS.2, créé au premier besoin et partagé par les voies de la machine. Ses
+        modèles restent en RAM entre deux tâches et ne passent sur le GPU qu'un à la
+        fois, le temps de leur étape."""
+        owner = self.leader or self
+        with owner._shared_lock:
+            if owner._trellis is None:
+                if self.mesh3d_factory is None:
+                    from pathlib import Path
+
+                    self.mesh3d_factory = lambda: default_trellis([Path("models")])
+                pipe = self.mesh3d_factory()
+                # Image sans transparence : détourée par le BiRefNet de la machine.
+                if getattr(pipe, "mask_fn", None) is None:
+                    pipe.mask_fn = lambda image: self._background().mask(image)
+                owner._trellis = pipe
+            return owner._trellis
+
+    def _mesh3d(self, task: TaskAssignment) -> bytes:
+        """Image détourée (PNG) → modèle 3D texturé (GLB), sur le GPU. Le moteur de
+        génération y laisse sa place si la VRAM libre ne suffit pas."""
+        import tempfile
+        from pathlib import Path
+
+        from PIL import Image
+
+        from fresque.trellis2.export import to_glb
+
+        spec = task.request.mesh3d
+        image = Image.open(io.BytesIO(self._input(task)))
+        image.load()
+        pipe = self._mesh3d_pipe()
+        stages = iter(MESH3D_STAGES)
+
+        def progress(_label: str) -> None:
+            fraction = next(stages, None)
+            if fraction is not None:
+                self._report_progress(task.task_id, fraction)
+
+        with self.gate.use(), self._exec_lock:  # ni changement de modèle ni autre étape
+            self.executing = True
+            try:
+                self._make_room(MESH3D_VRAM_MIB[spec.resolution])
+                result = pipe.run(image, seed=spec.seed, resolution=spec.resolution,
+                                  progress=progress)
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "model.glb"
+                    to_glb(result, path, target_faces=spec.faces, texture_size=spec.texture,
+                           device=str(pipe.device), progress=progress)
+                    return path.read_bytes()
+            finally:
+                self.executing = False
+                self._last_exec_end = time.monotonic()
+                (self.leader or self)._trellis_used = time.monotonic()
+
+    def _drop_idle_trellis(self) -> None:
+        """TRELLIS.2 occupe ~15 Go de RAM : libéré quand aucune tâche 3D n'est venue
+        depuis `MESH3D_KEEP_S` (les tâches d'un lot, elles, s'enchaînent sans
+        rechargement)."""
+        if self._trellis is None or time.monotonic() - self._trellis_used < MESH3D_KEEP_S:
+            return
+        if not self._exec_lock.acquire(blocking=False):  # une étape est en cours
+            return
+        try:
+            with self._shared_lock:
+                self._trellis = None
+            gc.collect()
+            log.info("TRELLIS.2 libéré de la mémoire (inutilisé depuis %d s)", MESH3D_KEEP_S)
+        finally:
+            self._exec_lock.release()
+
+    def _make_room(self, need_mib: int) -> None:
+        """Renvoie les modèles de génération en RAM si la VRAM libre manque."""
+        try:
+            import torch
+        except ImportError:
+            return
+        if not torch.cuda.is_available() or self.engine is None:
+            return
+        free, _ = torch.cuda.mem_get_info()
+        if free // 2**20 < need_mib:
+            log.info("VRAM libérée pour le modèle 3D (%d Mio libres, %d nécessaires)",
+                     free // 2**20, need_mib)
+            self.engine.release_vram()
 
     def _faces(self):
         """Analyseur de visages (YuNet + SFace), créé au premier besoin."""

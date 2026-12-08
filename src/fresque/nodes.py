@@ -29,9 +29,10 @@ CONDITIONING = "CONDITIONING"
 LATENT = "LATENT"
 IMAGE = "IMAGE"
 REFERENCE = "REFERENCE"  # image de référence (édition, multi-référence)
+MESH = "MESH"  # modèle 3D texturé (GLB)
 
 TYPE_COLORS = {MODEL: "#b39ddb", CONDITIONING: "#ffcc80", LATENT: "#f48fb1", IMAGE: "#80cbc4",
-               REFERENCE: "#a5d6a7"}
+               REFERENCE: "#a5d6a7", MESH: "#90caf9"}
 
 # Une entrée « référence » accepte aussi une image produite (sortie d'un Décodage VAE) :
 # la génération qui l'utilise attend alors cette image (passes successives).
@@ -312,6 +313,17 @@ class FaceDetail:
 
 
 @dataclass(frozen=True)
+class Mesh3D:
+    """Modèle 3D de l'image (TRELLIS.2), après son détourage."""
+
+    node_id: str
+    seed: int
+    resolution: int
+    faces: int
+    texture: int
+
+
+@dataclass(frozen=True)
 class Image:
     latent: Latent | None  # None : image chargée (`source`), pas générée
     node_id: str
@@ -319,6 +331,7 @@ class Image:
     background: str | None = None  # nœud qui supprime l'arrière-plan, le cas échéant
     face_detail: FaceDetail | None = None
     source: Reference | None = None  # image chargée (ou lot) traitée sans génération
+    mesh: Mesh3D | None = None  # modèle 3D tiré de l'image (sortie de type MESH)
 
     @property
     def size(self) -> tuple[int, int]:
@@ -742,11 +755,19 @@ def _extra_steps(image: Image) -> dict[StepKind, str]:
         steps[StepKind.MATTE] = image.background
     if image.faces is not None:
         steps[StepKind.ANALYZE] = image.faces.node_id
+    if image.mesh is not None:
+        steps[StepKind.MESH3D] = image.mesh.node_id
     return steps
 
 
+def _mesh_spec(image: Image) -> dict | None:
+    m = image.mesh
+    return None if m is None else {"seed": m.seed, "resolution": m.resolution,
+                                   "faces": m.faces, "texture": m.texture}
+
+
 def _loaded_image_output(image: Image, prefixe, batch_node, items, face_ref) -> Output:
-    """Image chargée (ou lot), traitée sans génération : détourage, analyse."""
+    """Image chargée (ou lot), traitée sans génération : détourage, analyse, 3D."""
     if image.source.source is not None:
         raise ValueError("relier l'image produite directement, sans passer par une référence")
 
@@ -756,7 +777,8 @@ def _loaded_image_output(image: Image, prefixe, batch_node, items, face_ref) -> 
     requests = [
         GenerateRequest(
             source_image=pick(image.source, item).image_id,
-            prefix=prefixe.strip() or "fresque", remove_background=True,
+            prefix=prefixe.strip() or "fresque",
+            remove_background=image.background is not None, mesh3d=_mesh_spec(image),
             analyze_faces=image.faces is not None,
             face_reference=pick(face_ref, item).image_id if face_ref else None)
         for item in items or (None,)
@@ -774,7 +796,7 @@ def save_image(_id, image: Image, prefixe):
 
 
 def image_output(image: Image, prefixe: str) -> Output:
-    """Demandes de génération qui produisent `image`."""
+    """Demandes de génération qui produisent `image` (ou son modèle 3D)."""
     lat = image.latent
     batch_node, items = _batch_items(image)
     face_ref = image.faces.reference if image.faces else None
@@ -841,6 +863,7 @@ def image_output(image: Image, prefixe: str) -> Output:
                 analyze_faces=image.faces is not None,
                 face_reference=pick(face_ref).image_id if face_ref else None,
                 remove_background=image.background is not None,
+                mesh3d=_mesh_spec(image),
                 face_detail=None if detail is None else {
                     "reference": pick(detail_ref).image_id if detail_ref else None,
                     "steps": detail.steps, "margin": detail.margin,
@@ -854,3 +877,44 @@ def image_output(image: Image, prefixe: str) -> Output:
                   source_slot=sources[0] if sources else None,
                   fit_source=bool(sources and lat.fit_reference and sources[0] == 0),
                   source_fields=tuple(fields))
+
+
+# --- 3D ----------------------------------------------------------------------------------
+
+
+@node("ImageTo3D", title="Image vers 3D", category="3D",
+      description="Modèle 3D texturé (GLB, matériaux PBR) tiré d'une image : relier la sortie "
+                  "d'un Décodage VAE, d'une retouche, ou une image chargée (ou un lot). Le "
+                  "sujet est détouré puis reconstruit par TRELLIS.2 sur le GPU (~1 min 30 à "
+                  "la résolution 1024, ~2 min 45 à 1536). Poids à placer dans models/ "
+                  "(voir le README).",
+      inputs={"image": (IMAGE, "image", False, (IMAGE, REFERENCE))},
+      outputs={"modele3d": (MESH, "modèle 3D")},
+      widgets=[
+          Int("graine", "graine", 42, 0, 2**31 - 1),
+          Combo("resolution", "résolution", "1024", ("1024", "1536")),
+          Int("faces", "faces", 200_000, 10_000, 2_000_000, 10_000),
+          Combo("texture", "texture", "2048", ("1024", "2048", "4096")),
+      ],
+      step=StepKind.MESH3D)
+def image_to_3d(_id, image, graine, resolution, faces, texture):
+    mesh = Mesh3D(_id, graine, int(resolution), faces, int(texture))
+    if isinstance(image, Reference):
+        if image.source is not None:
+            raise ValueError("relier l'image produite directement, sans passer par une "
+                             "référence")
+        return {"modele3d": Image(None, _id, source=image, mesh=mesh)}
+    if image.mesh is not None:
+        raise ValueError("l'image a déjà un modèle 3D")
+    if image.faces is not None:
+        raise ValueError("relier l'image avant l'analyse des visages")
+    return {"modele3d": replace(image, mesh=mesh)}
+
+
+@node("SaveModel3D", title="Enregistrer le modèle 3D", category="Sorties",
+      description="Lance la reconstruction et affiche le modèle 3D (cliquer pour le faire "
+                  "tourner). Le GLB est enregistré dans le dossier des images.",
+      inputs={"modele3d": (MESH, "modèle 3D")},
+      widgets=[Text("prefixe", "préfixe", "fresque3d")], terminal=True)
+def save_model_3d(_id, modele3d: Image, prefixe):
+    return image_output(modele3d, prefixe)

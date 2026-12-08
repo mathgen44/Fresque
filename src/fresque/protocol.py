@@ -22,6 +22,7 @@ class StepKind(StrEnum):
     ANALYZE = "analyze"  # image → analyse des visages (JSON), sur CPU, facultative
     MATTE = "matte"  # image → image sans arrière-plan (PNG RGBA), sur CPU, facultative
     FACE = "face"  # image → image au visage régénéré en gros plan (modèle), facultative
+    MESH3D = "mesh3d"  # image détourée → modèle 3D texturé (GLB), TRELLIS.2 sur le GPU
 
 
 STEP_ORDER = (StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE)
@@ -32,13 +33,15 @@ MODEL_STEPS = frozenset(STEP_ORDER + (StepKind.FACE,))
 def job_steps(request: GenerateRequest) -> tuple[StepKind, ...]:
     """Étapes d'une génération : encode → denoise → decode, puis le détail du visage,
     le détourage et l'analyse si demandés. Une image existante (`source_image`) est
-    seulement détourée."""
+    seulement détourée. Le modèle 3D (`mesh3d`) part de l'image détourée, en dernier."""
     if request.source_image:
         steps: tuple[StepKind, ...] = (StepKind.MATTE,)
     else:
-        steps = (STEP_ORDER
-                 + ((StepKind.FACE,) if request.face_detail else ())
-                 + ((StepKind.MATTE,) if request.remove_background else ()))
+        steps = STEP_ORDER + ((StepKind.FACE,) if request.face_detail else ())
+        if request.remove_background or request.mesh3d:
+            steps += (StepKind.MATTE,)
+    if request.mesh3d:
+        return steps + (StepKind.MESH3D,)
     return steps + ((StepKind.ANALYZE,) if request.analyze_faces else ())
 
 
@@ -107,6 +110,23 @@ class MorphologySpec(BaseModel):
     draft_prompt: str = Field("", max_length=4000)
 
 
+class Mesh3DSpec(BaseModel):
+    """Modèle 3D texturé (GLB) de l'image, avec TRELLIS.2."""
+
+    seed: int = Field(42, ge=0)
+    resolution: int = Field(1024)  # 1024 ou 1536 : finesse de la forme
+    faces: int = Field(200_000, ge=10_000, le=2_000_000)  # faces après simplification
+    texture: int = Field(2048)  # 1024, 2048 ou 4096 pixels de côté
+
+    @model_validator(mode="after")
+    def _choices(self):
+        if self.resolution not in (1024, 1536):
+            raise ValueError("résolution 3D : 1024 ou 1536")
+        if self.texture not in (1024, 2048, 4096):
+            raise ValueError("texture : 1024, 2048 ou 4096")
+        return self
+
+
 class GenerateRequest(BaseModel):
     prompt: str = ""  # obligatoire, sauf pour traiter une image existante
     model: str = "black-forest-labs/FLUX.2-klein-4B"
@@ -133,7 +153,9 @@ class GenerateRequest(BaseModel):
     face_detail: FaceDetailSpec | None = None
     # Suppression de l'arrière-plan de l'image produite (PNG transparent).
     remove_background: bool = False
-    # Image envoyée à traiter telle quelle, sans génération (détourage seulement).
+    # Modèle 3D de l'image produite (ou envoyée), après son détourage.
+    mesh3d: Mesh3DSpec | None = None
+    # Image envoyée à traiter telle quelle, sans génération (détourage, modèle 3D).
     source_image: str | None = None
     # Image enregistrée dans le dossier des images (False : passe intermédiaire d'un
     # workflow, gardée seulement le temps de servir à la suivante).
@@ -148,6 +170,8 @@ class GenerateRequest(BaseModel):
     def _prompt_needed(self):
         if not self.source_image and not self.prompt:
             raise ValueError("le prompt est vide")
+        if self.mesh3d and self.analyze_faces:
+            raise ValueError("l'analyse des visages et le modèle 3D ne vont pas ensemble")
         return self
 
 
@@ -174,6 +198,8 @@ class JobView(BaseModel):
     analysis: dict | None = None  # résultat de l'analyse des visages
     # Images intermédiaires enregistrées (`keep`) : étape → chemin du fichier.
     files: dict[StepKind, str] = Field(default_factory=dict)
+    model_url: str | None = None  # modèle 3D (GLB), si demandé
+    model_file: str | None = None  # chemin du GLB enregistré, relatif au dossier des images
 
 
 class WorkerRegistration(BaseModel):

@@ -258,7 +258,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     d'encodage s'il tient aussi d'autres rôles (le prompt suivant s'encode sur le CPU
     pendant que le GPU débruite)."""
     from fresque.protocol import StepKind, WorkerRegistration
-    from fresque.worker import ROLE_COMPONENTS, GpuMonitor, Worker
+    from fresque.worker import ROLE_COMPONENTS, GpuMonitor, Worker, default_trellis
 
     roles = [StepKind(r) for r in args.roles.split(",")]
     # Seuls les composants des rôles tenus sont chargés et planifiés (le VAE reste
@@ -276,6 +276,11 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         print("[!] onnxruntime absent : pas de suppression d'arrière-plan sur ce worker",
               file=sys.stderr)
         roles.remove(StepKind.MATTE)
+    if StepKind.MESH3D in roles and any(importlib.util.find_spec(m) is None
+                                        for m in ("xatlas", "fast_simplification")):
+        print("[!] extra « mesh3d » absent : pas de modèle 3D sur ce worker",
+              file=sys.stderr)
+        roles.remove(StepKind.MESH3D)
     cfg, profile, plan, engine = build_engine(args, components)
     reg = WorkerRegistration(
         name=args.name or platform.node(),
@@ -305,6 +310,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         analyzer_factory=lambda: _face_analyzer(cfg),
         remover_factory=lambda: _background_remover(cfg),
         body_factory=lambda remover: _body_estimator(cfg, remover),
+        mesh3d_factory=lambda: default_trellis(model_roots(cfg)),
         loras_provider=lambda: {n: f.path for n, f in lora.scan(model_roots(cfg)).items()
                                 if f.problem is None},
     )
@@ -538,10 +544,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_worker_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
-        p.add_argument("--roles", default="encode,denoise,decode,analyze,matte,face",
+        p.add_argument("--roles", default="encode,denoise,decode,analyze,matte,face,mesh3d",
                        help="étapes acceptées, parmi encode,denoise,decode,analyze"
                        " (analyse des visages),matte (suppression de l'arrière-plan),"
-                       "face (détail du visage)")
+                       "face (détail du visage),mesh3d (image → modèle 3D)")
         p.add_argument("--shared", action="store_true",
                        help="poste partagé : pause quand une autre application occupe le GPU")
         p.add_argument("--no-encode-lane", action="store_true",

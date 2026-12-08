@@ -77,7 +77,8 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
 
     terminals = [i for i, n in wf.nodes.items() if nodes.REGISTRY[n.type].terminal]
     if not terminals:
-        raise CompileError("aucun nœud « Enregistrer l'image » : rien à produire")
+        raise CompileError("aucun nœud « Enregistrer l'image » (ou « Enregistrer le "
+                           "modèle 3D ») : rien à produire")
 
     cache: dict[str, Any] = {}
     visiting: set[str] = set()
@@ -132,6 +133,7 @@ class NodeStatus(BaseModel):
     error: str | None = None
     preview: str | None = None  # aperçu de l'image en cours de débruitage
     analyses: list[dict] = Field(default_factory=list)  # analyses des visages terminées
+    models: list[str] = Field(default_factory=list)  # modèles 3D terminés (GLB)
 
 
 class RunView(BaseModel):
@@ -252,7 +254,7 @@ class Runs:
         (même image, avant retouche) : elle n'est pas refaite, l'autre génération
         enregistre aussi cette étape. Renvoie {nœud : (génération, étape)}."""
         retouch = {"face_detail": None, "remove_background": False, "analyze_faces": False,
-                   "face_reference": None, "prefix": "fresque", "keep": {}}
+                   "face_reference": None, "mesh3d": None, "prefix": "fresque", "keep": {}}
 
         def base(req):
             return req.model_copy(update=retouch)
@@ -264,7 +266,8 @@ class Runs:
         for key, out in outputs.items():
             if (out.source is not None or out.intermediate or key in followers
                     or key in {target for target, _ in aliases.values()}
-                    or not out.requests or any(r.analyze_faces for r in out.requests)):
+                    or not out.requests or any(r.analyze_faces for r in out.requests)
+                    or out.requests[0].mesh3d):  # le modèle 3D n'est fait qu'une fois
                 continue
             mine = image_steps(out.requests[0])
             for other, full in outputs.items():
@@ -272,7 +275,12 @@ class Runs:
                     continue
                 theirs = image_steps(full.requests[0]) if full.requests else []
                 kind = mine[-1]
-                if (len(full.requests) != len(out.requests) or len(theirs) <= len(mine)
+                # Même image que le modèle 3D d'une autre génération : reprise de celle-ci.
+                same_len = (len(theirs) == len(mine) and bool(full.requests)
+                            and full.requests[0].mesh3d is not None)
+                if (len(full.requests) != len(out.requests)
+                        or len(theirs) < len(mine)
+                        or (len(theirs) == len(mine) and not same_len)
                         or theirs[:len(mine)] != mine or kind in full.requests[0].keep
                         or any(base(a) != base(b)
                                for a, b in zip(out.requests, full.requests, strict=True))):
@@ -424,6 +432,10 @@ class Runs:
                     st.images.append(f"{API_PREFIX}/jobs/{job.id}/image")
                     if job.file:
                         st.files.append(job.file)
+                    if job.model_file or job.request.mesh3d:
+                        st.models.append(f"{API_PREFIX}/jobs/{job.id}/model")
+                        if job.model_file:
+                            st.files.append(job.model_file)
                 elif job.state == State.FAILED:
                     st.error = job.error
         for terminal, (key, kind) in run.aliases.items():
