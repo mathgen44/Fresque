@@ -1,0 +1,411 @@
+{
+ "fresque": {
+  "version": 1
+ },
+ "graph": {
+  "last_node_id": 8,
+  "last_link_id": 8,
+  "nodes": [
+   {
+    "id": 1,
+    "type": "Modèles/LoadModel",
+    "pos": [
+     0,
+     0
+    ],
+    "size": {
+     "0": 343,
+     "1": 58
+    },
+    "flags": {},
+    "order": 0,
+    "mode": 0,
+    "outputs": [
+     {
+      "name": "modele",
+      "type": "MODEL",
+      "links": [
+       1
+      ],
+      "label": "modèle"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "black-forest-labs/FLUX.2-klein-4B"
+    ],
+    "color": "#3d3550",
+    "bgcolor": "#2e2a38"
+   },
+   {
+    "id": 2,
+    "type": "Entrées/LoadImage",
+    "pos": [
+     0,
+     330
+    ],
+    "size": [
+     480,
+     300
+    ],
+    "flags": {},
+    "order": 1,
+    "mode": 0,
+    "outputs": [
+     {
+      "name": "image",
+      "type": "REFERENCE",
+      "links": [
+       3,
+       7
+      ],
+      "label": "référence"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "",
+     null
+    ],
+    "color": "#3a4a2f",
+    "bgcolor": "#2b3326"
+   },
+   {
+    "id": 3,
+    "type": "Génération/EncodePrompt",
+    "pos": [
+     0,
+     110
+    ],
+    "size": {
+     "0": 360,
+     "1": 148
+    },
+    "flags": {},
+    "order": 2,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "modele",
+      "type": "MODEL",
+      "link": 1,
+      "label": "modèle"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "conditionnement",
+      "type": "CONDITIONING",
+      "links": [
+       2
+      ],
+      "label": "conditionnement"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "Rotate the camera 180 degrees around the object from image 1: show its back side, as seen from directly behind. Same object, same shapes, materials and colors. Plain white background, whole object centered."
+    ],
+    "color": "#2f3f52",
+    "bgcolor": "#262e38"
+   },
+   {
+    "id": 4,
+    "type": "Génération/Denoise",
+    "pos": [
+     520,
+     0
+    ],
+    "size": {
+     "0": 240,
+     "1": 306
+    },
+    "flags": {},
+    "order": 3,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "conditionnement",
+      "type": "CONDITIONING",
+      "link": 2,
+      "label": "conditionnement"
+     },
+     {
+      "name": "reference_1",
+      "type": "REFERENCE,IMAGE",
+      "link": 3,
+      "label": "référence 1"
+     },
+     {
+      "name": "reference_2",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "référence 2"
+     },
+     {
+      "name": "reference_3",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "référence 3"
+     },
+     {
+      "name": "reference_4",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "référence 4"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "latent",
+      "type": "LATENT",
+      "links": [
+       4
+      ],
+      "label": "latents"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     1024,
+     1024,
+     8,
+     1,
+     1,
+     true,
+     1,
+     true
+    ],
+    "color": "#2f3f52",
+    "bgcolor": "#262e38"
+   },
+   {
+    "id": 5,
+    "type": "Génération/DecodeVAE",
+    "pos": [
+     520,
+     400
+    ],
+    "size": {
+     "0": 240,
+     "1": 26
+    },
+    "flags": {},
+    "order": 4,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "latent",
+      "type": "LATENT",
+      "link": 4,
+      "label": "latents"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "image",
+      "type": "IMAGE",
+      "links": [
+       5,
+       6
+      ],
+      "label": "image"
+     }
+    ],
+    "properties": {},
+    "color": "#2f3f52",
+    "bgcolor": "#262e38"
+   },
+   {
+    "id": 6,
+    "type": "Sorties/SaveImage",
+    "pos": [
+     820,
+     0
+    ],
+    "size": {
+     "0": 300,
+     "1": 320
+    },
+    "flags": {},
+    "order": 5,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "image",
+      "type": "IMAGE",
+      "link": 5,
+      "label": "image"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "vue_de_dos"
+    ],
+    "color": "#2f4a40",
+    "bgcolor": "#25332d"
+   },
+   {
+    "id": 7,
+    "type": "3D/ImageTo3D",
+    "pos": [
+     820,
+     380
+    ],
+    "size": {
+     "0": 240,
+     "1": 238
+    },
+    "flags": {},
+    "order": 6,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "image",
+      "type": "IMAGE,REFERENCE",
+      "link": 6,
+      "label": "image"
+     },
+     {
+      "name": "vue2",
+      "type": "REFERENCE,IMAGE",
+      "link": 7,
+      "label": "vue 2"
+     },
+     {
+      "name": "vue3",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "vue 3"
+     },
+     {
+      "name": "vue4",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "vue 4"
+     }
+    ],
+    "outputs": [
+     {
+      "name": "modele3d",
+      "type": "MESH",
+      "links": [
+       8
+      ],
+      "label": "modèle 3D"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     42,
+     "1024",
+     200000,
+     "2048",
+     true,
+     true
+    ],
+    "color": "#2f4552",
+    "bgcolor": "#263239"
+   },
+   {
+    "id": 8,
+    "type": "Sorties/SaveModel3D",
+    "pos": [
+     1140,
+     380
+    ],
+    "size": {
+     "0": 300,
+     "1": 320
+    },
+    "flags": {},
+    "order": 7,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "modele3d",
+      "type": "MESH",
+      "link": 8,
+      "label": "modèle 3D"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "objet3d_deux_vues"
+    ],
+    "color": "#2f4a40",
+    "bgcolor": "#25332d"
+   }
+  ],
+  "links": [
+   [
+    1,
+    1,
+    0,
+    3,
+    0,
+    "MODEL"
+   ],
+   [
+    2,
+    3,
+    0,
+    4,
+    0,
+    "CONDITIONING"
+   ],
+   [
+    3,
+    2,
+    0,
+    4,
+    1,
+    "REFERENCE,IMAGE"
+   ],
+   [
+    4,
+    4,
+    0,
+    5,
+    0,
+    "LATENT"
+   ],
+   [
+    5,
+    5,
+    0,
+    6,
+    0,
+    "IMAGE"
+   ],
+   [
+    6,
+    5,
+    0,
+    7,
+    0,
+    "IMAGE,REFERENCE"
+   ],
+   [
+    7,
+    2,
+    0,
+    7,
+    1,
+    "REFERENCE,IMAGE"
+   ],
+   [
+    8,
+    7,
+    0,
+    8,
+    0,
+    "MESH"
+   ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+ }
+}

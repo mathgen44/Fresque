@@ -167,6 +167,8 @@ Examples in `workflows/` (open them with **Ouvrir…**):
 - *Retouche par lot* (batch retouch): the same instruction applied to every photo of a batch.
 - *Essayage virtuel* (virtual try-on): a person, one or two garments, a face check.
 - *Composition multi-sujets*: up to four subjects in a new scene.
+- *Objet 3D*: text → image → textured 3D model (GLB), ready to run.
+- *Objet 3D deux vues* (two views): choose a front photo of an object; Fresque generates its back view, then builds the 3D model from both.
 
 To add an image: click **Envoyer une image…** on a *Charger une image* node, drop a file on the canvas, paste with Ctrl+V, or drag a thumbnail from the recent images.
 

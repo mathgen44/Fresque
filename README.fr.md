@@ -164,6 +164,8 @@ Exemples dans `workflows/` (menu **Ouvrir…**) :
 - *Retouche par lot* : la même consigne appliquée à chaque photo d'un lot.
 - *Essayage virtuel* : une personne, un ou deux vêtements, une vérification du visage.
 - *Composition multi-sujets* : jusqu'à quatre sujets dans une nouvelle scène.
+- *Objet 3D* : texte → image → modèle 3D texturé (GLB), prêt à lancer.
+- *Objet 3D deux vues* : choisir une photo de face d'un objet ; Fresque en génère la vue de dos, puis construit le modèle 3D à partir des deux.
 
 Pour ajouter une image : bouton **Envoyer une image…** d'un nœud *Charger une image*, déposer un fichier sur le canevas, coller (Ctrl+V), ou glisser une vignette des images récentes.
 
