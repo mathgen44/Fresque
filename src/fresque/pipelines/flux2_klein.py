@@ -9,6 +9,7 @@ La variante 4B est distillée : 4 étapes, guidance 1.0.
 
 from __future__ import annotations
 
+import functools
 import gc
 import time
 from dataclasses import dataclass, field
@@ -482,14 +483,18 @@ class Flux2Klein:
         return embeds
 
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings,
-                progress=None, images=None, loras=None, identity=None):
+                progress=None, images=None, loras=None, identity=None, init_image=None,
+                strength: float = 1.0):
         """`progress(fraction, aperçu)` est appelé après chaque étape de débruitage,
         avec un aperçu JPEG de l'image en cours (voir `latent_preview`).
         `images` : images de référence (PIL), encodées par le VAE et ajoutées à la
         séquence du transformer (édition d'image, multi-référence).
         `loras` : [(chemin, force)] appliqués au transformer (aucun : modèle d'origine).
         `identity` : guidage d'identité (`fresque.identity.IdentityGuide`), appliqué
-        aux étapes où il est actif."""
+        aux étapes où il est actif.
+        `init_image` (PIL, à la taille demandée) : img2img. L'image est encodée, bruitée
+        au niveau `strength` (0 → inchangée, 1 → bruit pur) puis débruitée en `steps`
+        étapes de `strength` à 0 : seuls les détails fins sont refaits."""
         import torch
 
         t0 = time.perf_counter()
@@ -546,6 +551,22 @@ class Flux2Klein:
                 progress((index + 1) / steps, preview)
             return tensors
 
+        start = None
+        if init_image is not None and strength < 1.0:
+            start = self._noised_start(init_image, width, height, strength, generator)
+            sigmas = torch.linspace(strength, 0.0, steps + 1)[:-1]
+            original_set = scheduler.set_timesteps
+
+            @functools.wraps(original_set)  # même signature : le pipeline la consulte
+            def set_timesteps(*args, **kwargs):
+                # Calendrier du pipeline remplacé par celui de l'img2img (de `strength`
+                # à 0, sans décalage : le bruit ajouté est exactement celui de `start`).
+                original_set(*args, **kwargs)
+                device = scheduler.sigmas.device
+                scheduler.timesteps = (sigmas * scheduler.config.num_train_timesteps).to(device)
+                scheduler.sigmas = torch.cat([sigmas, torch.zeros(1)]).to(device)
+
+            scheduler.set_timesteps = set_timesteps
         scheduler.step = step_and_predict
         try:
             latents = self.pipe(
@@ -556,12 +577,33 @@ class Flux2Klein:
                 callback_on_step_end=on_step,
                 callback_on_step_end_tensor_inputs=["latents"],
                 image=list(images) if images else None,
+                latents=start,
             ).images
         finally:
             del scheduler.step  # retour à la méthode de la classe
+            if start is not None:
+                del scheduler.set_timesteps
         self._sync()
         timings.denoise_s = time.perf_counter() - t0
         return latents
+
+    def _noised_start(self, image, width: int, height: int, strength: float, generator):
+        """Latents de départ de l'img2img : l'image encodée par le VAE (normalisée comme
+        les latents du pipeline), mélangée au bruit au niveau `strength`."""
+        import torch
+
+        self._ensure("vae")
+        vae = self.pipe.vae
+        if image.size != (width, height):
+            raise ValueError(f"image de départ {image.size} ≠ {width}×{height}")
+        pixels = self.pipe.image_processor.preprocess(image.convert("RGB"), height=height,
+                                                      width=width)
+        with torch.inference_mode():
+            clean = self.pipe._encode_vae_image(pixels.to(self.device, vae.dtype),
+                                                generator=generator)
+        noise = torch.randn(clean.shape, generator=generator, dtype=torch.float32)
+        start = (1 - strength) * clean.float() + strength * noise.to(clean.device)
+        return start.to(torch.bfloat16)
 
     def _unpack(self, tokens, h: int, w: int):
         """Jetons empaquetés (1, h·w, 128), en ordre de lecture → latents du VAE

@@ -260,6 +260,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     d'encodage s'il tient aussi d'autres rôles (le prompt suivant s'encode sur le CPU
     pendant que le GPU débruite)."""
     from fresque.protocol import StepKind, WorkerRegistration
+    from fresque.upscale import find_models as find_upscalers
     from fresque.worker import ROLE_COMPONENTS, GpuMonitor, Worker, default_trellis
 
     roles = [StepKind(r) for r in args.roles.split(",")]
@@ -267,7 +268,8 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     # toujours présent en RAM : le débruitage utilise ses statistiques).
     components = tuple(ROLE_COMPONENTS[r] for r in StepKind
                        if r in roles and r in ROLE_COMPONENTS)
-    if StepKind.FACE in roles:  # détail du visage : encodage, débruitage et décodage
+    if StepKind.FACE in roles or StepKind.UPSCALE in roles:
+        # Détail du visage, raffinage de l'agrandissement : encodage, débruitage, décodage.
         components = tuple(ROLE_COMPONENTS.values())
     if importlib.util.find_spec("cv2") is None:
         for role in (StepKind.ANALYZE, StepKind.FACE):
@@ -313,6 +315,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         remover_factory=lambda: _background_remover(cfg),
         body_factory=lambda remover: _body_estimator(cfg, remover),
         mesh3d_factory=lambda: default_trellis(model_roots(cfg)),
+        upscalers_provider=lambda: find_upscalers(model_roots(cfg)),
         loras_provider=lambda: {n: f.path for n, f in lora.scan(model_roots(cfg)).items()
                                 if f.problem is None},
     )
@@ -552,10 +555,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_worker_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--name", help="nom du worker (défaut : nom de la machine)")
-        p.add_argument("--roles", default="encode,denoise,decode,analyze,matte,face,mesh3d",
+        p.add_argument("--roles", default="encode,denoise,decode,analyze,matte,face,mesh3d,upscale",
                        help="étapes acceptées, parmi encode,denoise,decode,analyze"
                        " (analyse des visages),matte (suppression de l'arrière-plan),"
-                       "face (détail du visage),mesh3d (image → modèle 3D)")
+                       "face (détail du visage),mesh3d (image → modèle 3D),"
+                       "upscale (agrandissement)")
         p.add_argument("--shared", action="store_true",
                        help="poste partagé : pause quand une autre application occupe le GPU")
         p.add_argument("--no-encode-lane", action="store_true",

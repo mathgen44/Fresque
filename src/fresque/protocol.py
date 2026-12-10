@@ -23,6 +23,8 @@ class StepKind(StrEnum):
     MATTE = "matte"  # image → image sans arrière-plan (PNG RGBA), sur CPU, facultative
     FACE = "face"  # image → image au visage régénéré en gros plan (modèle), facultative
     MESH3D = "mesh3d"  # image détourée → modèle 3D texturé (GLB), TRELLIS.2 sur le GPU
+    # image → image agrandie (super-résolution, raffinage facultatif par le modèle)
+    UPSCALE = "upscale"
 
 
 STEP_ORDER = (StepKind.ENCODE, StepKind.DENOISE, StepKind.DECODE)
@@ -32,12 +34,15 @@ MODEL_STEPS = frozenset(STEP_ORDER + (StepKind.FACE,))
 
 def job_steps(request: GenerateRequest) -> tuple[StepKind, ...]:
     """Étapes d'une génération : encode → denoise → decode, puis le détail du visage,
-    le détourage et l'analyse si demandés. Une image existante (`source_image`) est
-    seulement détourée. Le modèle 3D (`mesh3d`) part de l'image détourée, en dernier."""
+    l'agrandissement, le détourage et l'analyse si demandés. Une image existante
+    (`source_image`) est seulement agrandie et/ou détourée. Le modèle 3D (`mesh3d`)
+    part de l'image détourée, en dernier."""
+    upscale = (StepKind.UPSCALE,) if request.upscale else ()
     if request.source_image:
-        steps: tuple[StepKind, ...] = (StepKind.MATTE,)
+        matte = request.remove_background or request.mesh3d or not upscale
+        steps: tuple[StepKind, ...] = upscale + ((StepKind.MATTE,) if matte else ())
     else:
-        steps = STEP_ORDER + ((StepKind.FACE,) if request.face_detail else ())
+        steps = STEP_ORDER + ((StepKind.FACE,) if request.face_detail else ()) + upscale
         if request.remove_background or request.mesh3d:
             steps += (StepKind.MATTE,)
     if request.mesh3d:
@@ -46,7 +51,15 @@ def job_steps(request: GenerateRequest) -> tuple[StepKind, ...]:
 
 
 # Étapes qui produisent l'image du job (la dernière l'emporte).
-IMAGE_STEPS = (StepKind.DECODE, StepKind.FACE, StepKind.MATTE)
+IMAGE_STEPS = (StepKind.DECODE, StepKind.FACE, StepKind.UPSCALE, StepKind.MATTE)
+
+
+def runs_model(request: GenerateRequest, kind: StepKind) -> bool:
+    """L'étape exécute-t-elle le modèle de la demande ? L'agrandissement seulement
+    quand il raffine l'image (sinon le réseau de super-résolution suffit)."""
+    if kind == StepKind.UPSCALE:
+        return request.upscale is not None and request.upscale.refine > 0
+    return kind in MODEL_STEPS
 
 
 def uses_loras(request: GenerateRequest, kind: StepKind) -> bool:
@@ -86,6 +99,24 @@ class FaceDetailSpec(BaseModel):
     loras: bool = False  # appliquer aussi les LoRA du modèle
     # Essais (graines successives) : le plus ressemblant et le moins déformé est gardé.
     attempts: int = Field(1, ge=1, le=8)
+
+
+class UpscaleSpec(BaseModel):
+    """Agrandissement : super-résolution (ESRGAN) par tuiles, puis raffinage facultatif
+    de chaque tuile par le modèle (img2img à faible débruitage)."""
+
+    factor: float = Field(2.0)  # 1,5, 2 ou 4
+    upscaler: str = Field("", max_length=200)  # réseau (fichier sans extension) ; "" : défaut
+    refine: float = Field(0.0, ge=0.0, le=0.6)  # débruitage du raffinage ; 0 : aucun
+    steps: int = Field(4, ge=1, le=20)  # étapes du raffinage
+    prompt: str = Field("", max_length=1000)  # consignes du raffinage, en plus
+    protect_faces: bool = True  # visages laissés tels que la super-résolution les rend
+
+    @model_validator(mode="after")
+    def _factor(self):
+        if self.factor not in (1.5, 2.0, 4.0):
+            raise ValueError("facteur d'agrandissement : 1,5, 2 ou 4")
+        return self
 
 
 class IdentitySpec(BaseModel):
@@ -155,11 +186,14 @@ class GenerateRequest(BaseModel):
     morphology: MorphologySpec | None = None
     # Visage régénéré en gros plan après le décodage.
     face_detail: FaceDetailSpec | None = None
+    # Agrandissement de l'image produite (ou envoyée), avant son détourage.
+    upscale: UpscaleSpec | None = None
     # Suppression de l'arrière-plan de l'image produite (PNG transparent).
     remove_background: bool = False
     # Modèle 3D de l'image produite (ou envoyée), après son détourage.
     mesh3d: Mesh3DSpec | None = None
-    # Image envoyée à traiter telle quelle, sans génération (détourage, modèle 3D).
+    # Image envoyée à traiter telle quelle, sans génération (agrandissement, détourage,
+    # modèle 3D).
     source_image: str | None = None
     # Image enregistrée dans le dossier des images (False : passe intermédiaire d'un
     # workflow, gardée seulement le temps de servir à la suivante).
@@ -213,6 +247,8 @@ class WorkerRegistration(BaseModel):
     # Modèles présents sur la machine (catalogue) : chargés à la demande.
     models: list[str] = Field(default_factory=list)
     loras: list[str] = Field(default_factory=list)  # LoRA présents sur la machine
+    # Réseaux de super-résolution présents (nœud « Agrandissement »).
+    upscalers: list[str] = Field(default_factory=list)
     switch_s: float = 30.0  # durée estimée d'un changement de modèle
     plan: str = ""  # description lisible du plan matériel
     hardware: dict = Field(default_factory=dict)
@@ -230,6 +266,7 @@ class Heartbeat(BaseModel):
     model: str | None = None  # modèle chargé (après un changement)
     models: list[str] | None = None  # modèles présents (si la liste a changé)
     loras: list[str] | None = None  # LoRA présents (si la liste a changé)
+    upscalers: list[str] | None = None  # réseaux de super-résolution (si la liste a changé)
     switch_s: float | None = None
     plan: str | None = None  # plan matériel du modèle chargé (change avec le modèle)
     rescanned: int | None = None  # relecture des dossiers faite (numéro de la demande)

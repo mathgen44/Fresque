@@ -29,6 +29,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Morphologie** : la personne garde la silhouette de son corps dans une nouvelle pose, grâce à un modèle 3D du corps (SAM 3D Body + MHR) ajusté sur sa photo.
 - **Détail du visage** : le visage de l'image produite est régénéré en gros plan puis recollé, pour plus de détails et, avec un visage de référence, plus de ressemblance.
 - **Image vers 3D** (TRELLIS.2, dans l'éditeur de nœuds et en ligne de commande) : un modèle 3D texturé (GLB, matériaux PBR, carte de normales et occlusion ambiante) à partir d'une image, en 1 min 30 environ et 3,5 Go de VRAM, sans extension CUDA compilée.
+- **Agrandissement** (×1,5, ×2, ×4) : générer en taille moyenne puis agrandir sans flou ni motif inventé. Un réseau de super-résolution ESRGAN (ex. 4x-UltraSharp) travaille par tuiles, avec un raffinage facultatif par FLUX.2 Klein à faible débruitage ; les visages restent intacts.
 - **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
 - **Galerie** :
@@ -123,6 +124,7 @@ models/
   text_encoders/      ex. qwen_3_8b_fp8mixed.safetensors
   vae/                facultatif (le VAE de FLUX.2 est utilisé par défaut)
   loras/              fichiers LoRA, sous-dossiers permis
+  upscale_models/     réseaux de super-résolution ESRGAN (.pth, .safetensors)
 ```
 
 Fresque reconnaît chaque fichier à son contenu :
@@ -190,6 +192,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Décodage VAE | Latents → image |
 | Identité du visage | Visage d'une photo repris pendant le débruitage (gros plan + guidage), force réglable |
 | Détail du visage | Visage régénéré en gros plan, avec un visage de référence facultatif |
+| Agrandissement | Image générée ou chargée agrandie ×1,5, ×2 ou ×4 (super-résolution, raffinage facultatif) |
 | Supprimer l'arrière-plan | Image générée ou chargée → PNG transparent |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
 | Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
@@ -277,6 +280,38 @@ Essais sur Klein 9B (personnes synthétiques, corpulence ronde et mince, debout 
 - une génération guidée par la seule photo de la personne garde parfois aussi bien, voire mieux, sa corpulence, mais sans maîtrise de la pose.
 - une **force** de 0,6 au lieu de 1 ne change presque rien ;
 - sans photo de pose (pose tirée d'une esquisse), la corpulence ronde est la mieux gardée : l'esquisse part déjà de la photo de la personne.
+
+### Agrandissement
+
+Le nœud **Agrandissement** agrandit une image sans la détériorer. L'idée : générer en taille moyenne (~1024 px, la résolution native de Klein), puis agrandir. Relier la sortie d'un **Décodage VAE** ou d'une retouche (**Détail du visage**), ou une **image chargée** (ou un **Lot d'images**) pour agrandir des images existantes sans rien générer.
+
+Réglages :
+
+- **facteur** : ×1,5, ×2 ou ×4 ;
+- **réseau** : le réseau de super-résolution ; « auto » prend 4x-UltraSharp s'il est présent, sinon RealESRGAN_x4plus, sinon le premier trouvé ;
+- **raffinage** : 0 (par défaut) = super-résolution seule. De 0,15 à 0,3, chaque tuile de 1024 px repasse dans Klein en img2img à faible débruitage, avec un prompt neutre (plus les **consignes**), pour des textures plus naturelles. Au-delà, des détails peuvent changer ;
+- **protéger les visages** : pendant le raffinage, les visages gardent le résultat de la super-résolution, sans aucune retouche.
+
+Comment ça marche :
+
+1. Le réseau ESRGAN (×4) reconstruit les détails par tuiles de 512 px, avec 24 px de contexte rognés ensuite : aucun raccord visible. L'image est ensuite ramenée au facteur voulu (Lanczos). Le réseau ne fait qu'affiner ce qui existe : rien n'est inventé.
+2. Le raffinage (facultatif) découpe l'image en tuiles de 1024 px qui se recouvrent de 192 px, fondues entre elles. Seules les hautes fréquences du raffinage sont gardées : couleurs et formes restent celles de l'étape 1, sans dérive d'une tuile à l'autre. Pour une image chargée, relier un nœud **Modèle** à l'entrée « modèle » (sinon Klein 4B) ; une image générée est raffinée par son propre modèle. Les LoRA ne sont pas appliqués.
+
+Mesures (RTX 5070 Ti, Klein 9B fp8 chargé, portrait de 1024 px) :
+
+| Réglage | Durée | Résultat |
+|---|---|---|
+| ×2, 4x-UltraSharp | 3 s | le plus net et le plus fidèle : pores, rides, mailles ; texte flou du décor laissé flou |
+| ×2, RealESRGAN_x4plus | 5 s | peau lissée, aspect « peinture » |
+| ×2, UltraSharp + raffinage 0,25 | 33 s (9 tuiles) | mailles moins dures, visage inchangé, un peu moins fidèle |
+| ×4, 4x-UltraSharp | 3 s | 4096 px |
+| ×4, UltraSharp + raffinage 0,25 | 91 s (25 tuiles) | pic de VRAM de 15,2 Go pour toute la carte |
+
+Les réseaux se rangent dans `models/upscale_models/` (ou le dossier `upscale_models/` d'une installation ComfyUI ajoutée à `extra_paths`) ; Fresque n'en télécharge aucun. Les formats ESRGAN d'origine et BasicSR / Real-ESRGAN sont lus, en `.pth` ou `.safetensors`. Le réseau RRDBNet est réécrit en PyTorch pur (`src/fresque/upscale.py`). Vérifiez la licence du réseau choisi :
+
+- RealESRGAN_x4plus : BSD-3-Clause (usage commercial permis) ;
+- 4x-UltraSharp : CC BY-NC-SA 4.0 (pas d'usage commercial) ;
+- 4x_Nickelback : GPL-3.0.
 
 ### Suppression de l'arrière-plan
 
@@ -488,4 +523,5 @@ Les modèles qu'il télécharge ont leur propre licence :
 - SAM 3D Body : SAM License de Meta. Fresque en inclut une réimplémentation (`src/fresque/body/sam3d.py`), avec le texte de la licence (`src/fresque/body/LICENSE-SAM.txt`) ;
 - modèle de corps MHR : Apache 2.0, code repris dans `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`) ;
 - TRELLIS.2 : MIT (Microsoft). Son code de modèles est inclus dans `src/fresque/trellis2/` (`LICENSE-TRELLIS.txt`) ;
-- DINOv3 : DINOv3 License de Meta.
+- DINOv3 : DINOv3 License de Meta ;
+- réseaux de super-résolution (non téléchargés, à déposer soi-même) : RealESRGAN_x4plus en BSD-3-Clause, 4x-UltraSharp en CC BY-NC-SA 4.0 (pas d'usage commercial), 4x_Nickelback en GPL-3.0. Fresque inclut sa propre réécriture de l'architecture RRDBNet (ESRGAN).

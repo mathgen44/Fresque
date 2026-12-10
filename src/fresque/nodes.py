@@ -335,6 +335,20 @@ class Mesh3D:
 
 
 @dataclass(frozen=True)
+class Upscale:
+    """Image agrandie (super-résolution, puis raffinage facultatif par le modèle)."""
+
+    node_id: str
+    factor: float
+    upscaler: str  # réseau de super-résolution ; "" : celui par défaut
+    refine: float  # débruitage du raffinage ; 0 : aucun
+    steps: int
+    prompt: str
+    protect_faces: bool
+    model: str | None = None  # modèle du raffinage (image chargée seulement)
+
+
+@dataclass(frozen=True)
 class Image:
     latent: Latent | None  # None : image chargée (`source`), pas générée
     node_id: str
@@ -343,6 +357,7 @@ class Image:
     face_detail: FaceDetail | None = None
     source: Reference | None = None  # image chargée (ou lot) traitée sans génération
     mesh: Mesh3D | None = None  # modèle 3D tiré de l'image (sortie de type MESH)
+    upscale: Upscale | None = None  # image agrandie (nœud « Agrandissement »)
 
     @property
     def size(self) -> tuple[int, int]:
@@ -716,11 +731,61 @@ def face_detail(_id, image: Image, etapes, essais, marge, loras, consignes,
         raise ValueError("relier une image générée (sortie d'un Décodage VAE)")
     if image.face_detail is not None:
         raise ValueError("le visage est déjà retouché par un autre nœud")
+    if image.upscale is not None:
+        raise ValueError("placer le détail du visage avant l'agrandissement")
     if image.background is not None or image.faces is not None:
         raise ValueError("placer le détail du visage avant la suppression de l'arrière-plan "
                          "et l'analyse des visages")
     return {"image": replace(image, face_detail=FaceDetail(
         _id, reference, etapes, marge, consignes.strip(), loras, essais))}
+
+
+AUTO_UPSCALER = "auto"  # réseau de super-résolution par défaut (4x-UltraSharp, sinon…)
+
+
+@node("Upscale", title="Agrandissement", category="Retouche",
+      description="Agrandit l'image (×1,5, ×2 ou ×4) sans la détériorer : générer en "
+                  "taille moyenne (~1024 px), puis agrandir. Un réseau de super-résolution "
+                  "(ESRGAN, dossier models/upscale_models/) reconstruit les détails, par "
+                  "tuiles : net, fidèle, rien d'inventé. « Raffinage » (0 : aucun) : chaque "
+                  "tuile repasse ensuite dans le modèle à faible débruitage pour des "
+                  "textures plus naturelles (0,15 à 0,3 conseillé ; au-delà, des détails "
+                  "peuvent changer) ; les visages sont alors protégés. Relier la sortie d'un "
+                  "Décodage VAE, d'une retouche, ou une image chargée (ou un lot) ; le "
+                  "modèle (facultatif) ne sert qu'au raffinage d'une image chargée.",
+      inputs={"image": (IMAGE, "image", False, (IMAGE, REFERENCE)),
+              "modele": (MODEL, "modèle (raffinage)", True)},
+      outputs={"image": (IMAGE, "image")},
+      widgets=[
+          Combo("facteur", "facteur", "2", ("1.5", "2", "4")),
+          Combo("reseau", "réseau", AUTO_UPSCALER, dynamic_options="upscalers"),
+          Float("raffinage", "raffinage (débruitage)", 0.0, 0.0, 0.6, 0.05),
+          Int("etapes", "étapes du raffinage", 4, 1, 20),
+          Toggle("visages", "protéger les visages", True),
+          Text("consignes", "consignes du raffinage", "", multiline=True),
+      ],
+      step=StepKind.UPSCALE)
+def upscale(_id, image, facteur, reseau, raffinage, etapes, visages, consignes,
+            modele: Model | None = None):
+    spec = Upscale(_id, float(facteur), "" if reseau in ("", AUTO_UPSCALER) else reseau,
+                   raffinage, etapes, consignes.strip(), visages,
+                   modele.name if modele else None)
+    if modele is not None and modele.loras:
+        raise ValueError("le raffinage n'applique pas les LoRA : relier le modèle sans LoRA")
+    if isinstance(image, Reference):
+        if image.source is not None:
+            raise ValueError("relier l'image produite directement, sans passer par une "
+                             "référence")
+        return {"image": Image(None, _id, source=image, upscale=spec)}
+    if modele is not None:
+        raise ValueError("l'image générée est raffinée par son propre modèle : ne relier "
+                         "« modèle » que pour une image chargée")
+    if image.upscale is not None:
+        raise ValueError("l'image est déjà agrandie par un autre nœud")
+    if image.background is not None or image.faces is not None or image.mesh is not None:
+        raise ValueError("placer l'agrandissement avant la suppression de l'arrière-plan, "
+                         "l'analyse des visages et le modèle 3D")
+    return {"image": replace(image, upscale=spec)}
 
 
 # --- Analyse ------------------------------------------------------------------------------
@@ -763,6 +828,8 @@ def _extra_steps(image: Image) -> dict[StepKind, str]:
     steps = {}
     if image.face_detail is not None:
         steps[StepKind.FACE] = image.face_detail.node_id
+    if image.upscale is not None:
+        steps[StepKind.UPSCALE] = image.upscale.node_id
     if image.background is not None:
         steps[StepKind.MATTE] = image.background
     if image.faces is not None:
@@ -779,8 +846,16 @@ def _mesh_spec(image: Image) -> dict | None:
                                    "fill_holes": m.fill_holes, "views": list(m.views)}
 
 
+def _upscale_spec(image: Image) -> dict | None:
+    u = image.upscale
+    return None if u is None else {"factor": u.factor, "upscaler": u.upscaler,
+                                   "refine": u.refine, "steps": u.steps, "prompt": u.prompt,
+                                   "protect_faces": u.protect_faces}
+
+
 def _loaded_image_output(image: Image, prefixe, batch_node, items, face_ref) -> Output:
-    """Image chargée (ou lot), traitée sans génération : détourage, analyse, 3D."""
+    """Image chargée (ou lot), traitée sans génération : agrandissement, détourage,
+    analyse, 3D."""
     if image.source.source is not None:
         raise ValueError("relier l'image produite directement, sans passer par une référence")
 
@@ -791,6 +866,9 @@ def _loaded_image_output(image: Image, prefixe, batch_node, items, face_ref) -> 
         GenerateRequest(
             source_image=pick(image.source, item).image_id,
             prefix=prefixe.strip() or "fresque",
+            **({"model": image.upscale.model} if image.upscale and image.upscale.model
+               else {}),
+            upscale=_upscale_spec(image),
             remove_background=image.background is not None, mesh3d=_mesh_spec(image),
             analyze_faces=image.faces is not None,
             face_reference=pick(face_ref, item).image_id if face_ref else None)
@@ -876,6 +954,7 @@ def image_output(image: Image, prefixe: str) -> Output:
                 analyze_faces=image.faces is not None,
                 face_reference=pick(face_ref).image_id if face_ref else None,
                 remove_background=image.background is not None,
+                upscale=_upscale_spec(image),
                 mesh3d=_mesh_spec(image),
                 face_detail=None if detail is None else {
                     "reference": pick(detail_ref).image_id if detail_ref else None,

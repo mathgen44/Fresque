@@ -34,7 +34,6 @@ from pathlib import Path
 from fresque.protocol import (
     API_PREFIX,
     IMAGE_STEPS,
-    MODEL_STEPS,
     GenerateRequest,
     Heartbeat,
     HeartbeatReply,
@@ -49,6 +48,7 @@ from fresque.protocol import (
     WorkerView,
     job_steps,
     output_blob_id,
+    runs_model,
     uses_loras,
 )
 
@@ -58,7 +58,7 @@ METRICS_STALE_S = 10.0
 # Durées par défaut tant qu'un worker n'a rien mesuré (s).
 DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECODE: 1.0,
                      StepKind.ANALYZE: 0.3, StepKind.MATTE: 5.0,
-                     StepKind.FACE: 8.0, StepKind.MESH3D: 90.0}
+                     StepKind.FACE: 8.0, StepKind.MESH3D: 90.0, StepKind.UPSCALE: 10.0}
 # Coût d'un changement de machine entre deux étapes d'un job (envoi + téléchargement
 # des embeddings ~7,5 Mo ou des latents ~1 Mo sur le réseau local).
 TRANSFER_S = 0.2
@@ -285,6 +285,8 @@ class Coordinator:
             w.reg.models = hb.models
         if hb.loras is not None:
             w.reg.loras = hb.loras
+        if hb.upscalers is not None:
+            w.reg.upscalers = hb.upscalers
         if hb.switch_s is not None:
             w.reg.switch_s = hb.switch_s
         if hb.plan is not None:
@@ -609,7 +611,7 @@ class Coordinator:
         req = job.request
         steps = []
         for task in tasks:
-            uses_model = task.kind in MODEL_STEPS
+            uses_model = runs_model(req, task.kind)
             capable = [
                 n for n in avail
                 if task.kind in self.workers[n].reg.roles
@@ -933,8 +935,11 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
         served = sorted({m for w in coord.workers.values() if coord.alive(w) for m in w.models})
         served_loras = sorted({x for w in coord.workers.values() if coord.alive(w)
                                for x in w.reg.loras})
+        upscalers = sorted({x for w in coord.workers.values() if coord.alive(w)
+                            for x in w.reg.upscalers})
         return nodes.schema({"models": served or [nodes.DEFAULT_MODEL], "loras": served_loras,
-                             "inputs": [u["id"] for u in uploads.list()]})
+                             "inputs": [u["id"] for u in uploads.list()],
+                             "upscalers": [nodes.AUTO_UPSCALER, *upscalers]})
 
     @app.post(f"{API_PREFIX}/runs", response_model=RunView, status_code=201, tags=["éditeur"],
               summary="Lancer un workflow (format d'exécution)")

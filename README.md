@@ -32,6 +32,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Body shape**: the person keeps the shape of their body in a new pose, through a 3D body model (SAM 3D Body + MHR) fitted to their photo.
 - **Face detail**: the face of the generated image is regenerated as a close-up and pasted back, for more detail and, with a reference face, a closer likeness.
 - **Image to 3D** (TRELLIS.2, node editor and command line): a textured 3D model (GLB, PBR materials, normal map and ambient occlusion) from one image, in about 1.5 minutes and 3.5 GB of VRAM, with no compiled CUDA extension.
+- **Upscaling** (×1.5, ×2, ×4): generate at a medium size, then enlarge with no blur and no invented patterns. An ESRGAN super-resolution network (e.g. 4x-UltraSharp) works tile by tile, with an optional low-denoise refinement by FLUX.2 Klein; faces stay untouched.
 - **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
 - **Gallery**:
@@ -126,6 +127,7 @@ models/
   text_encoders/      e.g. qwen_3_8b_fp8mixed.safetensors
   vae/                optional (the FLUX.2 VAE is used by default)
   loras/              LoRA files, subfolders allowed
+  upscale_models/     ESRGAN super-resolution networks (.pth, .safetensors)
 ```
 
 Fresque recognizes each file by its content:
@@ -193,6 +195,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Décodage VAE | Decode | Latents → image |
 | Identité du visage | Face identity | Face of a photo kept during denoising (close-up + guidance), adjustable strength |
 | Détail du visage | Face detail | Face regenerated as a close-up, optional reference face |
+| Agrandissement | Upscale | Generated or loaded image enlarged ×1.5, ×2 or ×4 (super-resolution, optional refinement) |
 | Supprimer l'arrière-plan | Remove background | Generated or loaded image → transparent PNG |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
 | Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
@@ -280,6 +283,38 @@ Tests on Klein 9B (synthetic people, round and slim builds, standing and sitting
 - a generation guided by the person's photo alone sometimes keeps their build as well or better, but without control of the pose.
 - a **force** of 0.6 instead of 1 changes almost nothing;
 - without a pose photo (pose taken from a draft), the round build is kept best: the draft already starts from the person's photo.
+
+### Upscaling
+
+The **Agrandissement** (upscale) node enlarges an image without degrading it. The idea: generate at a medium size (~1024 px, Klein's native resolution), then enlarge. Connect the output of a **Décodage VAE** node or of a retouch (**Détail du visage**), or a **loaded image** (or a **Lot d'images** batch) to enlarge existing images without generating anything.
+
+Settings:
+
+- **facteur** (factor): ×1.5, ×2 or ×4;
+- **réseau** (network): the super-resolution network; "auto" picks 4x-UltraSharp if present, then RealESRGAN_x4plus, then the first one found;
+- **raffinage** (refinement): 0 (default) = super-resolution only. From 0.15 to 0.3, each 1024 px tile goes through Klein again as a low-denoise img2img, with a neutral prompt (plus the **consignes**, instructions), for more natural textures. Above that, details may change;
+- **protéger les visages** (protect faces): during refinement, faces keep the super-resolution result, untouched.
+
+How it works:
+
+1. The ESRGAN network (×4) rebuilds the details in 512 px tiles, each computed with 24 px of context that is cropped afterwards: no visible seam. The image is then brought to the requested factor (Lanczos). The network only refines what is there: nothing is invented.
+2. The optional refinement cuts the image into 1024 px tiles overlapping by 192 px, blended together. Only the high frequencies of the refinement are kept: colors and shapes stay those of step 1, with no drift from one tile to the next. For a loaded image, connect a **Modèle** node to the "modèle" input (otherwise Klein 4B); a generated image is refined by its own model. LoRAs are not applied.
+
+Measurements (RTX 5070 Ti, Klein 9B fp8 loaded, 1024 px portrait):
+
+| Setting | Time | Result |
+|---|---|---|
+| ×2, 4x-UltraSharp | 3 s | sharpest and most faithful: pores, wrinkles, knit stitches; blurry background text left blurry |
+| ×2, RealESRGAN_x4plus | 5 s | smoothed skin, "painted" look |
+| ×2, UltraSharp + refinement 0.25 | 33 s (9 tiles) | softer knit, unchanged face, slightly less faithful |
+| ×4, 4x-UltraSharp | 3 s | 4096 px |
+| ×4, UltraSharp + refinement 0.25 | 91 s (25 tiles) | 15.2 GB VRAM peak for the whole card |
+
+Networks go into `models/upscale_models/` (or the `upscale_models/` folder of a ComfyUI install added to `extra_paths`); Fresque downloads none. Both the original ESRGAN and the BasicSR / Real-ESRGAN layouts are read, as `.pth` or `.safetensors`. The RRDBNet network is rewritten in plain PyTorch (`src/fresque/upscale.py`). Check the license of the network you use:
+
+- RealESRGAN_x4plus: BSD-3-Clause (commercial use allowed);
+- 4x-UltraSharp: CC BY-NC-SA 4.0 (no commercial use);
+- 4x_Nickelback: GPL-3.0.
 
 ### Background removal
 
@@ -491,4 +526,5 @@ The models it downloads have their own licenses:
 - SAM 3D Body: Meta's SAM License. Fresque includes a reimplementation (`src/fresque/body/sam3d.py`) with the license text (`src/fresque/body/LICENSE-SAM.txt`);
 - MHR body model: Apache 2.0, code adapted in `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`);
 - TRELLIS.2: MIT (Microsoft). Its model code is included in `src/fresque/trellis2/` (`LICENSE-TRELLIS.txt`);
-- DINOv3: Meta's DINOv3 License.
+- DINOv3: Meta's DINOv3 License;
+- super-resolution networks (not downloaded, you add them yourself): RealESRGAN_x4plus under BSD-3-Clause, 4x-UltraSharp under CC BY-NC-SA 4.0 (no commercial use), 4x_Nickelback under GPL-3.0. Fresque includes its own rewrite of the RRDBNet (ESRGAN) architecture.

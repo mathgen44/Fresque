@@ -22,13 +22,13 @@ from typing import Protocol
 from fresque.protocol import (
     API_PREFIX,
     META_HEADER,
-    MODEL_STEPS,
     Heartbeat,
     StepKind,
     TaskAssignment,
     TaskFailure,
     WorkerRegistration,
     output_blob_id,
+    runs_model,
 )
 
 log = logging.getLogger("fresque.worker")
@@ -210,6 +210,12 @@ def default_trellis(roots):
                     device="cuda" if torch.cuda.is_available() else "cpu")
 
 
+UPSCALE_VRAM_MIB = 2500  # VRAM libre voulue pour la super-résolution (tuiles de 512 px)
+MISSING_UPSCALER = (
+    "« Agrandissement » : aucun modèle de super-résolution. Placer un modèle ESRGAN ×4 "
+    "(.pth ou .safetensors, ex. RealESRGAN_x4plus.pth) dans models/upscale_models/, ou "
+    "dans le dossier upscale_models/ d'un dossier de modèles supplémentaire (ComfyUI).")
+
 MISSING_BODY_MODEL = (
     "« Morphologie » : modèle SAM 3D Body introuvable. Placer sam-3d-body-dinov3.ckpt "
     "(accès sur demande : huggingface.co/facebook/sam-3d-body-dinov3) dans models/body/, "
@@ -236,6 +242,7 @@ class Worker:
         remover_factory=None,
         body_factory=None,
         mesh3d_factory=None,
+        upscalers_provider=None,
         loras_provider=None,
         sampler=None,
         metrics_s: float = 1.5,
@@ -254,6 +261,8 @@ class Worker:
         premier besoin ; `remover_factory()` de même pour le détourage (« matte »),
         `body_factory()` pour l'estimation du corps (nœud « Morphologie »),
         `mesh3d_factory()` pour TRELLIS.2 (image → modèle 3D, nœud « Image vers 3D »).
+        `upscalers_provider()` : {nom: chemin} des réseaux de super-résolution présents
+        (nœud « Agrandissement »).
         `loras_provider()` : {nom: chemin} des LoRA présents, relu
         avec les modèles."""
         import httpx
@@ -273,6 +282,9 @@ class Worker:
         self.mesh3d_factory = mesh3d_factory or (leader.mesh3d_factory if leader else None)
         self._trellis = None  # TRELLIS.2 ; celui du leader s'il y en a un (`_mesh3d_pipe`)
         self._trellis_used = 0.0  # fin de la dernière tâche 3D (libération après un délai)
+        self.upscalers_provider = upscalers_provider or (
+            leader.upscalers_provider if leader else None)
+        self._upscaler = None  # réseau de super-résolution chargé (le dernier utilisé)
         self.engine_factory = engine_factory
         self.models_provider = models_provider
         self.loras_provider = loras_provider or (leader.loras_provider if leader else None)
@@ -365,6 +377,13 @@ class Worker:
                 self.reg.models = models
             except Exception as exc:
                 log.warning("modèles illisibles : %s", exc)
+        if self.upscalers_provider is not None:
+            try:
+                upscalers = sorted(self.upscalers_provider())
+                changed = changed or upscalers != sorted(self.reg.upscalers)
+                self.reg.upscalers = upscalers
+            except Exception as exc:
+                log.warning("modèles de super-résolution illisibles : %s", exc)
         if self.loras_provider is not None:
             try:
                 self._lora_paths = dict(self.loras_provider())
@@ -424,6 +443,7 @@ class Worker:
             model=self.reg.model,
             models=self.reg.models if models_changed else None,
             loras=self.reg.loras if models_changed else None,
+            upscalers=self.reg.upscalers if models_changed else None,
             switch_s=self.reg.switch_s,
             plan=self.reg.plan or None,
             rescanned=rescanned,
@@ -564,7 +584,10 @@ class Worker:
 
     def _run_task(self, task: TaskAssignment) -> bytes:
         """Exécute une tâche avec le bon modèle ; sur le GPU, une étape à la fois."""
-        if task.kind not in MODEL_STEPS:  # analyse : sans modèle de génération ni GPU
+        if task.kind == StepKind.UPSCALE and not runs_model(task.request, task.kind):
+            with self.gate.use(), self._exec_lock:  # super-résolution seule, sur le GPU
+                return self.execute(task)
+        if not runs_model(task.request, task.kind):  # analyse : sans modèle ni GPU
             return self.execute(task)
         model = task.request.model
         while True:
@@ -594,6 +617,8 @@ class Worker:
         if task.kind == StepKind.MESH3D:
             return self._mesh3d(task)
         timings = StageTimings()
+        if task.kind == StepKind.UPSCALE:
+            return self._upscale(task, timings)
         if task.kind == StepKind.FACE:
             return self._face_detail(task, timings)
         if task.kind == StepKind.ENCODE:
@@ -886,6 +911,72 @@ class Worker:
                      attempts=spec.attempts,
                      compare=getattr(self._faces(), "similarity", None))
         return self._png(out, task)
+
+    def _upscaler_for(self, name: str):
+        """Réseau de super-résolution `name` ("" : celui par défaut), gardé chargé."""
+        from pathlib import Path
+
+        import torch
+
+        from fresque.upscale import Upscaler, default_model, find_models
+
+        owner = self.leader or self
+        provider = self.upscalers_provider or (lambda: find_models([Path("models")]))
+        found = provider()
+        name = name or default_model(found)
+        if not name:
+            raise ValueError(MISSING_UPSCALER)
+        if name not in found:
+            raise ValueError(f"« Agrandissement » : modèle introuvable : {name}")
+        with owner._shared_lock:
+            if owner._upscaler is None or owner._upscaler.name != name:
+                owner._upscaler = None
+                owner._upscaler = Upscaler(found[name], "cuda" if torch.cuda.is_available()
+                                           else "cpu")
+            return owner._upscaler
+
+    def _upscale(self, task: TaskAssignment, timings) -> bytes:
+        """Image agrandie : super-résolution par tuiles, puis raffinage facultatif de
+        chaque tuile par le modèle chargé (img2img à faible débruitage)."""
+        from PIL import Image
+
+        from fresque import upscale
+
+        req, spec = task.request, task.request.upscale
+        source = req.source_image
+        data = self._upload(source) if source and not task.input_blob else self._input(task)
+        image = Image.open(io.BytesIO(data))
+        image.load()
+        if image.mode not in ("RGB", "RGBA"):
+            image = image.convert("RGBA" if "transparency" in image.info else "RGB")
+        upscaler = self._upscaler_for(spec.upscaler)
+        share = 0.25 if spec.refine > 0 else 1.0  # part de la super-résolution
+        self._make_room(UPSCALE_VRAM_MIB)
+        big = upscale.super_resolve(
+            image, upscaler, spec.factor,
+            progress=lambda f: self._report_progress(task.task_id, share * min(f, 1.0)))
+        if spec.refine > 0:
+            prompt = upscale.REFINE_PROMPT + (f", {spec.prompt}" if spec.prompt else "")
+            embeds = self.engine.encode(prompt, timings)
+            faces = []
+            if spec.protect_faces:
+                try:
+                    faces = self._faces().boxes(big)
+                except Exception as exc:  # détecteur absent : raffinage sans protection
+                    log.warning("visages non détectés (%s) : raffinage sans protection", exc)
+            boxes = [(b[0], b[1], b[2], b[3]) for b in faces]
+
+            def generate(tile, index):
+                latents = self.engine.denoise(
+                    embeds, width=tile.size[0], height=tile.size[1], steps=spec.steps,
+                    guidance=req.guidance, seed=req.seed + index, timings=timings,
+                    init_image=tile, strength=spec.refine)
+                return self.engine.decode(latents, timings)
+
+            big = upscale.refine(
+                big, generate, faces=boxes,
+                progress=lambda f: self._report_progress(task.task_id, share + (1 - share) * f))
+        return self._png(big, task)
 
     def _report_progress(self, task_id: str, fraction: float,
                          preview: bytes | None = None) -> None:

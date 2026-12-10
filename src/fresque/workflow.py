@@ -356,7 +356,8 @@ class Runs:
         (même image, avant retouche) : elle n'est pas refaite, l'autre génération
         enregistre aussi cette étape. Renvoie {nœud : (génération, étape)}."""
         retouch = {"face_detail": None, "remove_background": False, "analyze_faces": False,
-                   "face_reference": None, "mesh3d": None, "prefix": "fresque", "keep": {}}
+                   "face_reference": None, "mesh3d": None, "upscale": None,
+                   "prefix": "fresque", "keep": {}}
 
         def base(req):
             return req.model_copy(update=retouch)
