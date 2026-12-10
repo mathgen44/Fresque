@@ -152,7 +152,11 @@ models:
 
 ## Utiliser l'éditeur
 
-Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. Relâcher un lien dans le vide (tiré d'une sortie ou d'une entrée) ouvre la liste des nœuds compatibles : celui qu'on choisit est créé à cet endroit et relié. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Pendant l'exécution, **■ Arrêter** l'interrompt : les images en attente sont abandonnées, et celle en cours de génération s'arrête à l'étape suivante (en général en moins d'une seconde). Les images déjà terminées sont conservées. Double-cliquer sur une image l'ouvre en grand.
+Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. Relâcher un lien dans le vide (tiré d'une sortie ou d'une entrée) ouvre la liste des nœuds compatibles : celui qu'on choisit est créé à cet endroit et relié. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Double-cliquer sur une image l'ouvre en grand.
+
+**File des lancements.** Comme dans ComfyUI, on peut recliquer sur **▶ Lancer** pendant une génération : chaque clic met en file un lancement avec le graphe tel qu'il est à cet instant (prompt, graine, réglages figés), et les lancements s'exécutent l'un après l'autre. Le champ **×** à côté du bouton met en file plusieurs lancements d'un coup. Le panneau **Exécution** liste le lancement en cours et ceux en attente ; le **×** d'une ligne retire un lancement en attente (ou arrête celui en cours), **Vider la file** retire tous ceux en attente. **■ Arrêter** interrompt le lancement en cours : ses images en attente sont abandonnées, celle en cours de génération s'arrête à l'étape suivante (en général en moins d'une seconde), les images déjà terminées sont conservées, et la file passe au lancement suivant.
+
+Le réglage **graine à chaque lancement** du nœud *Débruitage* fait évoluer la graine d'un lancement à l'autre (comme le *control after generate* de ComfyUI) : **aléatoire** tire une nouvelle graine avant chaque lancement (la graine affichée est celle utilisée), **+1** / **-1** lancent avec la graine affichée puis la changent pour le lancement suivant, **fixe** n'y touche pas. Les workflows enregistrés avec l'ancienne case *graine aléatoire* sont convertis à l'ouverture.
 
 La chaîne de base est :
 
@@ -468,6 +472,8 @@ uv run python scripts/build_portable.py --out C:\build --archive
 ```
 
 Les nœuds sont déclarés en Python dans [`src/fresque/nodes.py`](src/fresque/nodes.py) avec le décorateur `@node`. L'éditeur les construit à partir du schéma servi sur `GET /v1/nodes`.
+
+Un script peut aussi mettre des lancements en file : `POST /v1/runs` (format d'exécution, `label` facultatif) renvoie le lancement avec sa `position` dans la file ; `GET /v1/runs` liste le lancement en cours et ceux en attente, `POST /v1/runs/{id}/cancel` en arrête ou en retire un, `POST /v1/runs/clear` vide la file, et `POST /v1/jobs/cancel` arrête tout.
 
 Les notes de conception et les mesures sont dans [SUIVI.md](SUIVI.md).
 

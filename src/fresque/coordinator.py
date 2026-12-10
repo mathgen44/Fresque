@@ -897,7 +897,14 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
     from fresque import nodes
     from fresque.gallery import Gallery
     from fresque.uploads import UploadError, UploadStore
-    from fresque.workflow import CompileError, Runs, RunView, Workflow, WorkflowStore
+    from fresque.workflow import (
+        CompileError,
+        RunQueueView,
+        Runs,
+        RunView,
+        Workflow,
+        WorkflowStore,
+    )
 
     gallery = Gallery(Path(coord.outputs_dir)) if coord.outputs_dir is not None else None
     uploads = UploadStore(Path(inputs_dir or "inputs"))
@@ -941,16 +948,23 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
               tags=["éditeur"], summary="Arrêter une exécution (toutes ses images)")
     def cancel_run(run_id: str):
         run = runs.get(run_id)
-        run.cancelled = True  # pas de passe suivante
-        for job_ids in run.jobs.values():
-            for job_id in job_ids:
-                if job_id in coord.jobs:
-                    coord.cancel(job_id)
+        runs.cancel(run)  # en attente : retiré de la file ; en cours : arrêté
         return runs.view(run)
 
+    @app.get(f"{API_PREFIX}/runs", response_model=RunQueueView, tags=["éditeur"],
+             summary="File des lancements : en cours et en attente")
+    def run_queue():
+        return runs.queue_view()
+
+    @app.post(f"{API_PREFIX}/runs/clear", tags=["éditeur"],
+              summary="Vider la file : retirer les lancements en attente")
+    def clear_runs():
+        return {"cancelled": runs.clear_queue()}
+
     @app.post(f"{API_PREFIX}/jobs/cancel", tags=["jobs"],
-              summary="Arrêter tous les jobs en attente ou en cours")
+              summary="Arrêter tous les jobs en attente ou en cours (et vider la file)")
     def cancel_all():
+        runs.clear_queue()
         stopped = [j.id for j in list(coord.jobs.values()) if coord.cancel(j.id)]
         return {"cancelled": len(stopped)}
 

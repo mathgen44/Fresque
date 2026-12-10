@@ -24,9 +24,6 @@
   let graph, canvas;
   let currentName = null;
   let dirty = false;
-  let currentRun = null;
-  let pollTimer = null;
-  let runTabId = null;
   // Images envoyées : liste partagée par toutes les listes « image » (mise à jour en direct).
   const uploadedImages = [];
   const previewCache = new Map();
@@ -816,6 +813,13 @@
       // Les valeurs restaurées par LiteGraph sont dans node.widgets : on resynchronise.
       if (node.fspec && node.widgets) {
         node.fspec.widgets.forEach((w, i) => { if (node.widgets[i]) node.fwidgets[w.name] = node.widgets[i]; });
+        // Ancienne case « graine aléatoire » (oui/non) devenue une liste de modes.
+        for (const w of node.fspec.widgets) {
+          const widget = node.fwidgets[w.name];
+          if (w.randomizes && w.kind === "combo" && widget && !w.options.includes(widget.value)) {
+            widget.value = widget.value === false || widget.value === 0 ? "fixe" : w.options[0];
+          }
+        }
       }
       // Libellés des entrées et sorties : ceux de la version actuelle (ils peuvent avoir
       // été renommés depuis l'enregistrement du workflow).
@@ -1127,110 +1131,240 @@
     for (const node of graph._nodes) { node.fstatus = null; node.fimages = []; node.fmodels = []; node.fpreview = null; }
   }
 
-  /** Tire une nouvelle valeur pour les widgets dont la case « aléatoire » est cochée. */
-  function randomizeSeeds() {
+  // Graine à chaque lancement (comme « control after generate » de ComfyUI) :
+  // « aléatoire » tire une nouvelle graine avant le lancement (la graine affichée est
+  // celle utilisée), « +1 » / « -1 » lancent avec la graine affichée puis la changent
+  // pour le lancement suivant, « fixe » n'y touche pas.
+  const SEED_RANDOM = "aléatoire";
+
+  function seedMode(node, w) {
+    const value = node.fwidgets[w.name].value;
+    if (w.kind === "toggle") return value ? SEED_RANDOM : "fixe";
+    return value;
+  }
+
+  /** Applique le mode de chaque widget « graine » ; `after` : après l'envoi. */
+  function controlSeeds(after) {
     for (const node of graph._nodes) {
       if (!node.fspec) continue;
       for (const w of node.fspec.widgets) {
-        if (!w.randomizes || !node.fwidgets[w.name].value) continue;
+        if (!w.randomizes || !node.fwidgets[w.name]) continue;
+        const mode = seedMode(node, w);
         const target = node.fspec.widgets.find((t) => t.name === w.randomizes);
+        const widget = node.fwidgets[target.name];
         const min = target.min ?? 0;
         const max = target.max ?? 2 ** 31 - 1;
-        node.fwidgets[target.name].value = min + Math.floor(Math.random() * (max - min + 1));
+        if (!after && mode === SEED_RANDOM) {
+          widget.value = min + Math.floor(Math.random() * (max - min + 1));
+        } else if (after && (mode === "+1" || mode === "-1")) {
+          const next = Number(widget.value) + (mode === "+1" ? 1 : -1);
+          widget.value = next > max ? min : next < min ? max : next;
+        } else {
+          continue;
+        }
         setDirty(true);
       }
     }
   }
 
-  /** Pendant une exécution : « Lancer » est désactivé, « Arrêter » visible. */
-  function setRunning(running) {
-    $("#btn-run").disabled = running;
-    const stop = $("#btn-stop");
-    stop.hidden = !running;
-    stop.disabled = false;
-    stop.textContent = "■ Arrêter";
+  // --- File des lancements ------------------------------------------------------------------
+  // Chaque clic sur « Lancer » envoie l'état du graphe à cet instant (prompt, graine,
+  // réglages figés) ; le serveur exécute les lancements l'un après l'autre.
+
+  const runTabs = new Map();  // lancement envoyé depuis cette page → onglet
+  const watched = new Set();  // lancements de cette page pas encore finis
+  let shownRun = null;  // lancement dont l'état s'affiche sur les nœuds
+  let lastQueue = { running: [], queued: [] };
+  let pollTimer = null;
+  let submitChain = Promise.resolve();
+
+  function runCount() {
+    const input = $("#run-count");
+    const n = Math.round(Number(input.value));
+    const count = Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : 1;
+    input.value = count;
+    return count;
   }
 
+  /** Met en file `count` lancements, chacun avec l'état du graphe à son tour. */
+  function run() {
+    const count = runCount();
+    const tabId = tabs[activeTab].id;
+    const label = currentName || "sans titre";
+    const workflows = [];
+    for (let i = 0; i < count; i++) {
+      controlSeeds(false);
+      workflows.push({ ...toWorkflow(), label });
+      controlSeeds(true);
+    }
+    canvas.setDirty(true, true);
+    // Les envois restent dans l'ordre des clics.
+    submitChain = submitChain.then(() => submit(workflows, tabId));
+    return submitChain;
+  }
+
+  async function submit(workflows, tabId) {
+    let sent = 0;
+    for (const wf of workflows) {
+      try {
+        const view = await api("/runs", { method: "POST", body: JSON.stringify(wf) });
+        runTabs.set(view.id, tabId);
+        watched.add(view.id);
+        sent += 1;
+      } catch (e) {
+        if (e.node && tabs[activeTab] && tabs[activeTab].id === tabId) {
+          const node = graph.getNodeById(Number(e.node));
+          if (node) {
+            clearStatuses();
+            const error = e.message.replace(`${node.fspec.title} : `, "");
+            node.fstatus = { state: "failed", error, progress: 0 };
+            canvas.centerOnNode(node);
+          }
+        }
+        toast(e.message, true);
+        $("#run-status").textContent = `non lancé : ${e.message}`;
+        canvas.setDirty(true, true);
+        break;  // les suivants échoueraient de même
+      }
+    }
+    if (!sent) return;
+    if (sent > 1) toast(`${sent} lancements mis en file`);
+    if (lastWorkers.length && !lastWorkers.some((w) => w.alive && w.enabled)) {
+      toast("Aucune machine active : la génération attend qu'une machine soit activée", true);
+    }
+    await pollQueue();
+  }
+
+  async function cancelRun(id) {
+    try {
+      const view = await api(`/runs/${id}/cancel`, { method: "POST" });
+      if (id === shownRun) applyRun(view);
+    } catch (e) {
+      toast(`Arrêt impossible : ${e.message}`, true);
+    }
+    pollQueue();
+  }
+
+  /** « Arrêter » : le lancement en cours (la file continue avec le suivant). */
   async function stopRun() {
-    if (!currentRun) return;
+    const current = lastQueue.running[0];
+    if (!current) return;
     const stop = $("#btn-stop");
     stop.disabled = true;
     stop.textContent = "Arrêt…";
+    await cancelRun(current.id);
+  }
+
+  async function clearQueue() {
     try {
-      // Les images en attente sont retirées ; celle en cours s'arrête à l'étape suivante.
-      applyRun(await api(`/runs/${currentRun}/cancel`, { method: "POST" }));
+      const { cancelled } = await api("/runs/clear", { method: "POST" });
+      toast(cancelled ? `${cancelled} lancement(s) retiré(s) de la file` : "File déjà vide");
     } catch (e) {
-      toast(`Arrêt impossible : ${e.message}`, true);
+      toast(`File non vidée : ${e.message}`, true);
+    }
+    pollQueue();
+  }
+
+  /** Suivi : la file, puis l'état du lancement affiché. Rapide tant qu'il y a du travail. */
+  async function pollQueue() {
+    clearTimeout(pollTimer);
+    let busy = false;
+    try {
+      const queue = await api("/runs");
+      lastQueue = queue;
+      busy = queue.running.length + queue.queued.length > 0;
+      const current = queue.running[0];
+      if (current && current.id !== shownRun && runTabs.has(current.id)) {
+        // Un lancement de cette page démarre : ses nœuds remplacent les précédents.
+        shownRun = current.id;
+        if (tabs[activeTab] && tabs[activeTab].id === runTabs.get(current.id)) clearStatuses();
+      } else if (current && !shownRun) {
+        shownRun = current.id;  // lancé ailleurs (autre page, script) : suivi quand même
+      }
+      if (shownRun) applyRun(await api(`/runs/${shownRun}`));
+      const live = new Set([...queue.running, ...queue.queued].map((r) => r.id));
+      for (const id of [...watched]) {
+        if (live.has(id)) continue;
+        watched.delete(id);
+        refreshGallery();
+        const view = await api(`/runs/${id}`).catch(() => null);
+        const state = view ? view.state : "done";
+        if (state === "failed") {
+          toast(`${runName(view)} : la génération a échoué`, true);
+        } else if (!live.size) {  // dernier lancement de la file
+          toast(state === "cancelled" ? "Génération arrêtée" : "Génération terminée");
+        }
+      }
+      renderQueue(queue);
+    } catch (e) {
+      $("#queue").textContent = `file indisponible : ${e.message}`;
+    }
+    pollTimer = setTimeout(pollQueue, busy || watched.size ? 500 : 2500);
+  }
+
+  function runName(r) {
+    return r.label || "sans titre";
+  }
+
+  /** Liste de la file dans le panneau, compteur dans la barre d'outils. */
+  function renderQueue(queue) {
+    const running = queue.running.length;
+    const waiting = queue.queued.length;
+    const badge = $("#queue-badge");
+    badge.hidden = !running && !waiting;
+    badge.textContent = waiting ? `${running} en cours · ${waiting} en file` : `${running} en cours`;
+    const stop = $("#btn-stop");
+    stop.hidden = !running;
+    if (!running || stop.textContent !== "Arrêt…" || stop.dataset.run !== queue.running[0].id) {
       stop.disabled = false;
       stop.textContent = "■ Arrêter";
     }
-  }
+    stop.dataset.run = running ? queue.running[0].id : "";
+    $("#btn-clear-queue").hidden = !waiting;
 
-  async function run() {
-    setRunning(true);
-    clearStatuses();
-    randomizeSeeds();
-    try {
-      const view = await api("/runs", { method: "POST", body: JSON.stringify(toWorkflow()) });
-      currentRun = view.id;
-      runTabId = tabs[activeTab].id;
-      applyRun(view);
-      poll();
-      if (lastWorkers.length && !lastWorkers.some((w) => w.alive && w.enabled)) {
-        toast("Aucune machine active : la génération attend qu'une machine soit activée", true);
-      }
-    } catch (e) {
-      setRunning(false);
-      if (e.node) {
-        const node = graph.getNodeById(Number(e.node));
-        if (node) {
-          const error = e.message.replace(`${node.fspec.title} : `, "");
-          node.fstatus = { state: "failed", error, progress: 0 };
-          canvas.centerOnNode(node);
-        }
-      }
-      toast(e.message, true);
-      $("#run-status").textContent = `non lancé : ${e.message}`;
-      canvas.setDirty(true, true);
+    const list = $("#queue");
+    // Reconstruite seulement si elle change : un bouton × reste cliquable.
+    const signature = JSON.stringify([...queue.running, ...queue.queued]
+      .map((r) => [r.id, r.state, r.position, r.done, r.total, r.label]));
+    if (list.dataset.signature === signature) return;
+    list.dataset.signature = signature;
+    list.innerHTML = "";
+    if (!running && !waiting) {
+      list.innerHTML = '<li class="muted">file vide</li>';
+      return;
+    }
+    for (const r of [...queue.running, ...queue.queued]) {
+      const li = document.createElement("li");
+      li.className = r.position == null ? "running" : "waiting";
+      const name = document.createElement("span");
+      name.className = "q-name";
+      name.textContent = runName(r);
+      name.title = `${runName(r)} — lancement ${r.id}`;
+      const info = document.createElement("span");
+      info.className = "q-info";
+      info.textContent = r.position == null
+        ? `${STATE_LABELS[r.state] || r.state} · ${r.done}/${r.total}`
+        : `#${r.position + 1} · ${r.total} image(s)`;
+      const cancel = document.createElement("button");
+      cancel.className = "q-cancel";
+      cancel.textContent = "×";
+      cancel.title = r.position == null ? "Arrêter ce lancement" : "Retirer de la file";
+      cancel.setAttribute("aria-label", `${cancel.title} : ${runName(r)}`);
+      cancel.onclick = () => cancelRun(r.id);
+      li.append(name, info, cancel);
+      list.appendChild(li);
     }
   }
 
-  function poll() {
-    clearTimeout(pollTimer);
-    pollTimer = setTimeout(async () => {
-      try {
-        const view = await api(`/runs/${currentRun}`);
-        applyRun(view);
-        if (FINISHED.includes(view.state)) {
-          setRunning(false);
-          refreshGallery();
-          toast({ done: "Génération terminée", failed: "La génération a échoué",
-            cancelled: "Génération arrêtée" }[view.state], view.state === "failed");
-          return;
-        }
-      } catch (e) {
-        toast(`Suivi interrompu : ${e.message}`, true);
-        setRunning(false);
-        return;
-      }
-      poll();
-    }, 400);
-  }
-
   function applyRun(view) {
-    let done = 0;
-    let total = 0;
     // L'état ne s'affiche que sur l'onglet du workflow lancé.
-    const nodes = tabs[activeTab] && tabs[activeTab].id === runTabId ? view.nodes : {};
+    const onTab = tabs[activeTab] && tabs[activeTab].id === runTabs.get(view.id);
+    const nodes = onTab ? view.nodes : {};
     for (const [id, st] of Object.entries(nodes)) {
       const node = graph.getNodeById(Number(id));
       if (!node) continue;
       node.fstatus = st;
       node.fmodels = st.models || [];
-      if (node.fspec.terminal) {
-        done += st.done;
-        total += st.total;
-      }
       // Images du nœud terminal, ou aperçu d'une étape intermédiaire (détourage d'un
       // lot avant sa génération), non enregistrée.
       if (node.fspec.terminal || (st.images && st.images.length)) {
@@ -1245,12 +1379,25 @@
         }
       }
     }
-    const pct = total ? Math.round((done / total) * 100) : 0;
+    const pct = view.total ? Math.round((view.done / view.total) * 100) : 0;
     const files = Object.values(view.nodes).flatMap((st) => st.files || []);
     const status = $("#run-status");
-    status.innerHTML =
-      `<div>${STATE_LABELS[view.state]} — ${done}/${total} image(s)</div>` +
-      `<div class="bar"><div style="width:${pct}%"></div></div>`;
+    status.dataset.state = view.state;
+    status.classList.remove("muted");
+    status.innerHTML = "";
+    const head = document.createElement("div");
+    head.textContent = `${runName(view)} — ${STATE_LABELS[view.state]} — ` +
+      `${view.done}/${view.total} image(s)`;
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    bar.innerHTML = `<div style="width:${pct}%"></div>`;
+    status.append(head, bar);
+    if (view.error) {
+      const err = document.createElement("div");
+      err.className = "files";
+      err.textContent = view.error;
+      status.appendChild(err);
+    }
     if (files.length) {
       const list = document.createElement("div");
       list.className = "files";
@@ -1404,7 +1551,7 @@
     setWidget(denoise, "etapes", p.steps);
     setWidget(denoise, "guidage", p.guidance);
     setWidget(denoise, "graine", p.seed);
-    setWidget(denoise, "graine_aleatoire", false);  // pour refaire la même image
+    setWidget(denoise, "graine_mode", "fixe");  // pour refaire la même image
     setWidget(denoise, "images", 1);
     setLoras(p.loras || []);
     const refs = p.images || [];
@@ -1893,6 +2040,7 @@
     $("#btn-save-as").onclick = () => save(true);
     $("#btn-run").onclick = run;
     $("#btn-stop").onclick = stopRun;
+    $("#btn-clear-queue").onclick = clearQueue;
     $("#open-select").onchange = (e) => { open(e.target.value); e.target.value = ""; };
     const wrap = $("#canvas-wrap");
     wrap.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
@@ -1901,7 +2049,7 @@
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
-        if (!$("#btn-run").disabled) run();
+        run();
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(false); }
       const typing = e.target.closest && e.target.closest("input, textarea, select");
@@ -1916,6 +2064,7 @@
     refreshGallery();
     refreshWorkers();
     setInterval(refreshWorkers, 1500);
+    pollQueue();
     $("#btn-update").onclick = installUpdate;
     setTimeout(checkUpdate, 3000);
     setInterval(checkUpdate, 3600 * 1000);

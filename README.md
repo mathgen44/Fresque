@@ -155,7 +155,11 @@ models:
 
 ## Using the editor
 
-Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. Releasing a link on empty space (dragged from an output or an input) opens the list of compatible nodes: the one you pick is created there and connected. **▶ Lancer** (Ctrl+Enter) runs the workflow. While it runs, **■ Arrêter** stops it: images still waiting are dropped, and the one being generated stops at its next step (usually under a second). Images already finished are kept. Double-click an image to open it full size.
+Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. Releasing a link on empty space (dragged from an output or an input) opens the list of compatible nodes: the one you pick is created there and connected. **▶ Lancer** (Ctrl+Enter) runs the workflow. Double-click an image to open it full size.
+
+**Launch queue.** As in ComfyUI, you can click **▶ Lancer** again while a generation runs: each click queues a launch with the graph as it is at that moment (prompt, seed, settings are frozen), and launches run one after another. The **×** field next to the button queues several launches per click. The **Exécution** panel lists the launch in progress and those waiting; **×** on a line removes a waiting launch (or stops the one in progress), **Vider la file** removes every waiting launch. **■ Arrêter** stops the launch in progress: its images still waiting are dropped, the one being generated stops at its next step (usually under a second), images already finished are kept, and the queue moves on to the next launch.
+
+The **graine à chaque lancement** setting of the *Débruitage* node controls the seed from one launch to the next (like ComfyUI's *control after generate*): **aléatoire** draws a new seed before each launch (the seed shown is the one used), **+1** / **-1** launch with the seed shown then change it for the next launch, **fixe** leaves it alone. Workflows saved with the old *graine aléatoire* checkbox are converted when opened.
 
 The basic chain is:
 
@@ -471,6 +475,8 @@ uv run python scripts/build_portable.py --out C:\build --archive
 ```
 
 Nodes are declared in Python in [`src/fresque/nodes.py`](src/fresque/nodes.py) with the `@node` decorator. The editor builds them from the schema served at `GET /v1/nodes`.
+
+A script can queue launches too: `POST /v1/runs` (execution format, optional `label`) returns the launch with its `position` in the queue; `GET /v1/runs` lists the launch in progress and those waiting, `POST /v1/runs/{id}/cancel` stops or removes one, `POST /v1/runs/clear` empties the queue, and `POST /v1/jobs/cancel` stops everything.
 
 Design notes and measurements are in [SUIVI.md](SUIVI.md) (in French).
 

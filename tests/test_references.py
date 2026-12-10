@@ -51,6 +51,7 @@ def test_reference_transmise_et_taille_calee_sur_elle(tmp_path):
         assert job["request"]["images"] == [up["id"]]
         # 1600×1200 ramené à 1 Mpx et à un multiple de 16, comme le fait le pipeline.
         assert (job["request"]["width"], job["request"]["height"]) == (1168, 880)
+        client.post(f"/v1/runs/{run['id']}/cancel")  # sinon le second attend son tour
         run2 = client.post("/v1/runs", json=with_reference(up["id"], taille=False)).json()
         job2 = client.get(f"/v1/jobs/{run2['jobs'][0]}").json()
         assert (job2["request"]["width"], job2["request"]["height"]) == (512, 768)

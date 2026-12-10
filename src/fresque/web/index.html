@@ -23,9 +23,14 @@
     </select>
     <button id="btn-save" title="Enregistrer (Ctrl+S)">Enregistrer</button>
     <button id="btn-save-as" title="Enregistrer sous un autre nom">Enregistrer sous…</button>
+    <span id="queue-badge" class="muted" hidden></span>
     <button id="btn-stop" class="danger" hidden
-            title="Arrêter l'exécution : les images en attente sont abandonnées, celle en cours s'arrête à l'étape suivante">■ Arrêter</button>
-    <button id="btn-run" class="primary" title="Lancer (Ctrl+Entrée)">▶ Lancer</button>
+            title="Arrêter le lancement en cours (ses images en attente sont abandonnées, celle en cours s'arrête à l'étape suivante) ; la file continue">■ Arrêter</button>
+    <label class="run-count" title="Nombre de lancements mis en file à chaque clic">×
+      <input id="run-count" type="number" min="1" max="100" value="1" aria-label="Nombre de lancements">
+    </label>
+    <button id="btn-run" class="primary"
+            title="Mettre en file un lancement avec l'état actuel du graphe (Ctrl+Entrée) ; cliquer de nouveau pendant une génération en ajoute un autre">▶ Lancer</button>
   </header>
   <nav id="tabs" aria-label="Workflows ouverts"></nav>
   <main id="stage">
@@ -39,8 +44,12 @@
         <ul id="workers"><li class="muted">aucune machine connectée</li></ul>
       </section>
       <section>
-        <h2>Exécution</h2>
+        <h2 class="with-action">Exécution
+          <button id="btn-clear-queue" type="button" hidden
+                  title="Retirer tous les lancements en attente (celui en cours continue)">Vider la file</button>
+        </h2>
         <div id="run-status" class="muted">aucune exécution</div>
+        <ul id="queue" aria-label="File des lancements"><li class="muted">file vide</li></ul>
       </section>
       <section>
         <h2>Images récentes</h2>

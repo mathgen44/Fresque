@@ -62,8 +62,9 @@ class Widget:
     options: tuple[str, ...] = ()
     multiline: bool = False
     dynamic_options: str | None = None  # ex. "models" : liste fournie à l'exécution
-    # Case à cocher : quand elle est cochée, l'éditeur tire une nouvelle valeur pour
-    # ce widget à chaque lancement (la valeur tirée reste affichée, donc reproductible).
+    # Pilote un autre widget (la graine) à chaque lancement depuis l'éditeur : case à
+    # cocher (cochée : nouvelle valeur tirée), ou liste SEED_MODES. La valeur utilisée
+    # reste affichée, donc reproductible.
     randomizes: str | None = None
     upload: bool = False  # liste d'images : l'éditeur ajoute un bouton d'envoi
 
@@ -116,9 +117,16 @@ def Images(name, label):  # noqa: N802
     return Widget(name, "images", label, (), upload=True)
 
 
-def Combo(name, label, default, options=(), dynamic_options=None, upload=False):  # noqa: N802
+def Combo(name, label, default, options=(), dynamic_options=None, upload=False,  # noqa: N802
+          randomizes=None):
     return Widget(name, "combo", label, default, options=tuple(options),
-                  dynamic_options=dynamic_options, upload=upload)
+                  dynamic_options=dynamic_options, upload=upload, randomizes=randomizes)
+
+
+# Graine à chaque lancement (comme « control after generate » de ComfyUI) :
+# « aléatoire » en tire une nouvelle avant le lancement, « +1 » / « -1 » lancent avec
+# la graine affichée puis la changent pour le suivant, « fixe » n'y touche pas.
+SEED_MODES = ("aléatoire", "+1", "-1", "fixe")
 
 
 # --- Déclaration des nœuds ----------------------------------------------------------
@@ -472,14 +480,15 @@ def encode_prompt(_id, modele: Model, prompt: str):
           Int("etapes", "étapes", 4, 1, 100),
           Float("guidage", "guidage", 1.0, 0.0, 20.0, 0.1),
           Int("graine", "graine", 0, 0, 2**31 - 1),
-          Toggle("graine_aleatoire", "graine aléatoire", True, randomizes="graine"),
+          Combo("graine_mode", "graine à chaque lancement", SEED_MODES[0], SEED_MODES,
+                randomizes="graine"),
           Int("images", "images", 1, 1, 64),
           Toggle("taille_reference", "taille de la référence", True),
       ],
       step=StepKind.DENOISE)
 def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidage, graine,
-            graine_aleatoire, images, taille_reference, reference_1=None, reference_2=None,
-            reference_3=None, reference_4=None):  # graine_aleatoire : géré par l'éditeur
+            graine_mode, images, taille_reference, reference_1=None, reference_2=None,
+            reference_3=None, reference_4=None):  # graine_mode : géré par l'éditeur
     # Les images citées par le prompt d'abord (leur numéro est celui du prompt).
     refs = conditionnement.references + tuple(
         r for r in (reference_1, reference_2, reference_3, reference_4) if r)

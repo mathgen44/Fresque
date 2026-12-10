@@ -13,6 +13,7 @@ Ce module ne dépend pas de PyTorch.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import uuid
@@ -41,6 +42,8 @@ class WorkflowNode(BaseModel):
 
 class Workflow(BaseModel):
     nodes: dict[str, WorkflowNode]
+    # Nom affiché dans la file des lancements (ex. le nom du workflow dans l'éditeur).
+    label: str = Field("", max_length=200)
 
 
 class CompileError(Exception):
@@ -142,6 +145,29 @@ class RunView(BaseModel):
     created_at: float
     jobs: list[str]
     nodes: dict[str, NodeStatus]
+    label: str = ""
+    # Place dans la file des lancements (0 : le prochain), None une fois parti.
+    position: int | None = None
+    error: str | None = None
+    done: int = 0  # images enregistrées terminées
+    total: int = 0  # images prévues
+
+
+class RunSummary(BaseModel):
+    id: str
+    label: str
+    created_at: float
+    state: State
+    position: int | None = None
+    done: int = 0  # images terminées
+    total: int = 0
+
+
+class RunQueueView(BaseModel):
+    """File des lancements : celui en cours, puis ceux en attente, dans l'ordre."""
+
+    running: list[RunSummary]
+    queued: list[RunSummary]
 
 
 @dataclass
@@ -163,19 +189,29 @@ class Run:
     pending: dict[str, list] = field(default_factory=dict)
     temporary: list[str] = field(default_factory=list)  # images intermédiaires envoyées
     cancelled: bool = False
+    label: str = ""
+    started: bool = False  # parti de la file des lancements
+    error: str | None = None  # échec au départ (avant tout job)
 
 
 MAX_IMAGES_PER_RUN = 1000
 
 
 class Runs:
-    """Lance les workflows sur le coordinateur et en résume l'état nœud par nœud."""
+    """Lance les workflows sur le coordinateur et en résume l'état nœud par nœud.
+
+    Comme dans ComfyUI, les lancements forment une file : chacun est compilé (donc
+    figé : prompt, graine, réglages) dès sa soumission, puis attend que le précédent
+    soit fini pour envoyer ses jobs au coordinateur."""
 
     def __init__(self, coordinator, uploads=None, max_runs: int = 200):
         self.coord = coordinator
         self.uploads = uploads
         self.runs: dict[str, Run] = {}
         self.max_runs = max_runs
+        self.queue: list[str] = []  # lancements en attente, dans l'ordre
+        self.current: str | None = None  # lancement en cours
+        self._starting = False  # envoi des jobs d'un lancement en cours
         self._job_stage: dict[str, tuple[str, str]] = {}  # job → (exécution, génération)
         coordinator.job_done_hooks.append(self._job_done)
 
@@ -194,22 +230,88 @@ class Runs:
         if any(out.source for out in outputs.values()) and self.uploads is None:
             raise CompileError("images de référence indisponibles")
         run = Run(uuid.uuid4().hex[:12], time.time(), outputs, followers=followers,
-                  aliases=aliases)
+                  aliases=aliases, label=wf.label.strip())
         self.runs[run.id] = run
         run.jobs = {key: [] for key in outputs}
-        for key, out in outputs.items():
-            if out.source is None and key not in aliases:
-                requests = list(out.requests)
-                if key in followers:  # passes successives : une image à la fois
-                    requests, run.pending[key] = requests[:1], requests[1:]
-                for req in requests:
-                    self._launch(run, key, req)
+        self.queue.append(run.id)
+        self._next()
         while len(self.runs) > self.max_runs:
-            old = self.runs.pop(next(iter(self.runs)))
+            old_id = next((i for i in self.runs if i not in self.queue and i != self.current),
+                          None)
+            if old_id is None:
+                break
+            old = self.runs.pop(old_id)
             for ids in old.jobs.values():
                 for job_id in ids:
                     self._job_stage.pop(job_id, None)
         return run
+
+    def _next(self) -> None:
+        """Démarre le lancement suivant de la file si aucun n'est en cours."""
+        while self.current is None and self.queue:
+            run = self.runs[self.queue.pop(0)]
+            self.current, run.started = run.id, True
+            self._starting = True
+            try:
+                self._start(run)
+            except Exception as exc:  # un lancement qui ne part pas ne bloque pas la file
+                logging.getLogger("fresque").exception("départ du lancement %s", run.id)
+                run.error = str(exc) or type(exc).__name__
+                for ids in run.jobs.values():
+                    for job_id in ids:
+                        if job_id in self.coord.jobs:
+                            self.coord.cancel(job_id)
+            finally:
+                self._starting = False
+            if not self._busy(run):
+                self.current = None
+
+    def _start(self, run: Run) -> None:
+        for key, out in run.outputs.items():
+            if out.source is None and key not in run.aliases:
+                requests = list(out.requests)
+                if key in run.followers:  # passes successives : une image à la fois
+                    requests, run.pending[key] = requests[:1], requests[1:]
+                for req in requests:
+                    self._launch(run, key, req)
+
+    def _busy(self, run: Run) -> bool:
+        """Lancement pas fini : des jobs en cours ou des images encore à lancer."""
+        return self._active(run) or (not run.cancelled and run.error is None
+                                     and any(run.pending.values()))
+
+    def cancel(self, run: Run) -> None:
+        """Arrête un lancement : retiré de la file s'il attend, ses jobs arrêtés sinon."""
+        run.cancelled = True  # pas de passe suivante
+        if run.id in self.queue:
+            self.queue.remove(run.id)
+            return
+        for job_ids in run.jobs.values():
+            for job_id in job_ids:
+                if job_id in self.coord.jobs:
+                    self.coord.cancel(job_id)
+        if self.current == run.id and not self._busy(run):
+            self.current = None
+            self._next()
+
+    def clear_queue(self) -> int:
+        """Retire tous les lancements en attente (pas celui en cours)."""
+        waiting = [self.runs[i] for i in self.queue]
+        self.queue.clear()
+        for run in waiting:
+            run.cancelled = True
+        return len(waiting)
+
+    def queue_view(self) -> RunQueueView:
+        running = [self.runs[self.current]] if self.current in self.runs else []
+        return RunQueueView(running=[self.summary(r) for r in running],
+                            queued=[self.summary(self.runs[i]) for i in self.queue])
+
+    def summary(self, run: Run) -> RunSummary:
+        view = self.view(run)
+        return RunSummary(id=run.id, label=run.label, created_at=run.created_at,
+                          state=view.state, position=view.position, done=view.done,
+                          total=view.total)
 
     @staticmethod
     def _stages(terminals: dict[str, nodes.Output]):
@@ -326,6 +428,9 @@ class Runs:
         for image_id in run.temporary:  # exécution finie : images intermédiaires
             self.uploads.delete_temporary(image_id)
         run.temporary.clear()
+        if self.current == run.id and not self._starting:  # fini : le suivant part
+            self.current = None
+            self._next()
 
     def _active(self, run: Run) -> bool:
         return any(self.coord.jobs[j].state in (State.QUEUED, State.RUNNING)
@@ -453,6 +558,23 @@ class Runs:
         for st in statuses.values():
             _finish(st)
         states = {j.state for j in all_jobs}
+        position = run_state = None
+        if run.id in self.queue:
+            position, run_state = self.queue.index(run.id), State.QUEUED
+        elif not run.started and run.cancelled:
+            run_state = State.CANCELLED
+        elif run.error is not None:
+            run_state = State.FAILED
+        terminals = [k for k, out in run.outputs.items() if not out.intermediate]
+        if not run.started:  # images prévues
+            done, total = 0, sum(self._count(k, run.outputs) for k in terminals)
+        else:
+            done = sum(statuses[k].done for k in terminals if k in statuses)
+            total = sum(statuses[k].total for k in terminals if k in statuses)
+        if run_state is not None:
+            return RunView(id=run.id, state=run_state, created_at=run.created_at,
+                           jobs=[j.id for j in all_jobs], nodes=statuses, label=run.label,
+                           position=position, error=run.error, done=done, total=total)
         if states <= {State.DONE}:
             state = State.DONE
         elif State.FAILED in states and not states & {State.QUEUED, State.RUNNING}:
@@ -464,7 +586,8 @@ class Runs:
         else:
             state = State.QUEUED
         return RunView(id=run.id, state=state, created_at=run.created_at,
-                       jobs=[j.id for j in all_jobs], nodes=statuses)
+                       jobs=[j.id for j in all_jobs], nodes=statuses, label=run.label,
+                       done=done, total=total)
 
 
 def _accumulate(st: NodeStatus, state: State, worker: str | None, progress: float | None):
