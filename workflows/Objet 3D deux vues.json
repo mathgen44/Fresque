@@ -38,39 +38,6 @@
     "bgcolor": "#2e2a38"
    },
    {
-    "id": 2,
-    "type": "Entrées/LoadImage",
-    "pos": [
-     0,
-     330
-    ],
-    "size": [
-     480,
-     300
-    ],
-    "flags": {},
-    "order": 1,
-    "mode": 0,
-    "outputs": [
-     {
-      "name": "image",
-      "type": "REFERENCE",
-      "links": [
-       3,
-       7
-      ],
-      "label": "référence"
-     }
-    ],
-    "properties": {},
-    "widgets_values": [
-     "",
-     null
-    ],
-    "color": "#3a4a2f",
-    "bgcolor": "#2b3326"
-   },
-   {
     "id": 3,
     "type": "Génération/EncodePrompt",
     "pos": [
@@ -171,7 +138,7 @@
      1024,
      8,
      1,
-     1,
+     1947603120,
      true,
      1,
      true
@@ -215,35 +182,6 @@
     "properties": {},
     "color": "#2f3f52",
     "bgcolor": "#262e38"
-   },
-   {
-    "id": 6,
-    "type": "Sorties/SaveImage",
-    "pos": [
-     820,
-     0
-    ],
-    "size": {
-     "0": 300,
-     "1": 320
-    },
-    "flags": {},
-    "order": 5,
-    "mode": 0,
-    "inputs": [
-     {
-      "name": "image",
-      "type": "IMAGE",
-      "link": 5,
-      "label": "image"
-     }
-    ],
-    "properties": {},
-    "widgets_values": [
-     "vue_de_dos"
-    ],
-    "color": "#2f4a40",
-    "bgcolor": "#25332d"
    },
    {
     "id": 7,
@@ -308,11 +246,73 @@
     "bgcolor": "#263239"
    },
    {
+    "id": 2,
+    "type": "Entrées/LoadImage",
+    "pos": [
+     0,
+     330
+    ],
+    "size": [
+     480,
+     300
+    ],
+    "flags": {},
+    "order": 1,
+    "mode": 0,
+    "outputs": [
+     {
+      "name": "image",
+      "type": "REFERENCE",
+      "links": [
+       3,
+       7
+      ],
+      "label": "référence"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "Realistic-Trex-Dinosaur-01-1206774739_a01237a73d74.jpg",
+     null
+    ],
+    "color": "#3a4a2f",
+    "bgcolor": "#2b3326"
+   },
+   {
+    "id": 6,
+    "type": "Sorties/SaveImage",
+    "pos": [
+     824,
+     -6
+    ],
+    "size": {
+     "0": 300,
+     "1": 320
+    },
+    "flags": {},
+    "order": 5,
+    "mode": 0,
+    "inputs": [
+     {
+      "name": "image",
+      "type": "IMAGE",
+      "link": 5,
+      "label": "image"
+     }
+    ],
+    "properties": {},
+    "widgets_values": [
+     "vue_de_dos"
+    ],
+    "color": "#2f4a40",
+    "bgcolor": "#25332d"
+   },
+   {
     "id": 8,
     "type": "Sorties/SaveModel3D",
     "pos": [
-     1140,
-     380
+     1157,
+     385
     ],
     "size": {
      "0": 300,

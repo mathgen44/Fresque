@@ -46,7 +46,7 @@
     ],
     "size": {
      "0": 440,
-     "1": 58
+     "1": 148
     },
     "flags": {},
     "order": 1,
@@ -85,7 +85,7 @@
     ],
     "size": {
      "0": 240,
-     "1": 178
+     "1": 306
     },
     "flags": {},
     "order": 2,
@@ -96,6 +96,30 @@
       "type": "CONDITIONING",
       "link": 2,
       "label": "conditionnement"
+     },
+     {
+      "name": "reference_1",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "référence 1"
+     },
+     {
+      "name": "reference_2",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "référence 2"
+     },
+     {
+      "name": "reference_3",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "référence 3"
+     },
+     {
+      "name": "reference_4",
+      "type": "REFERENCE,IMAGE",
+      "link": null,
+      "label": "référence 4"
      }
     ],
     "outputs": [
@@ -115,7 +139,9 @@
      4,
      1,
      0,
-     1
+     1,
+     1,
+     true
     ],
     "color": "#2f3f52",
     "bgcolor": "#262e38"
@@ -125,7 +151,7 @@
     "type": "Génération/DecodeVAE",
     "pos": [
      500,
-     230
+     366
     ],
     "size": {
      "0": 240,
