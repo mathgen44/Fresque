@@ -309,3 +309,25 @@ def test_arret_apres_le_calcul_resultat_ignore():
         assert w.run_once()  # la fin est refusée (410) sans erreur
         assert coord.workers["pc"].busy_with is None
         assert not w.run_once()
+
+
+def test_resultat_renvoye_apres_une_coupure(monkeypatch):
+    import httpx
+
+    with TestClient(create_app(Coordinator())) as client:
+        w = make_worker(client, "pc")
+        job = client.post("/v1/jobs", json={"prompt": "abc"}).json()
+        post, cuts = client.post, []
+
+        def flaky(url, *a, **kw):
+            if url.endswith("/complete") and len(cuts) < 2:
+                cuts.append(url)
+                raise httpx.ReadTimeout("coordinateur figé")
+            return post(url, *a, **kw)
+
+        monkeypatch.setattr(client, "post", flaky)
+        monkeypatch.setattr(w._stop, "wait", lambda s: False)  # sans attendre
+        assert w.run_once()
+        assert len(cuts) == 2
+        tasks = client.get(f"/v1/jobs/{job['id']}").json()["tasks"]
+        assert tasks[0]["state"] == "done"

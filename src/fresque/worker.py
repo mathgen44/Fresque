@@ -1056,16 +1056,41 @@ class Worker:
         duration = time.perf_counter() - t0
         self._learn(task.kind, duration)
         self._remember(output_blob_id(task.task_id), data)
-        r = self.http.post(
-            self._url(f"/tasks/{task.task_id}/complete"), params={"worker": self.reg.name},
-            content=data, headers={META_HEADER: json.dumps({"duration_s": round(duration, 3)})},
-        )
+        r = self._send_result(task, data, duration)
         if r.status_code == 410:  # arrêtée pendant le calcul : résultat inutile
             log.info("%s %s arrêté (résultat ignoré)", task.kind, task.job_id)
             return True
         r.raise_for_status()
         log.info("%s %s en %.2f s", task.kind, task.job_id, duration)
         return True
+
+    def _send_result(self, task: TaskAssignment, data: bytes, duration: float,
+                     delays: tuple[float, ...] = (2, 4, 8, 15, 30, 30, 30, 30)):
+        """Envoie le résultat d'une tâche. Un coordinateur injoignable ou débordé un
+        moment (processus figé par un long calcul, réseau) ne doit pas faire perdre
+        des minutes de calcul : on réessaie pendant environ 3 minutes. Le coordinateur
+        accepte un envoi répété."""
+        import httpx
+
+        for delay in (*delays, None):
+            try:
+                r = self.http.post(
+                    self._url(f"/tasks/{task.task_id}/complete"),
+                    params={"worker": self.reg.name}, content=data,
+                    headers={META_HEADER: json.dumps({"duration_s": round(duration, 3)})})
+            except httpx.TransportError as exc:
+                if delay is None:
+                    raise
+                log.warning("résultat de %s non transmis (%s) ; nouvel essai dans %.0f s",
+                            task.task_id, exc, delay)
+            else:
+                if r.status_code < 500 or delay is None:
+                    return r
+                log.warning("résultat de %s refusé (%s) ; nouvel essai dans %.0f s",
+                            task.task_id, r.status_code, delay)
+            if self._stop.wait(delay):
+                raise RuntimeError("worker arrêté")
+        raise AssertionError("inatteignable")
 
     def run(self) -> None:
         while True:

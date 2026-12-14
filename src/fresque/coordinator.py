@@ -75,6 +75,12 @@ class Task:
     input_blob: str | None = None
     output_blob: str | None = None
     leased_at: float | None = None
+    # Dernier signe de vie de la tâche (attribution, progression) : le délai des
+    # tâches trop longues part de là.
+    active_at: float | None = None
+    # Worker qui l'exécutait avant qu'elle soit remise en file : il peut la reprendre
+    # tant qu'aucun autre ne l'a prise (résultat arrivé juste après l'expiration).
+    last_worker: str | None = None
     duration_s: float | None = None
     progress: float | None = None  # 0 → 1, déclaré par le worker pendant l'étape
     preview: bytes | None = None  # dernier aperçu (JPEG) envoyé pendant l'étape
@@ -165,6 +171,7 @@ class Coordinator:
         self.workers: dict[str, WorkerState] = {}
         self.blobs: dict[str, bytes] = {}
         self.ready: list[Task] = []
+        self._reaped_at: float | None = None
         # Appelés à la fin réussie d'un job (passes successives d'un workflow).
         self.job_done_hooks: list = []
 
@@ -398,6 +405,16 @@ class Coordinator:
                 w.busy_with = None
                 self._dispatch()
             raise CoordinatorError(410, f"tâche {task_id} arrêtée")
+        if (task is not None and task.state == State.QUEUED and task.last_worker == name
+                and w.busy_with in (None, task.id) and task in self.ready):
+            # Remise en file sans être reprise : le worker la calculait toujours (son
+            # coordinateur ne l'entendait plus, délai dépassé…). Elle lui revient.
+            self.ready.remove(task)
+            task.state, task.worker = State.RUNNING, name
+            task.leased_at = task.active_at = self.clock()
+            w.busy_with = task.id
+            self.jobs[task.job_id].state = State.RUNNING
+            logging.getLogger("fresque").info("%s reprend la tâche %s", name, task_id)
         if task is None or task.state != State.RUNNING or task.worker != name:
             raise CoordinatorError(409, f"la tâche {task_id} n'est pas attribuée à {name}")
         return w, task
@@ -405,11 +422,15 @@ class Coordinator:
     def progress(self, name: str, task_id: str, value: float,
                  preview: bytes | None = None) -> None:
         _, task = self._running_task(name, task_id)
+        task.active_at = self.clock()
         task.progress = max(0.0, min(1.0, value))
         if preview:
             task.preview, task.preview_n = preview, task.preview_n + 1
 
     def complete(self, name: str, task_id: str, data: bytes, duration_s: float | None) -> None:
+        done = self.tasks.get(task_id)
+        if done is not None and done.state == State.DONE and done.worker == name:
+            return  # envoi répété (réponse perdue la première fois) : déjà reçu
         w, task = self._running_task(name, task_id)
         job = self.jobs[task.job_id]
         if task.kind == StepKind.ANALYZE:
@@ -499,7 +520,9 @@ class Coordinator:
         if task.attempts >= self.max_attempts:
             self._fail_job(job, f"abandon après {task.attempts} essais ({reason})")
             return
+        task.last_worker = task.worker or task.last_worker
         task.state, task.worker, task.leased_at, task.progress = State.QUEUED, None, None, None
+        task.active_at = None
         task.preview = None
         job.error = reason  # dernier incident, informatif
         if task not in self.ready:
@@ -658,21 +681,39 @@ class Coordinator:
         self.ready.remove(task)
         task.state, task.worker = State.RUNNING, w.reg.name
         task.attempts += 1
-        task.leased_at = now
+        task.leased_at = task.active_at = now
         w.busy_with = task.id
         self.jobs[task.job_id].state = State.RUNNING
         w.waiter.set_result(task)
 
     # --- Entretien --------------------------------------------------------------
 
-    def reap(self) -> None:
-        """Workers silencieux, tâches trop longues, jobs expirés."""
+    def reap(self, every_s: float | None = None) -> None:
+        """Workers silencieux, tâches trop longues, jobs expirés.
+
+        `every_s` : intervalle prévu entre deux appels. Si le coordinateur a été figé
+        plus longtemps (processus bloqué par un long calcul du worker local, mémoire
+        saturée…), il n'a rien pu entendre pendant ce temps : les délais des workers
+        et des tâches sont prolongés d'autant au lieu de les déclarer perdus."""
         now = self.clock()
+        if every_s is not None:
+            if self._reaped_at is not None:
+                frozen = now - self._reaped_at - every_s
+                if frozen > max(2.0, every_s):
+                    logging.getLogger("fresque").warning(
+                        "coordinateur figé %.0f s : délais prolongés d'autant", frozen)
+                    for w in self.workers.values():
+                        w.last_seen = min(now, w.last_seen + frozen)
+                    for task in self.tasks.values():
+                        if task.state == State.RUNNING and task.active_at is not None:
+                            task.active_at = min(now, task.active_at + frozen)
+            self._reaped_at = now
         for name, w in self.workers.items():
             if w.busy_with and not self.alive(w):
                 self._requeue(self.tasks[w.busy_with], f"{name} ne répond plus")
         for task in self.tasks.values():
-            if task.state == State.RUNNING and now - (task.leased_at or now) > self.lease_timeout_s:
+            if (task.state == State.RUNNING
+                    and now - (task.active_at or task.leased_at or now) > self.lease_timeout_s):
                 self._requeue(task, f"{task.worker} : délai dépassé")
         for job_id in [j.id for j in self.jobs.values()
                        if j.finished_at and now - j.finished_at > self.job_ttl_s]:
@@ -710,7 +751,7 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
         async def reaper():
             while True:
                 await asyncio.sleep(1.0)
-                coord.reap()
+                coord.reap(every_s=1.0)
 
         task = asyncio.create_task(reaper())
         yield

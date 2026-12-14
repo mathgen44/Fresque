@@ -331,3 +331,75 @@ def test_transfert_gratuit_entre_voies_d_une_meme_machine():
     assert c._remote("pc.encodage", "ali")
     assert c._remote("vieux", "pc")
     assert c._remote("parti", "pc")
+
+
+# --- Longs calculs : coordinateur figé, délai, résultat tardif -----------------------
+
+
+def test_coordinateur_fige_ne_condamne_pas_ses_workers():
+    async def scenario():
+        c, clock = make(heartbeat_timeout_s=20)
+        c.register(reg("pc"))
+        c.submit(GenerateRequest(prompt="p"))
+        task = await lease_now(c, "pc")
+        c.reap(every_s=1.0)
+        clock.t += 90  # tout le processus figé (calcul 3D du worker local…)
+        c.reap(every_s=1.0)
+        assert task.state == State.RUNNING and c.alive(c.workers["pc"])
+        for _ in range(22):  # puis vraiment plus de nouvelles, faucheur à l'heure
+            clock.t += 1
+            c.reap(every_s=1.0)
+        assert task.state == State.QUEUED
+    run(scenario())
+
+
+def test_delai_des_taches_depuis_la_derniere_progression():
+    async def scenario():
+        c, clock = make(lease_timeout_s=600, heartbeat_timeout_s=10_000)
+        c.register(reg("pc"))
+        c.submit(GenerateRequest(prompt="p"))
+        task = await lease_now(c, "pc")
+        clock.t += 500
+        c.progress("pc", task.id, 0.5)
+        clock.t += 500  # 1000 s au total, 500 s depuis la progression
+        c.reap()
+        assert task.state == State.RUNNING
+        clock.t += 101
+        c.reap()
+        assert task.state == State.QUEUED and "délai dépassé" in c.jobs[task.job_id].error
+    run(scenario())
+
+
+def test_resultat_tardif_accepte_si_la_tache_n_a_pas_ete_reprise():
+    async def scenario():
+        c, clock = make(heartbeat_timeout_s=20)
+        c.register(reg("pc"))
+        job = c.submit(GenerateRequest(prompt="p"))
+        task = await lease_now(c, "pc")
+        clock.t += 21
+        c.reap()
+        assert task.state == State.QUEUED
+        c.progress("pc", task.id, 0.9)  # le worker calculait toujours : il la reprend
+        assert task.state == State.RUNNING and task.worker == "pc"
+        c.complete("pc", task.id, b"E", 600.0)
+        c.complete("pc", task.id, b"E", 600.0)  # envoi répété : sans effet
+        assert task.state == State.DONE and task.attempts == 1
+        assert job.tasks[1] in c.ready
+    run(scenario())
+
+
+def test_resultat_tardif_refuse_si_un_autre_l_a_reprise():
+    async def scenario():
+        c, clock = make(heartbeat_timeout_s=20)
+        c.register(reg("pc"))
+        c.register(reg("ali"))
+        c.submit(GenerateRequest(prompt="p"))
+        task = await lease_now(c, "pc")
+        clock.t += 21
+        c.heartbeat("ali", Heartbeat())
+        c.reap()
+        assert (await lease_now(c, "ali")).id == task.id
+        with pytest.raises(CoordinatorError) as err:
+            c.complete("pc", task.id, b"E", 1.0)
+        assert err.value.status == 409 and task.worker == "ali"
+    run(scenario())
