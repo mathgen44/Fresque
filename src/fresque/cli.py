@@ -25,7 +25,7 @@ from fresque import quiet
 quiet.install()  # avant tout import de torch : certains messages sont émis à l'import
 
 from fresque import hardware_profile, scheduler  # noqa: E402
-from fresque.config import load_config  # noqa: E402
+from fresque.config import DEFAULT_PATHS, load_config  # noqa: E402
 
 
 def _cmd_models(args: argparse.Namespace) -> int:
@@ -486,6 +486,23 @@ def _cmd_submit(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from fresque import mcp_server
+
+    # Le client MCP lance la commande depuis n'importe quel dossier : la configuration
+    # et le dossier des images se cherchent aussi à la racine de Fresque.
+    root = Path(__file__).resolve().parents[2]
+    config = args.config
+    if not config and not any(Path(p).is_file() for p in DEFAULT_PATHS):
+        config = next((str(root / p) for p in DEFAULT_PATHS if (root / p).is_file()), None)
+    cfg = load_config(config)
+    base = args.coordinator or f"http://127.0.0.1:{cfg.coordinator.port}"
+    outputs = Path(cfg.outputs_path)
+    if not outputs.is_absolute():
+        outputs = (Path(config).resolve().parent if config else Path.cwd()) / outputs
+    return mcp_server.main(base, Path(args.dir).resolve(), outputs)
+
+
 def _add_generation_args(p: argparse.ArgumentParser) -> None:
     from fresque.pipelines.flux2_klein import DEFAULT_GUIDANCE, DEFAULT_STEPS, MODEL_4B
 
@@ -600,6 +617,15 @@ def build_parser() -> argparse.ArgumentParser:
     sb.add_argument("--out", help="dossier de sortie (défaut : configuration)")
     _add_generation_args(sb)
     sb.set_defaults(func=_cmd_submit)
+
+    mc = sub.add_parser("mcp", help="serveur MCP (stdio) : les outils de Fresque pour un "
+                                    "agent (Claude Code, Claude Desktop…)")
+    mc.add_argument("--coordinator", help="URL de l'application Fresque "
+                                          "(défaut : http://127.0.0.1:<port configuré>)")
+    mc.add_argument("--dir", default=".",
+                    help="dossier de base des chemins relatifs donnés par l'agent "
+                         "(défaut : dossier courant)")
+    mc.set_defaults(func=_cmd_mcp)
     return parser
 
 

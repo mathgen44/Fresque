@@ -50,6 +50,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Multiple machines**: other PCs on the network can join as workers. The scheduler plans the whole queue and gives each job to the machine that will finish it first. Each machine can be switched on or off from the editor.
 - **Updates from GitHub** in one click from the editor, for both the portable version and a git clone.
 - **HTTP API** with OpenAPI docs at `/docs`.
+- **MCP server** (`fresque mcp`): an AI agent such as Claude Code can generate images, sprites with transparency and 3D props, or run your saved workflows, and drop the files straight into a game project.
 
 ## Screenshots
 
@@ -477,6 +478,7 @@ fresque.bat models             # models and LoRAs found
 fresque.bat generate "a lighthouse in a storm, mural painting" --runs 3
 fresque.bat image3d photo.png  # textured 3D model (GLB)
 fresque.bat submit --count 4 "a lighthouse in a storm"
+fresque.bat mcp                # MCP server for an AI agent (see below)
 ```
 
 Useful options:
@@ -484,6 +486,34 @@ Useful options:
 - `generate`: `--width/--height`, `--steps`, `--seed`, `--memory auto|gpu|offload|sequential|cpu`.
 - `--quant` forces a format, for example `--quant transformer=fp8dyn,text_encoder=cpu`.
 - `serve`: `--no-encode-lane` turns off parallel encoding.
+
+## AI agents (MCP)
+
+`fresque mcp` is an [MCP](https://modelcontextprotocol.io) server: it lets an AI agent (Claude Code, Claude Desktop, an MCP-aware editor…) use Fresque. For example, while building a video game, the agent can create the assets it needs and save them in the game's folders. The server only relays the HTTP API: **start the Fresque app first** (`fresque.bat`).
+
+Add it to Claude Code (adapt the path; with the portable version, `Fresque.bat`):
+
+```powershell
+claude mcp add fresque -- cmd /c D:\Fresque\fresque.bat mcp
+```
+
+Or in the JSON configuration of another client:
+
+```json
+{ "mcpServers": { "fresque": { "command": "cmd", "args": ["/c", "D:\\Fresque\\fresque.bat", "mcp"] } } }
+```
+
+| Tool | What it does |
+|---|---|
+| `generate_image` | image(s) from a prompt: size, seed, variants, up to 4 reference images (editing, consistent characters), LoRA, `transparent` (PNG with alpha, for sprites and icons), upscaling |
+| `process_image` | background removal and/or upscaling of an existing image |
+| `image_to_3d` | textured GLB from an image, with up to 3 extra views |
+| `text_to_3d` | an image of an object from a prompt, then its GLB |
+| `list_workflows`, `describe_workflow`, `run_workflow` | run a workflow saved in the editor, with some settings changed (`{"2.prompt": "a red potion", "graine": 7}`; an image setting takes a file path) |
+| `get_result`, `cancel` | follow up on a long request (`wait: false`, or past `timeout`), stop it |
+| `fresque_status` | machines, models, LoRA, upscalers, queue |
+
+Each tool copies its result to `destination`: a file (`assets/props/chest.glb`; `text_to_3d` then also writes `chest.png`) or a folder. Give an absolute path, or start the server with `--dir <game folder>`: relative paths are resolved against it. Without `destination`, the tool returns the file Fresque saved in `outputs/`. Images also come back as a small preview, so the agent can check them. Other options: `--coordinator http://pc:8420` for an app on another machine.
 
 ## Configuration
 

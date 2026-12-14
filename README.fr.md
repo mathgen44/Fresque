@@ -47,6 +47,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Plusieurs machines** : d'autres PC du réseau peuvent rejoindre l'application comme workers. Le planificateur prévoit toute la file d'attente et confie chaque job à la machine qui le finira le plus tôt. Chaque machine peut être activée ou désactivée depuis l'éditeur.
 - **Mises à jour depuis GitHub** en un clic dans l'éditeur, pour la version portable comme pour un clone git.
 - **API HTTP**, documentée sur `/docs` (OpenAPI).
+- **Serveur MCP** (`fresque mcp`) : un agent IA comme Claude Code peut générer des images, des sprites détourés et des objets 3D, ou lancer vos workflows enregistrés, et déposer les fichiers directement dans le projet d'un jeu.
 
 ## Captures d'écran
 
@@ -474,6 +475,7 @@ fresque.bat models             # modèles et LoRA trouvés
 fresque.bat generate "un phare sous l'orage, fresque murale" --runs 3
 fresque.bat image3d photo.png  # modèle 3D texturé (GLB)
 fresque.bat submit --count 4 "un phare sous l'orage"
+fresque.bat mcp                # serveur MCP pour un agent IA (voir plus bas)
 ```
 
 Options utiles :
@@ -481,6 +483,34 @@ Options utiles :
 - `generate` : `--width/--height`, `--steps`, `--seed`, `--memory auto|gpu|offload|sequential|cpu`.
 - `--quant` impose un format, par exemple `--quant transformer=fp8dyn,text_encoder=cpu`.
 - `serve` : `--no-encode-lane` désactive l'encodage en parallèle.
+
+## Agents IA (MCP)
+
+`fresque mcp` est un serveur [MCP](https://modelcontextprotocol.io) : il permet à un agent IA (Claude Code, Claude Desktop, un éditeur compatible MCP…) d'utiliser Fresque. Par exemple, pendant la création d'un jeu vidéo, l'agent peut créer les assets dont il a besoin et les enregistrer dans les dossiers du jeu. Le serveur ne fait que relayer l'API HTTP : **lancer d'abord l'application Fresque** (`fresque.bat`).
+
+L'ajouter à Claude Code (adapter le chemin ; avec la version portable, `Fresque.bat`) :
+
+```powershell
+claude mcp add fresque -- cmd /c D:\Fresque\fresque.bat mcp
+```
+
+Ou dans la configuration JSON d'un autre client :
+
+```json
+{ "mcpServers": { "fresque": { "command": "cmd", "args": ["/c", "D:\\Fresque\\fresque.bat", "mcp"] } } }
+```
+
+| Outil | Rôle |
+|---|---|
+| `generate_image` | image(s) depuis un prompt : taille, graine, variantes, jusqu'à 4 images de référence (retouche, personnages cohérents), LoRA, `transparent` (PNG avec transparence, pour les sprites et icônes), agrandissement |
+| `process_image` | détourage et/ou agrandissement d'une image existante |
+| `image_to_3d` | GLB texturé depuis une image, avec jusqu'à 3 autres vues |
+| `text_to_3d` | l'image d'un objet depuis un prompt, puis son GLB |
+| `list_workflows`, `describe_workflow`, `run_workflow` | lancer un workflow enregistré dans l'éditeur, en changeant certains réglages (`{"2.prompt": "une potion rouge", "graine": 7}` ; un réglage d'image prend un chemin de fichier) |
+| `get_result`, `cancel` | suivre une demande longue (`wait: false`, ou au-delà de `timeout`), l'arrêter |
+| `fresque_status` | machines, modèles, LoRA, réseaux d'agrandissement, file |
+
+Chaque outil copie son résultat vers `destination` : un fichier (`assets/props/coffre.glb` ; `text_to_3d` écrit alors aussi `coffre.png`) ou un dossier. Donner un chemin absolu, ou lancer le serveur avec `--dir <dossier du jeu>` : les chemins relatifs partent de ce dossier. Sans `destination`, l'outil renvoie le fichier que Fresque a enregistré dans `outputs/`. Les images reviennent aussi en petit aperçu, pour que l'agent puisse les vérifier. Autre option : `--coordinator http://pc:8420` pour une application lancée sur une autre machine.
 
 ## Configuration
 
