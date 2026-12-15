@@ -510,7 +510,7 @@ Ou dans la configuration JSON d'un autre client :
 | `get_result`, `cancel` | suivre une demande longue (`wait: false`, ou au-delà de `timeout`), l'arrêter |
 | `fresque_status` | machines, modèles, LoRA, réseaux d'agrandissement, file |
 
-Chaque outil copie son résultat vers `destination` : un fichier (`assets/props/coffre.glb` ; `text_to_3d` écrit alors aussi `coffre.png`) ou un dossier. Donner un chemin absolu, ou lancer le serveur avec `--dir <dossier du jeu>` : les chemins relatifs partent de ce dossier. Sans `destination`, l'outil renvoie le fichier que Fresque a enregistré dans `outputs/`. Les images reviennent aussi en petit aperçu, pour que l'agent puisse les vérifier. Autre option : `--coordinator http://pc:8420` pour une application lancée sur une autre machine.
+Chaque outil copie son résultat vers `destination` : un fichier (`assets/props/coffre.glb` ; `text_to_3d` écrit alors aussi `coffre.png`) ou un dossier. Donner un chemin absolu, ou lancer le serveur avec `--dir <dossier du jeu>` : les chemins relatifs partent de ce dossier. Sans `destination`, l'outil renvoie le fichier que Fresque a enregistré dans `outputs/`. Les images reviennent aussi en petit aperçu, pour que l'agent puisse les vérifier. Autres options : `--coordinator http://pc:8420` pour une application lancée sur une autre machine ; `--max-wait 100` pour un client qui coupe les appels longs (Claudio abandonne après 120 s) : passé ce délai, l'outil rend l'identifiant de la demande et l'agent récupère les fichiers avec `get_result`, car un modèle 3D prend plusieurs minutes.
 
 ## Configuration
 

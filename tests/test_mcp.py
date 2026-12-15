@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -298,3 +299,20 @@ def test_glb_et_image_copies(tmp_path):
         info = result(call(tools, "get_result", id=b[0]["id"], destination="props"))
         assert Path(info[0]["model"]).parent == (tmp_path / "props").resolve()
         assert "image" not in info[0]  # image envoyée : seul le GLB compte
+
+
+def test_attente_plafonnee_puis_get_result(env):
+    """--max-wait : l'appel rend l'identifiant avant que le client ne le coupe."""
+    tools, worker, tmp = env
+    tools.max_wait = 1
+    init = rpc(Server(tools), {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                               "params": {"protocolVersion": "2025-06-18"}})
+    assert "at most 1 s" in init[0]["result"]["instructions"]
+    t0 = time.monotonic()
+    started = result(call(tools, "generate_image", prompt="coffre", timeout=600,
+                          destination="coffre.png"))[0]
+    assert time.monotonic() - t0 < 10
+    assert "get_result" in started["hint"] and started["id"] in started["hint"]
+    work(worker)
+    done = result(call(tools, "get_result", id=started["id"], destination="coffre.png"))
+    assert done[0]["state"] == "done" and (tmp / "jeu" / "coffre.png").is_file()

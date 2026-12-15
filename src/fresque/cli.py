@@ -500,7 +500,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     outputs = Path(cfg.outputs_path)
     if not outputs.is_absolute():
         outputs = (Path(config).resolve().parent if config else Path.cwd()) / outputs
-    return mcp_server.main(base, Path(args.dir).resolve(), outputs)
+    return mcp_server.main(base, Path(args.dir).resolve(), outputs, args.max_wait)
 
 
 def _add_generation_args(p: argparse.ArgumentParser) -> None:
@@ -625,6 +625,10 @@ def build_parser() -> argparse.ArgumentParser:
     mc.add_argument("--dir", default=".",
                     help="dossier de base des chemins relatifs donnés par l'agent "
                          "(défaut : dossier courant)")
+    mc.add_argument("--max-wait", type=float, metavar="S",
+                    help="attente maximale d'un appel, en secondes : au-delà, l'outil "
+                         "rend l'identifiant à passer à get_result (clients qui coupent "
+                         "les appels longs, comme Claudio : 100)")
     mc.set_defaults(func=_cmd_mcp)
     return parser
 

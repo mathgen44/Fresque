@@ -513,7 +513,7 @@ Or in the JSON configuration of another client:
 | `get_result`, `cancel` | follow up on a long request (`wait: false`, or past `timeout`), stop it |
 | `fresque_status` | machines, models, LoRA, upscalers, queue |
 
-Each tool copies its result to `destination`: a file (`assets/props/chest.glb`; `text_to_3d` then also writes `chest.png`) or a folder. Give an absolute path, or start the server with `--dir <game folder>`: relative paths are resolved against it. Without `destination`, the tool returns the file Fresque saved in `outputs/`. Images also come back as a small preview, so the agent can check them. Other options: `--coordinator http://pc:8420` for an app on another machine.
+Each tool copies its result to `destination`: a file (`assets/props/chest.glb`; `text_to_3d` then also writes `chest.png`) or a folder. Give an absolute path, or start the server with `--dir <game folder>`: relative paths are resolved against it. Without `destination`, the tool returns the file Fresque saved in `outputs/`. Images also come back as a small preview, so the agent can check them. Other options: `--coordinator http://pc:8420` for an app on another machine; `--max-wait 100` for a client that cuts off long calls (Claudio stops after 120 s): past that delay, a tool returns the request id and the agent fetches the files with `get_result`, since a 3D model takes several minutes.
 
 ## Configuration
 

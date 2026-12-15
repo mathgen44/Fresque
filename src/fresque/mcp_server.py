@@ -365,8 +365,20 @@ TOOLS: list[dict] = [
 
 
 class Tools:
-    def __init__(self, fresque: Fresque):
+    def __init__(self, fresque: Fresque, max_wait: float | None = None):
         self.f = fresque
+        # Plafond d'attente d'un appel : certains clients (Claudio : 120 s) coupent
+        # les appels longs ; mieux vaut rendre l'identifiant avant.
+        self.max_wait = max_wait
+
+    def _timeout(self, a: dict) -> float:
+        timeout = a.get("timeout", 900)
+        return min(timeout, self.max_wait) if self.max_wait else timeout
+
+    @staticmethod
+    def _pending(info: dict) -> None:
+        info["hint"] = (f"still running: call get_result with id {info['id']!r} "
+                        "to wait for it and fetch the files")
 
     # Demandes de génération
 
@@ -412,7 +424,7 @@ class Tools:
         if not a.get("wait", True):
             return [{"id": i, "state": "queued",
                      "hint": "fetch it with get_result"} for i in ids], []
-        deadline = time.monotonic() + a.get("timeout", 900)
+        deadline = time.monotonic() + self._timeout(a)
         results, contents = [], []
         for n, job_id in enumerate(ids):
             try:
@@ -430,7 +442,7 @@ class Tools:
         info: dict[str, Any] = {"id": job["id"], "state": job["state"],
                                 "seed": job["request"].get("seed")}
         if job["state"] not in FINISHED:
-            info["hint"] = "still running: fetch it later with get_result"
+            self._pending(info)
             return info, []
         if job["state"] != "done":
             info["error"] = job.get("error") or job["state"]
@@ -522,13 +534,13 @@ class Tools:
     def _finish_run(self, run_id: str, a: dict, ctx: CallContext,
                     specs: dict | None = None):
         try:
-            run = self.f.wait_run(run_id, ctx, a.get("timeout", 900))
+            run = self.f.wait_run(run_id, ctx, self._timeout(a))
         except Cancelled:
             self.f.post(f"{API_PREFIX}/runs/{run_id}/cancel")
             raise
         info: dict[str, Any] = {"id": run_id, "state": run["state"]}
         if run["state"] not in FINISHED:
-            info["hint"] = "still running: fetch it later with get_result"
+            self._pending(info)
             return info, []
         if run.get("error"):
             info["error"] = run["error"]
@@ -560,7 +572,7 @@ class Tools:
             job = self.f.get(f"{API_PREFIX}/jobs/{a['id']}")
         except ToolError:
             return self._finish_run(a["id"], a, ctx)
-        job = self.f.wait_job(job["id"], ctx, a.get("timeout", 900))
+        job = self.f.wait_job(job["id"], ctx, self._timeout(a))
         info, contents = self._collect_job(job, a)
         return [info], contents
 
@@ -689,6 +701,12 @@ def graph_to_workflow(doc: dict, specs: dict[str, dict],
 class Server:
     def __init__(self, tools: Tools, out=None, workers: int = 4):
         self.tools = tools
+        self.instructions = INSTRUCTIONS
+        if tools.max_wait:
+            self.instructions += (
+                f"\nEach call waits at most {tools.max_wait:.0f} s: a longer request (a 3D "
+                "model) returns its id before it is done; then call get_result with "
+                "that id, again until the files are there.")
         self.out = out or sys.stdout.buffer
         self.lock = threading.Lock()
         self.pool = ThreadPoolExecutor(workers, thread_name_prefix="mcp-tool")
@@ -726,7 +744,7 @@ class Server:
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "fresque", "title": "Fresque", "version": _version},
-                "instructions": INSTRUCTIONS,
+                "instructions": self.instructions,
             })
         elif method == "ping":
             self.reply(msg_id, {})
@@ -799,11 +817,12 @@ class Server:
         self.pool.shutdown(wait=False, cancel_futures=True)
 
 
-def main(base_url: str, base_dir: Path, outputs_dir: Path | None) -> int:
+def main(base_url: str, base_dir: Path, outputs_dir: Path | None,
+         max_wait: float | None = None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="fresque-mcp %(levelname)s %(message)s")
     # Une ligne par requête (une toutes les 5 s pendant une attente) : trop bavard.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     log.info("relaie %s", base_url)
-    Server(Tools(Fresque(base_url, base_dir, outputs_dir))).serve()
+    Server(Tools(Fresque(base_url, base_dir, outputs_dir), max_wait)).serve()
     return 0
