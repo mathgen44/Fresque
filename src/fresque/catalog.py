@@ -4,16 +4,17 @@ Il suffit de déposer un fichier `.safetensors` dans l'un des dossiers suivants,
 sous `models/` ou sous un dossier supplémentaire (`models.extra_paths`, par exemple
 le dossier `models` d'une installation ComfyUI existante) :
 
-  diffusion_models/ (ou unet/)   modèle de débruitage (FLUX.2 Klein…)
-  text_encoders/ (ou clip/)      encodeur de texte (Qwen3…)
+  diffusion_models/ (ou unet/)   modèle de débruitage (FLUX.2 Klein, FLUX 3 Image Klein)
+  text_encoders/ (ou clip/)      encodeur de texte (Qwen3, Qwen3-VL…)
   vae/                           VAE
 
 Chaque fichier est reconnu en lisant seulement son en-tête (noms et formes des
 tenseurs) : architecture, dimensions, format (original BFL, diffusers, FP8 de
 ComfyUI, INT8 « convrot » de ComfyUI). Un modèle de débruitage devient un modèle
-utilisable dès qu'un encodeur compatible est présent (dimension d'entrée du texte
-= 3 × taille de l'encodeur) ; sans VAE compatible, celui de FLUX.2 (commun à toute
-la famille) est utilisé.
+utilisable dès qu'un encodeur compatible est présent : pour FLUX.2, un Qwen3 dont 3
+couches sont empilées (dimension d'entrée du texte = 3 × taille de l'encodeur) ; pour
+FLUX 3, un Qwen3-VL dont 8 couches sont empilées (8 × taille). Sans VAE compatible,
+celui de FLUX.2 (commun aux deux familles) est utilisé.
 
 Les dépôts au format diffusers (téléchargés depuis Hugging Face dans
 `models/huggingface/`, ou copiés dans `models/diffusers/<nom>/`) sont aussi listés.
@@ -37,7 +38,7 @@ SUBDIRS = {
 EXTENSIONS = (".safetensors", ".sft")
 # Suffixes des métadonnées de quantification de ComfyUI : ignorés au chargement.
 QUANT_SUFFIXES = (".weight_scale", ".weight_scale_2", ".input_scale", ".comfy_quant",
-                  ".scale_weight", ".scale_input")
+                  ".scale_weight", ".scale_input", ".comfy_attention.config")
 BYTES_PER_PARAM = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "F8_E5M2": 1, "U8": 1,
                    "I8": 1, "I64": 8, "I32": 4}
 
@@ -65,7 +66,7 @@ def _is_quant_meta(key: str) -> bool:
 class ModelFile:
     path: Path
     kind: str  # transformer | text_encoder | vae
-    family: str  # flux2 | qwen3 | flux2_vae
+    family: str  # flux2 | flux3 | qwen3 | flux2_vae
     layout: str  # bfl | diffusers | hf | ldm
     config: dict  # dimensions déduites des tenseurs
     bf16_mib: int  # taille une fois décompressé en BF16
@@ -93,6 +94,11 @@ class ModelEntry:
     text_encoder: ModelFile | None = None
     vae: ModelFile | None = None  # None : VAE de FLUX.2 par défaut
     distilled: bool = True
+
+    @property
+    def family(self) -> str:
+        """flux2 ou flux3 (un dépôt diffusers est toujours FLUX.2 Klein)."""
+        return self.transformer.family if self.transformer else "flux2"
 
     def describe(self) -> str:
         if self.source == "diffusers":
@@ -122,6 +128,28 @@ def _layers(header: dict, prefix: str) -> int:
     return len({m.group(1) for k in header if (m := pattern.match(k))})
 
 
+# Encodeur de FLUX 3 : 8 couches de Qwen3-VL empilées ; de FLUX.2 : 3 couches de Qwen3.
+STACKED_LAYERS = {"flux2": 3, "flux3": 8}
+
+
+def _detect_flux3(h: dict) -> dict | None:
+    """FLUX 3 Image Klein, au format d'origine de BFL (ou de ComfyUI, QKV fusionnés)."""
+    if "early_stream_modulations.image.lin.weight" not in h or "txt_in.weight" not in h:
+        return None
+    hidden, in_ch = h["emb_in.image.weight"]["shape"]
+    mlp_in = h.get("single_blocks.0.mlp_in.weight", {}).get("shape", [0])[0]
+    return {
+        "num_layers": _layers(h, "txt_mode_blocks"),
+        "num_single_layers": _layers(h, "single_blocks"),
+        "hidden": hidden, "in_channels": in_ch,
+        "cond_in_channels": h["emb_in.image_cond.weight"]["shape"][1],
+        "joint_attention_dim": h["txt_in.weight"]["shape"][1],
+        "mlp_ratio": (mlp_in / 2) / hidden if mlp_in else 3.0,
+        # Modèle distillé (« flow map ») : il reçoit aussi le pas visé à chaque étape.
+        "flow_map": "ref_time_in.in_layer.weight" in h,
+    }
+
+
 def _detect_transformer(h: dict) -> tuple[str, dict] | None:
     if "img_in.weight" in h and "txt_in.weight" in h:  # format original BFL / ComfyUI
         hidden, in_ch = h["img_in.weight"]["shape"]
@@ -149,7 +177,10 @@ def _detect_transformer(h: dict) -> tuple[str, dict] | None:
 
 
 def _detect_qwen3(h: dict) -> dict | None:
-    prefix = "model." if any(k.startswith("model.layers.") for k in h) else ""
+    # Qwen3 (`model.layers.`), Qwen3-VL de ComfyUI (`model.language_model.layers.`), ou
+    # sans préfixe.
+    prefix = next((p for p in ("model.language_model.", "model.")
+                   if any(k.startswith(f"{p}layers.") for k in h)), "")
     q = h.get(f"{prefix}layers.0.self_attn.q_proj.weight")
     k = h.get(f"{prefix}layers.0.self_attn.k_proj.weight")
     emb = h.get(f"{prefix}embed_tokens.weight")
@@ -198,9 +229,12 @@ def inspect_file(path: Path, kind: str) -> ModelFile | str:
     fp8 = bool(nvfp4) or any(v["dtype"].startswith("F8") or v["dtype"] == "I8"
                              for v in h.values())
     if kind == "transformer":
+        flux3 = _detect_flux3(tensors)
+        if flux3 is not None:
+            return ModelFile(path, kind, "flux3", "bfl", flux3, bf16 // 2**20, fp8)
         found = _detect_transformer(tensors)
         if found is None:
-            return "architecture non reconnue (FLUX.2 attendu)"
+            return "architecture non reconnue (FLUX.2 ou FLUX 3 attendu)"
         layout, cfg = found
         return ModelFile(path, kind, "flux2", layout, cfg, bf16 // 2**20, fp8)
     if kind == "text_encoder":
@@ -269,15 +303,24 @@ def scan(roots: list[Path]) -> Catalog:
 
     for tr in by_kind["transformer"]:
         needed = tr.config["joint_attention_dim"]
+        stacked = STACKED_LAYERS[tr.family]
         encoders = [te for te in by_kind["text_encoder"]
-                    if 3 * te.config["hidden_size"] == needed]
+                    if stacked * te.config["hidden_size"] == needed]
+        # FLUX 3 a été entraîné avec Qwen3-VL ; FLUX.2 avec Qwen3 texte (Qwen3-VL n'y
+        # sert qu'en dernier recours).
+        vision = tr.family == "flux3"
+        if vision:
+            encoders = [te for te in encoders if te.config.get("vision")]
         if not encoders:
-            catalog.ignored.append((tr.path, f"aucun encodeur compatible (Qwen3 de taille "
-                                             f"{needed // 3} attendu dans text_encoders/)"))
+            wanted = "Qwen3-VL" if vision else "Qwen3"
+            catalog.ignored.append((tr.path, f"aucun encodeur compatible ({wanted} de taille "
+                                             f"{needed // stacked} attendu dans "
+                                             f"text_encoders/)"))
             continue
-        # Préférence : Qwen3 texte plutôt que Qwen3-VL, puis encodeur non quantifié
-        # (plus fidèle), puis le premier par nom.
-        te = sorted(encoders, key=lambda f: (f.config.get("vision", False), f.fp8, f.name))[0]
+        # Préférence : l'encodeur de la famille (Qwen3 texte pour FLUX.2), puis encodeur
+        # non quantifié (plus fidèle), puis le premier par nom.
+        te = sorted(encoders, key=lambda f: (f.config.get("vision", False) != vision, f.fp8,
+                                             f.name))[0]
         vae = next((v for v in by_kind["vae"]
                     if v.config["bn_channels"] == tr.config["in_channels"]), None)
         name = tr.name
@@ -285,7 +328,9 @@ def scan(roots: list[Path]) -> Catalog:
             name = f"{name} ({tr.path.parent.name})"
         catalog.entries[name] = ModelEntry(
             name, "files", transformer=tr, text_encoder=te, vae=vae,
-            # Les variantes « base » de Klein ne sont pas distillées (≈ 50 étapes).
-            distilled="base" not in tr.name.lower(),
+            # Les variantes « base » de Klein ne sont pas distillées (≈ 50 étapes) ; FLUX 3
+            # distillé se reconnaît à ses poids (« flow map »).
+            distilled=tr.config["flow_map"] if tr.family == "flux3"
+            else "base" not in tr.name.lower(),
         )
     return catalog

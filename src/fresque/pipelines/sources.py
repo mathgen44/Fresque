@@ -44,6 +44,8 @@ def _common_parts(directory: Path):
 
 
 class DiffusersSource:
+    family = "flux2"  # dépôts diffusers : FLUX.2 Klein seulement
+
     def __init__(self, directory: Path, name: str | None = None):
         self.directory = Path(directory)
         self.name = name or self.directory.parent.parent.name
@@ -236,6 +238,29 @@ def read_state_dict(path: Path, keep=lambda k: True, rename=lambda k: k) -> dict
     return out
 
 
+def flux3_transformer_config(cfg: dict) -> dict:
+    hidden = cfg["hidden"]
+    return {
+        "in_channels": cfg["in_channels"], "cond_in_channels": cfg["cond_in_channels"],
+        "num_layers": cfg["num_layers"], "num_single_layers": cfg["num_single_layers"],
+        "attention_head_dim": 128, "num_attention_heads": hidden // 128,
+        "joint_attention_dim": cfg["joint_attention_dim"], "mlp_ratio": cfg["mlp_ratio"],
+        "flow_map": cfg["flow_map"],
+    }
+
+
+def split_fused_qkv(state: dict) -> dict:
+    """QKV fusionnés (fichiers ComfyUI de FLUX 3) → q_proj, k_proj, v_proj (format BFL)."""
+    import torch
+
+    for key in [k for k in state if k.endswith(".qkv.weight")]:
+        stem = key.removesuffix("qkv.weight")
+        for name, part in zip(("q_proj", "k_proj", "v_proj"),
+                              torch.chunk(state.pop(key), 3, dim=0), strict=True):
+            state[f"{stem}{name}.weight"] = part.contiguous()
+    return state
+
+
 def flux2_transformer_config(cfg: dict) -> dict:
     hidden = cfg["hidden"]
     return {
@@ -250,10 +275,25 @@ def flux2_transformer_config(cfg: dict) -> dict:
 
 class FilesSource:
     def __init__(self, entry: cat.ModelEntry, base_dir: Path):
+        from fresque.pipelines import flux2_klein, flux3_klein
+
         self.entry = entry
         self.name = entry.name
         self.base = Path(base_dir)
         self.distilled = entry.distilled
+        self.family = entry.family
+        # Couches de l'encodeur gardées : jusqu'à la dernière dont l'état caché sert.
+        self.keep_layers = (flux3_klein.TEXT_ENCODER_KEEP_LAYERS if self.family == "flux3"
+                            else flux2_klein.TEXT_ENCODER_KEEP_LAYERS)
+
+    def _te_key(self, key: str) -> str:
+        """Nom d'un tenseur de l'encodeur dans Qwen3ForCausalLM (`model.layers.…`)."""
+        prefix = self.entry.text_encoder.config["prefix"]
+        if not prefix:
+            return f"model.{key}"
+        if prefix != "model." and key.startswith(prefix):
+            return "model." + key[len(prefix):]
+        return key
 
     def _file(self, component: str) -> cat.ModelFile | None:
         return {"transformer": self.entry.transformer, "text_encoder": self.entry.text_encoder,
@@ -269,12 +309,11 @@ class FilesSource:
         from fresque.pipelines.flux2_klein import kept_tensor
 
         te = self.entry.text_encoder
-        prefix = te.config["prefix"]
         te_bytes = sum(
             cat._numel(info["shape"]) * 2
             for key, info in cat.read_header(te.path).items()
-            if not cat._is_quant_meta(key)
-            and kept_tensor("text_encoder", key if prefix else f"model.{key}")
+            if not cat._is_quant_meta(key) and not key.startswith(("model.visual.", "visual."))
+            and kept_tensor("text_encoder", self._te_key(key), self.keep_layers)
         )
         vae = self.entry.vae.bf16_mib if self.entry.vae else sum(
             f.stat().st_size for f in (self.base / "vae").glob("*.safetensors")) // metrics.MIB
@@ -284,7 +323,7 @@ class FilesSource:
     def _qwen_config(self):
         from transformers import AutoConfig
 
-        from fresque.pipelines.flux2_klein import TEXT_ENCODER_KEEP_LAYERS
+        from fresque.pipelines import flux3_klein
 
         c = self.entry.text_encoder.config
         cfg = AutoConfig.from_pretrained(self.base / "text_encoder")
@@ -296,9 +335,15 @@ class FilesSource:
         cfg.layer_types = ["full_attention"] * n
         cfg.max_window_layers = n
         cfg.tie_word_embeddings = False
-        if n < TEXT_ENCODER_KEEP_LAYERS:
+        if self.family == "flux3":
+            # Partie texte de Qwen3-VL : même architecture que Qwen3, avec une autre base
+            # des positions (RoPE). Pour du texte seul, les trois axes de son RoPE
+            # multimodal ont la même position : c'est le RoPE ordinaire.
+            cfg.rope_parameters = {"rope_type": "default",
+                                   "rope_theta": flux3_klein.QWEN3_VL_ROPE_THETA}
+        if n < self.keep_layers:
             raise ValueError(f"encodeur trop court ({n} couches, "
-                             f"{TEXT_ENCODER_KEEP_LAYERS} nécessaires)")
+                             f"{self.keep_layers} nécessaires)")
         return cfg
 
     def empty(self, component: str):
@@ -308,6 +353,11 @@ class FilesSource:
         from fresque.pipelines.flux2_klein import truncate_text_encoder
 
         with init_empty_weights(include_buffers=False):
+            if component == "transformer" and self.family == "flux3":
+                from diffusers import Flux3Transformer2DModel
+
+                return Flux3Transformer2DModel.from_config(
+                    flux3_transformer_config(self.entry.transformer.config))
             if component == "transformer":
                 from diffusers import Flux2Transformer2DModel
 
@@ -317,7 +367,7 @@ class FilesSource:
                 from transformers import Qwen3ForCausalLM
 
                 model = Qwen3ForCausalLM(self._qwen_config())
-                truncate_text_encoder(model)
+                truncate_text_encoder(model, self.keep_layers)
                 # Pas de tête de langage : seuls les états cachés servent à l'encodage.
                 model.lm_head = torch.nn.Identity()
                 return model
@@ -326,12 +376,17 @@ class FilesSource:
     def load(self, component: str):
         import torch
 
-        from fresque.pipelines.flux2_klein import TEXT_ENCODER_KEEP_LAYERS
-
         if component == "transformer":
             tr = self.entry.transformer
             state = read_state_dict(tr.path)
-            if tr.layout == "bfl":
+            if self.family == "flux3":
+                from diffusers.loaders.single_file_utils import (
+                    convert_flux3_transformer_checkpoint_to_diffusers,
+                )
+
+                state = convert_flux3_transformer_checkpoint_to_diffusers(
+                    split_fused_qkv(state))
+            elif tr.layout == "bfl":
                 from diffusers.loaders.single_file_utils import (
                     convert_flux2_transformer_checkpoint_to_diffusers,
                 )
@@ -342,17 +397,15 @@ class FilesSource:
             return model
         if component == "text_encoder":
             te = self.entry.text_encoder
-            prefix = te.config["prefix"]
 
             def keep(key: str) -> bool:
-                full = key if prefix else f"model.{key}"
+                full = self._te_key(key)
                 if full.startswith("model.layers."):
-                    return int(full.split(".")[2]) < TEXT_ENCODER_KEEP_LAYERS
+                    return int(full.split(".")[2]) < self.keep_layers
                 # Tour de vision de Qwen3-VL : inutile pour encoder un prompt.
-                return not full.startswith(("lm_head.", "model.visual."))
+                return not full.startswith(("lm_head.", "model.visual.", "visual."))
 
-            state = read_state_dict(te.path, keep=keep,
-                                    rename=lambda k: k if prefix else f"model.{k}")
+            state = read_state_dict(te.path, keep=keep, rename=self._te_key)
             model = self.empty("text_encoder")
             _load(model, state, te.path)
             return model

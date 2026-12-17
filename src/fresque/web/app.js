@@ -860,6 +860,11 @@
         }
         syncLinkedWidgets(node);
       }
+      // Titre d'origine complété depuis (ex. « Morphologie » → « Morphologie (FLUX.2) ») :
+      // le nouveau titre remplace l'ancien ; un titre choisi par l'utilisateur reste.
+      if (node.fspec && node.title !== node.fspec.title && node.fspec.title.startsWith(node.title)) {
+        node.title = node.fspec.title;
+      }
       // Libellés des entrées et sorties : ceux de la version actuelle (ils peuvent avoir
       // été renommés depuis l'enregistrement du workflow).
       if (node.fspec) {

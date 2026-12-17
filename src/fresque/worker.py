@@ -620,6 +620,7 @@ class Worker:
         if task.kind == StepKind.UPSCALE:
             return self._upscale(task, timings)
         if task.kind == StepKind.FACE:
+            self._require_flux2("Détail du visage")
             return self._face_detail(task, timings)
         if task.kind == StepKind.ENCODE:
             return tensor_to_bytes(self.engine.encode(req.prompt, timings))
@@ -627,14 +628,17 @@ class Worker:
             embeds = bytes_to_tensor(self._input(task))
             kwargs = {"images": [self._reference(i) for i in req.images]} if req.images else {}
             if req.morphology is not None:
+                self._require_flux2("Morphologie")
                 kwargs.update(self._morphology(task, kwargs.get("images", []), timings))
             if req.identity is not None:
+                self._require_flux2("Identité du visage")
                 close_up, guide = self._identity(req.identity)
                 if close_up is not None:
                     kwargs["images"] = [*kwargs.get("images", []), close_up]
                 if guide is not None:
                     kwargs["identity"] = guide
             if req.loras:
+                self._require_flux2("LoRA")
                 kwargs["loras"] = [(self._lora_path(s.name), s.strength)
                                    for s in req.loras] + kwargs.get("loras", [])
             latents = self.engine.denoise(
@@ -978,6 +982,13 @@ class Worker:
                 progress=lambda f: self._report_progress(task.task_id, share + (1 - share) * f))
         return self._png(big, task)
 
+    def _require_flux2(self, what: str) -> None:
+        """Fonction propre à FLUX.2 (nœud ou LoRA), demandée avec un modèle FLUX 3."""
+        if not getattr(self.engine, "supports_flux2_only", True):
+            from fresque.pipelines.flux3_klein import flux2_only
+
+            raise flux2_only(what)
+
     def _report_progress(self, task_id: str, fraction: float,
                          preview: bytes | None = None) -> None:
         """Progression de l'étape en cours, avec un aperçu JPEG éventuel, pour
@@ -1045,10 +1056,12 @@ class Worker:
         except Exception as exc:
             log.exception("échec de %s", task.task_id)
             from fresque.lora import LoraError
+            from fresque.pipelines.flux3_klein import Flux2OnlyError
 
-            # Un LoRA incompatible le sera aussi ailleurs : inutile de réessayer.
+            # Un LoRA incompatible le sera aussi ailleurs, comme un nœud propre à FLUX.2
+            # avec FLUX 3 : inutile de réessayer.
             failure = TaskFailure(error=f"{type(exc).__name__}: {exc}",
-                                  retryable=not isinstance(exc, LoraError))
+                                  retryable=not isinstance(exc, (LoraError, Flux2OnlyError)))
             self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
                            params={"worker": self.reg.name}, json=failure.model_dump())
             return True

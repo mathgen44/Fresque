@@ -4,7 +4,7 @@
 
 *[Version française](README.fr.md)*
 
-Fresque runs FLUX.2 Klein on your own PC. It is a lightweight alternative to ComfyUI:
+Fresque runs FLUX.2 Klein and FLUX 3 Image Klein on your own PC. It is a lightweight alternative to ComfyUI:
 
 - one app to start: no Python setup, no custom nodes to hunt down;
 - a planner that picks the right format and memory layout for your graphics card.
@@ -24,7 +24,8 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Batch processing**: put a series of photos in an *image batch* node and they are all edited the same way, one after another.
 - **Live machine load**: CPU, RAM, GPU and VRAM of each machine, with a short history, updated while you generate.
 - **Chained denoising**: generate several images, each with its own model and LoRAs, then pass them as references to another denoise that combines or edits them; the **Aperçu de l'image** (image preview) node shows the intermediate images without saving them.
-- **Image format**: sizes ready for FLUX.2 Klein (square, landscape, portrait; 1:1 to 21:9), to connect to the Denoise node.
+- **FLUX 3 Image Klein**: denoising (text to image, editing, references) and upscale refinement; nodes that only work with FLUX.2 carry **(FLUX.2)** in their title.
+- **Image format**: sizes ready for FLUX.2 and FLUX 3 Klein (square, landscape, portrait; 1:1 to 21:9), to connect to the Denoise node.
 - **Multi-subject composition** and **virtual try-on**: ready-made nodes that number your images in the prompt for you.
 - **LoRA** support:
   - drop `.safetensors` files into `models/loras/`;
@@ -34,7 +35,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Body shape**: the person keeps the shape of their body in a new pose, through a 3D body model (SAM 3D Body + MHR) fitted to their photo.
 - **Face detail**: the face of the generated image is regenerated as a close-up and pasted back, for more detail and, with a reference face, a closer likeness.
 - **Image to 3D** (TRELLIS.2, node editor and command line): a textured 3D model (GLB, PBR materials, normal map and ambient occlusion) from one image, in about 1.5 minutes and 3.5 GB of VRAM, with no compiled CUDA extension.
-- **Upscaling** (×1.5, ×2, ×4): generate at a medium size, then enlarge with no blur and no invented patterns. An ESRGAN super-resolution network (e.g. 4x-UltraSharp) works tile by tile, with an optional low-denoise refinement by FLUX.2 Klein; faces stay untouched.
+- **Upscaling** (×1.5, ×2, ×4): generate at a medium size, then enlarge with no blur and no invented patterns. An ESRGAN super-resolution network (e.g. 4x-UltraSharp) works tile by tile, with an optional low-denoise refinement by the model (FLUX.2 or FLUX 3); faces stay untouched.
 - **Background removal** (BiRefNet, on the CPU): a real transparent PNG, for a generated image or a loaded photo (or a batch).
 - **Face analysis** on the CPU (OpenCV YuNet + SFace): counts the faces and checks that the person in the result is the one in the reference.
 - **Gallery**:
@@ -139,7 +140,7 @@ Fresque recognizes each file by its content:
 - BFL or diffusers layout;
 - ComfyUI FP8 / NVFP4 / INT8 checkpoints (including `int8_convrot`), which are decompressed and quantized again to suit your GPU.
 
-It also pairs the model with a compatible text encoder: preferably a text-only Qwen3 (e.g. `qwen_3_8b_fp8mixed`), unquantized if one is available. Qwen3-VL encoders (e.g. `qwen3vl_8b_int8_convrot`, meant for other models in ComfyUI) are only a last resort, loaded without their vision part, because Klein was trained with text-only Qwen3.
+It also pairs the model with a compatible text encoder: preferably a text-only Qwen3 (e.g. `qwen_3_8b_fp8mixed`), unquantized if one is available. Qwen3-VL encoders (e.g. `qwen3vl_8b_int8_convrot`, meant for other models in ComfyUI) are only a last resort, loaded without their vision part, because FLUX.2 Klein was trained with text-only Qwen3. FLUX 3 Image Klein, on the contrary, only takes a Qwen3-VL encoder.
 
 To use the models of an existing ComfyUI install without copying them, add their folder to `config.local.yaml`:
 
@@ -154,9 +155,36 @@ models:
 **Supported:**
 
 - FLUX.2 Klein 4B and 9B, with their Qwen3 text encoders;
-- LoRAs for those models (LoKr is not supported).
+- FLUX 3 Image Klein (base and distilled), with its Qwen3-VL 4B text encoder (see below);
+- FLUX.2 Klein LoRAs (LoKr is not supported).
 
-**Model licenses:** FLUX.2 Klein 4B is released under Apache 2.0. Klein 9B is under a non-commercial license. Check each model card on Hugging Face before using its images.
+**Model licenses:** FLUX.2 Klein 4B is released under Apache 2.0. Klein 9B is under a non-commercial license, FLUX 3 Image Klein under the FLUX Kommunity License. Check each model card on Hugging Face before using its images.
+
+### FLUX 3 Image Klein
+
+Fresque also runs **FLUX 3 Image Klein** (5.6 billion parameters, Black Forest Labs, October 2026) for **Débruitage** (denoise: text to image, editing and references) and the **Agrandissement refinement** (upscale). It needs two files:
+
+- the model, in `diffusion_models/` (e.g. `flux3-image-klein-base-int8-convrot.safetensors` or `flux3-image-klein-int8-convrot.safetensors` from the `black-forest-labs/flux-3-image-klein-comfy` repository);
+- its **Qwen3-VL 4B** text encoder, in `text_encoders/` (e.g. `qwen3vl_4b_int8_convrot.safetensors`, same repository). The Qwen3 encoders of FLUX.2 do not fit it.
+
+The VAE is the FLUX.2 one, already there. Fresque recognizes the model by its weights and tells the two versions apart:
+
+| Version | Denoise settings | Note |
+|---|---|---|
+| **distilled** (`flux3-image-klein-…`) | ~16 steps, guidance 1 | recommended: about 6 times faster |
+| **base** (`flux3-image-klein-base-…`) | ~50 steps, guidance 3.5 | two passes per step (classifier-free guidance); mostly meant for LoRA training |
+
+ComfyUI FP8, NVFP4, INT8 (`int8_convrot`) and mixed files are accepted: they are decompressed, then quantized again to suit your GPU (FP8 on an RTX 5070 Ti).
+
+**FLUX.2 only.** Nodes whose title ends with **(FLUX.2)** only work with FLUX.2 Klein: **LoRA** (FLUX.2 LoRAs do not apply to FLUX 3), **Identité du visage** (face identity), **Morphologie** (body shape) and **Détail du visage** (face detail). With a FLUX 3 model they stop at once with a clear message. The other nodes (image format, multi-subject composition, virtual try-on, background removal, image to 3D…) work with both families.
+
+Tests on an RTX 5070 Ti with `flux3-image-klein-base-nvfp4-bdb` (base version, text encoder on the CPU):
+
+- text to image, 768 × 768, 28 steps, guidance 3.5: 25 s;
+- editing with one reference image (768 × 768, 28 steps): 36 s;
+- portrait at 768 × 1024, then Agrandissement ×2 with refinement 0.25 in 10 steps: 25 s + 69 s, for a 1536 × 2048 image.
+
+The example workflow *FLUX 3 portrait agrandi* chains the last two steps.
 
 ## Using the editor
 
@@ -179,6 +207,7 @@ Examples in `workflows/` (open them with **Ouvrir…**):
 - *Objet 3D*: text → image → textured 3D model (GLB), ready to run.
 - *Objet 3D deux vues* (two views): choose a front photo of an object; Fresque generates its back view, then builds the 3D model from both.
 - *Assemblage de deux générations* (combining two generations): a cat (Klein 4B) and a hat (Klein 9B + LoRA), shown in two **Aperçu de l'image** (image preview) nodes, then combined by a third denoise (Klein 9B) at a 4:3 **Format d'image** (image format).
+- *FLUX 3 portrait agrandi* (FLUX 3 upscaled portrait): a portrait generated by FLUX 3 Image Klein, then enlarged ×2 with a refinement by the same model (set the model name to your FLUX 3 file).
 
 To add an image: click **Envoyer une image…** on a *Charger une image* node, drop a file on the canvas, paste with Ctrl+V, or drag a thumbnail from the recent images.
 
@@ -188,8 +217,8 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 
 | Node (UI) | English | Purpose |
 |---|---|---|
-| Modèle | Load model | Picks the model (4B / 9B, file or Hugging Face) |
-| LoRA | LoRA | Adds a LoRA with a strength (−4 … 4); chain several |
+| Modèle | Load model | Picks the model (FLUX.2 Klein 4B / 9B or FLUX 3 Image Klein, file or Hugging Face) |
+| LoRA (FLUX.2) | LoRA | Adds a LoRA with a strength (−4 … 4); chain several |
 | Charger une image | Load image | An image to use as a reference |
 | Lot d'images | Image batch | Several images; the generation is repeated for each one |
 | Encodage du prompt | Encode prompt | Text prompt |
@@ -198,8 +227,8 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Format d'image | Image format | Width and height ready for Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, landscape or portrait; ~1, ~0.5 or ~2 MP) |
 | Débruitage | Denoise | Size (set, or connected to an image format), steps, guidance, seed, up to 4 references |
 | Décodage VAE | Decode | Latents → image |
-| Identité du visage | Face identity | Face of a photo kept during denoising (close-up + guidance), adjustable strength |
-| Détail du visage | Face detail | Face regenerated as a close-up, optional reference face |
+| Identité du visage (FLUX.2) | Face identity | Face of a photo kept during denoising (close-up + guidance), adjustable strength |
+| Détail du visage (FLUX.2) | Face detail | Face regenerated as a close-up, optional reference face |
 | Agrandissement | Upscale | Generated or loaded image enlarged ×1.5, ×2 or ×4 (super-resolution, optional refinement) |
 | Supprimer l'arrière-plan | Remove background | Generated or loaded image → transparent PNG |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |

@@ -44,7 +44,8 @@ PREVIEW_SIDE = 512  # côté maximal des aperçus renvoyés à l'agent
 
 INSTRUCTIONS = """\
 Fresque generates images and textured 3D models (GLB) locally, on the user's GPU, \
-with FLUX.2 Klein and TRELLIS.2. Use it to create game assets: sprites and icons \
+with FLUX.2 Klein, FLUX 3 Image Klein and TRELLIS.2. Use it to create game assets: \
+sprites and icons \
 (transparent=true gives a PNG with an alpha channel), textures and backgrounds, \
 concept art, and 3D props (text_to_3d, or image_to_3d from an existing picture).
 Tips: for a sprite or a 3D prop, describe a single whole object, centered, on a plain \
@@ -222,7 +223,9 @@ def _image_params(required_prompt: bool) -> dict:
         "steps": {"type": "integer", "minimum": 1, "maximum": 100, "default": 4},
         "guidance": {"type": "number", "minimum": 0, "maximum": 20, "default": 1.0},
         "model": {"type": "string", "description": "Model name (see fresque_status); "
-                  "default FLUX.2 Klein 4B."},
+                  "default FLUX.2 Klein 4B. FLUX 3 Image Klein 'base' models need about "
+                  "50 steps and guidance 3.5 (distilled ones: 16 steps, guidance 1); "
+                  "LoRAs work with FLUX.2 only."},
         "references": {"type": "array", "items": {"type": "string"}, "maxItems": 4,
                        "description": "Up to 4 reference images (local file paths): "
                        "edit an image, keep a character or a style. The prompt then says "
@@ -292,8 +295,8 @@ def _schema(*parts: dict, required: list[str] | None = None, **extra: dict) -> d
 TOOLS: list[dict] = [
     {"name": "generate_image",
      "title": "Generate an image",
-     "description": "Generate one or more images from a prompt (FLUX.2 Klein), optionally "
-     "from reference images (editing, consistent characters), with background removal "
+     "description": "Generate one or more images from a prompt (FLUX.2 or FLUX 3 Klein), "
+     "optionally from reference images (editing, consistent characters), with background removal "
      "for sprites and upscaling. Returns the file paths and a small preview.",
      "inputSchema": _schema(_image_params(True), _FINISH, _OUT, count={
          "type": "integer", "minimum": 1, "maximum": 16, "default": 1,

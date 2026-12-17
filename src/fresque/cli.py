@@ -121,7 +121,12 @@ def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: s
         plan.strategy = args.memory
     print(f"Plan : {plan.describe()}")
 
-    engine = flux2_klein.Flux2Klein(
+    engine_class = flux2_klein.Flux2Klein
+    if getattr(source, "family", "flux2") == "flux3":
+        from fresque.pipelines.flux3_klein import Flux3Klein
+
+        engine_class = Flux3Klein
+    engine = engine_class(
         source, plan.strategy,
         formats=plan.formats,
         budget_mib=plan.budget_mib,

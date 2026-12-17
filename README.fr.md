@@ -4,7 +4,7 @@
 
 *[English version](README.md)*
 
-Fresque fait tourner FLUX.2 Klein sur votre propre PC. C'est une alternative légère à ComfyUI :
+Fresque fait tourner FLUX.2 Klein et FLUX 3 Image Klein sur votre propre PC. C'est une alternative légère à ComfyUI :
 
 - une seule application à lancer : pas d'installation de Python à gérer, pas de nœuds personnalisés à chercher ;
 - un planificateur qui choisit le format et la répartition mémoire adaptés à votre carte graphique.
@@ -21,7 +21,8 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Traitement par lot** : mettre une série de photos dans un nœud *Lot d'images*, elles sont toutes modifiées de la même façon, l'une après l'autre.
 - **Charge des machines en direct** : CPU, RAM, GPU et VRAM de chaque machine, avec un court historique, mis à jour pendant la génération.
 - **Débruitages en chaîne** : générer plusieurs images, chacune avec son modèle et ses LoRA, puis les passer en références à un autre débruitage qui les assemble ou les retouche ; le nœud **Aperçu de l'image** montre les images intermédiaires sans les enregistrer.
-- **Format d'image** : des dimensions prêtes pour FLUX.2 Klein (carré, horizontal, vertical ; 1:1 à 21:9), à relier au Débruitage.
+- **FLUX 3 Image Klein** : débruitage (texte vers image, édition, références) et raffinage de l'Agrandissement ; les nœuds propres à FLUX.2 portent la mention **(FLUX.2)** dans leur titre.
+- **Format d'image** : des dimensions prêtes pour FLUX.2 et FLUX 3 Klein (carré, horizontal, vertical ; 1:1 à 21:9), à relier au Débruitage.
 - **Composition multi-sujets** et **essayage virtuel** : des nœuds prêts à l'emploi qui numérotent vos images dans le prompt à votre place.
 - **LoRA** :
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
@@ -31,7 +32,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Morphologie** : la personne garde la silhouette de son corps dans une nouvelle pose, grâce à un modèle 3D du corps (SAM 3D Body + MHR) ajusté sur sa photo.
 - **Détail du visage** : le visage de l'image produite est régénéré en gros plan puis recollé, pour plus de détails et, avec un visage de référence, plus de ressemblance.
 - **Image vers 3D** (TRELLIS.2, dans l'éditeur de nœuds et en ligne de commande) : un modèle 3D texturé (GLB, matériaux PBR, carte de normales et occlusion ambiante) à partir d'une image, en 1 min 30 environ et 3,5 Go de VRAM, sans extension CUDA compilée.
-- **Agrandissement** (×1,5, ×2, ×4) : générer en taille moyenne puis agrandir sans flou ni motif inventé. Un réseau de super-résolution ESRGAN (ex. 4x-UltraSharp) travaille par tuiles, avec un raffinage facultatif par FLUX.2 Klein à faible débruitage ; les visages restent intacts.
+- **Agrandissement** (×1,5, ×2, ×4) : générer en taille moyenne puis agrandir sans flou ni motif inventé. Un réseau de super-résolution ESRGAN (ex. 4x-UltraSharp) travaille par tuiles, avec un raffinage facultatif par le modèle (FLUX.2 ou FLUX 3) à faible débruitage ; les visages restent intacts.
 - **Suppression de l'arrière-plan** (BiRefNet, sur le CPU) : une vraie image PNG transparente, pour une image générée ou une photo chargée (ou un lot).
 - **Analyse des visages** sur le CPU (OpenCV YuNet + SFace) : compte les visages et vérifie que la personne du résultat est bien celle de la référence.
 - **Galerie** :
@@ -136,7 +137,7 @@ Fresque reconnaît chaque fichier à son contenu :
 - disposition BFL ou diffusers ;
 - fichiers FP8 / NVFP4 / INT8 (dont `int8_convrot`) de ComfyUI, décompressés puis quantifiés à nouveau selon votre GPU.
 
-Il associe aussi au modèle un encodeur de texte compatible : de préférence un Qwen3 texte (ex. `qwen_3_8b_fp8mixed`), non quantifié s'il y en a un. Les encodeurs Qwen3-VL (ex. `qwen3vl_8b_int8_convrot`, prévus pour d'autres modèles dans ComfyUI) ne servent qu'en dernier recours, sans leur partie vision, car Klein a été entraîné avec Qwen3 texte.
+Il associe aussi au modèle un encodeur de texte compatible : de préférence un Qwen3 texte (ex. `qwen_3_8b_fp8mixed`), non quantifié s'il y en a un. Les encodeurs Qwen3-VL (ex. `qwen3vl_8b_int8_convrot`, prévus pour d'autres modèles dans ComfyUI) ne servent qu'en dernier recours, sans leur partie vision, car FLUX.2 Klein a été entraîné avec Qwen3 texte. FLUX 3 Image Klein, lui, ne prend qu'un encodeur Qwen3-VL.
 
 Pour réutiliser les modèles d'une installation ComfyUI sans les copier, ajouter son dossier dans `config.local.yaml` :
 
@@ -151,9 +152,36 @@ models:
 **Pris en charge :**
 
 - FLUX.2 Klein 4B et 9B, avec leurs encodeurs Qwen3 ;
-- les LoRA de ces modèles (les LoKr ne sont pas pris en charge).
+- FLUX 3 Image Klein (base et distillé), avec son encodeur Qwen3-VL 4B (voir ci-dessous) ;
+- les LoRA de FLUX.2 Klein (les LoKr ne sont pas pris en charge).
 
-**Licences des modèles :** FLUX.2 Klein 4B est publié sous Apache 2.0. Klein 9B est sous une licence non commerciale. Consultez la fiche de chaque modèle sur Hugging Face avant d'utiliser ses images.
+**Licences des modèles :** FLUX.2 Klein 4B est publié sous Apache 2.0. Klein 9B est sous une licence non commerciale, FLUX 3 Image Klein sous la FLUX Kommunity License. Consultez la fiche de chaque modèle sur Hugging Face avant d'utiliser ses images.
+
+### FLUX 3 Image Klein
+
+Fresque fait aussi tourner **FLUX 3 Image Klein** (5,6 milliards de paramètres, Black Forest Labs, octobre 2026) pour le **Débruitage** (texte vers image, édition et références) et le **raffinage de l'Agrandissement**. Il faut deux fichiers :
+
+- le modèle, dans `diffusion_models/` (ex. `flux3-image-klein-base-int8-convrot.safetensors` ou `flux3-image-klein-int8-convrot.safetensors` du dépôt `black-forest-labs/flux-3-image-klein-comfy`) ;
+- son encodeur de texte **Qwen3-VL 4B**, dans `text_encoders/` (ex. `qwen3vl_4b_int8_convrot.safetensors`, même dépôt). Les encodeurs Qwen3 de FLUX.2 ne lui conviennent pas.
+
+Le VAE est celui de FLUX.2, déjà présent. Fresque reconnaît le modèle à ses poids et distingue les deux versions :
+
+| Version | Réglages du Débruitage | Remarque |
+|---|---|---|
+| **distillée** (`flux3-image-klein-…`) | ~16 étapes, guidage 1 | conseillée : environ 6 fois plus rapide |
+| **base** (`flux3-image-klein-base-…`) | ~50 étapes, guidage 3,5 | deux passes par étape (guidage sans classifieur) ; destinée surtout à l'entraînement de LoRA |
+
+Les fichiers ComfyUI FP8, NVFP4, INT8 (`int8_convrot`) et mixtes sont acceptés : ils sont décompressés, puis quantifiés à nouveau selon votre carte graphique (FP8 sur une RTX 5070 Ti).
+
+**Réservé à FLUX.2.** Les nœuds dont le titre se termine par **(FLUX.2)** ne fonctionnent qu'avec FLUX.2 Klein : **LoRA** (les LoRA FLUX.2 ne s'appliquent pas à FLUX 3), **Identité du visage**, **Morphologie** et **Détail du visage**. Avec un modèle FLUX 3, ils s'arrêtent tout de suite avec un message clair. Les autres nœuds (Format d'image, Composition multi-sujets, Essayage virtuel, Supprimer l'arrière-plan, Image vers 3D…) marchent avec les deux familles.
+
+Essais sur une RTX 5070 Ti avec `flux3-image-klein-base-nvfp4-bdb` (version base, encodeur sur le CPU) :
+
+- texte vers image, 768 × 768, 28 étapes, guidage 3,5 : 25 s ;
+- édition avec une image de référence (768 × 768, 28 étapes) : 36 s ;
+- portrait 768 × 1024, puis Agrandissement ×2 avec raffinage 0,25 en 10 étapes : 25 s + 69 s, pour une image de 1536 × 2048.
+
+Le workflow d'exemple *FLUX 3 portrait agrandi* enchaîne ces deux dernières étapes.
 
 ## Utiliser l'éditeur
 
@@ -176,6 +204,7 @@ Exemples dans `workflows/` (menu **Ouvrir…**) :
 - *Objet 3D* : texte → image → modèle 3D texturé (GLB), prêt à lancer.
 - *Objet 3D deux vues* : choisir une photo de face d'un objet ; Fresque en génère la vue de dos, puis construit le modèle 3D à partir des deux.
 - *Assemblage de deux générations* : un chat (Klein 4B) et un chapeau (Klein 9B + LoRA), vus dans deux **Aperçus de l'image**, puis réunis par un troisième débruitage (Klein 9B) au **Format d'image** 4:3.
+- *FLUX 3 portrait agrandi* : un portrait généré par FLUX 3 Image Klein, puis agrandi ×2 avec un raffinage par le même modèle (le nom du modèle est à adapter à votre fichier FLUX 3).
 
 Pour ajouter une image : bouton **Envoyer une image…** d'un nœud *Charger une image*, déposer un fichier sur le canevas, coller (Ctrl+V), ou glisser une vignette des images récentes.
 
@@ -185,8 +214,8 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 
 | Nœud | Rôle |
 |---|---|
-| Modèle | Choisit le modèle (4B / 9B, fichier ou Hugging Face) |
-| LoRA | Ajoute un LoRA avec une force (−4 … 4) ; plusieurs peuvent s'enchaîner |
+| Modèle | Choisit le modèle (FLUX.2 Klein 4B / 9B ou FLUX 3 Image Klein, fichier ou Hugging Face) |
+| LoRA (FLUX.2) | Ajoute un LoRA avec une force (−4 … 4) ; plusieurs peuvent s'enchaîner |
 | Charger une image | Une image à utiliser comme référence |
 | Lot d'images | Plusieurs images ; la génération est refaite pour chacune |
 | Encodage du prompt | Prompt texte |
@@ -195,8 +224,8 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Format d'image | Largeur et hauteur prêtes pour Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, horizontal ou vertical ; ~1, ~0,5 ou ~2 Mpx) |
 | Débruitage | Taille (réglée ou reliée à un Format d'image), étapes, guidage, graine, jusqu'à 4 références |
 | Décodage VAE | Latents → image |
-| Identité du visage | Visage d'une photo repris pendant le débruitage (gros plan + guidage), force réglable |
-| Détail du visage | Visage régénéré en gros plan, avec un visage de référence facultatif |
+| Identité du visage (FLUX.2) | Visage d'une photo repris pendant le débruitage (gros plan + guidage), force réglable |
+| Détail du visage (FLUX.2) | Visage régénéré en gros plan, avec un visage de référence facultatif |
 | Agrandissement | Image générée ou chargée agrandie ×1,5, ×2 ou ×4 (super-résolution, raffinage facultatif) |
 | Supprimer l'arrière-plan | Image générée ou chargée → PNG transparent |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |

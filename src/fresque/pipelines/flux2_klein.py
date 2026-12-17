@@ -133,12 +133,13 @@ def ensure_downloaded(model_id: str, models_dir: Path) -> Path:
 TEXT_ENCODER_KEEP_LAYERS = max(TEXT_ENCODER_LAYERS) + 1
 
 
-def kept_tensor(component: str, tensor_name: str) -> bool:
-    """Le tenseur est-il chargé ? (couches de l'encodeur au-delà de la 28e : non)"""
+def kept_tensor(component: str, tensor_name: str,
+                keep_layers: int = TEXT_ENCODER_KEEP_LAYERS) -> bool:
+    """Le tenseur est-il chargé ? (couches de l'encodeur au-delà de `keep_layers` : non)"""
     if component != "text_encoder":
         return True
     if tensor_name.startswith("model.layers."):
-        return int(tensor_name.split(".")[2]) < TEXT_ENCODER_KEEP_LAYERS
+        return int(tensor_name.split(".")[2]) < keep_layers
     return not tensor_name.startswith(("model.norm.", "lm_head.", "model.visual."))
 
 
@@ -149,10 +150,10 @@ def component_sizes_mib(model_dir: Path) -> dict[str, int]:
     return DiffusersSource(model_dir).sizes_mib()
 
 
-def truncate_text_encoder(text_encoder) -> None:
+def truncate_text_encoder(text_encoder, keep_layers: int = TEXT_ENCODER_KEEP_LAYERS) -> None:
     """Retire les couches de l'encodeur postérieures à la dernière utilisée."""
-    text_encoder.model.layers = text_encoder.model.layers[:TEXT_ENCODER_KEEP_LAYERS]
-    text_encoder.config.num_hidden_layers = TEXT_ENCODER_KEEP_LAYERS
+    text_encoder.model.layers = text_encoder.model.layers[:keep_layers]
+    text_encoder.config.num_hidden_layers = keep_layers
 
 
 @dataclass
@@ -228,6 +229,10 @@ def _pipeline_class():
 
 
 class Flux2Klein:
+    family = "flux2"
+    # Étapes que seul FLUX.2 sait faire (guidage d'identité, carte de profondeur…).
+    supports_flux2_only = True
+
     def __init__(
         self,
         source,
@@ -326,12 +331,7 @@ class Flux2Klein:
             loaded[name] = module
             gc.collect()  # libère tout de suite les poids temporaires de la conversion
         scheduler, tokenizer = source.parts()
-        pipe = _pipeline_class()(
-            scheduler=scheduler, vae=loaded["vae"], tokenizer=tokenizer,
-            text_encoder=loaded.get("text_encoder"), transformer=loaded.get("transformer"),
-            is_distilled=source.distilled,
-        )
-        pipe.set_progress_bar_config(disable=True)
+        pipe = self._make_pipe(scheduler, tokenizer, loaded, source)
         # Décodage par tuiles : ne se déclenche qu'au-delà de `vae_tile` pixels et
         # plafonne le pic de VRAM du VAE (sans tuiles, 1536² réserve ~17,8 Go).
         pipe.vae.enable_tiling()
@@ -363,6 +363,16 @@ class Flux2Klein:
         self._loras = None  # LoraManager, créé au premier LoRA demandé
         self.vram_warning: str | None = None  # dernier débruitage trop grand
         self.load_s = time.perf_counter() - t0
+
+    @staticmethod
+    def _make_pipe(scheduler, tokenizer, loaded: dict, source):
+        pipe = _pipeline_class()(
+            scheduler=scheduler, vae=loaded["vae"], tokenizer=tokenizer,
+            text_encoder=loaded.get("text_encoder"), transformer=loaded.get("transformer"),
+            is_distilled=source.distilled,
+        )
+        pipe.set_progress_bar_config(disable=True)
+        return pipe
 
     def memory_report(self) -> list[dict]:
         """Mémoire occupée par le modèle, ses LoRA et le cache des prompts."""

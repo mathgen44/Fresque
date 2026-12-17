@@ -407,7 +407,10 @@ MAX_REFERENCES = 4
 
 
 @node("LoadModel", title="Modèle", category="Modèles",
-      description="Choisit le modèle utilisé par les étapes connectées.",
+      description="Choisit le modèle utilisé par les étapes connectées : FLUX.2 Klein "
+                  "(4B, 9B) ou FLUX 3 Image Klein. Les nœuds marqués (FLUX.2) ne "
+                  "fonctionnent qu'avec FLUX.2. FLUX 3 « base » : ~50 étapes, guidage "
+                  "3,5 ; FLUX 3 distillé : 16 étapes, guidage 1.",
       outputs={"modele": (MODEL, "modèle")},
       widgets=[Combo("modele", "modèle", DEFAULT_MODEL, dynamic_options="models")])
 def load_model(_id, modele):
@@ -417,9 +420,10 @@ def load_model(_id, modele):
 MAX_LORAS = 8
 
 
-@node("LoRA", title="LoRA", category="Modèles",
+@node("LoRA", title="LoRA (FLUX.2)", category="Modèles",
       description="Applique un LoRA (dossier models/loras/) au modèle ; à enchaîner pour "
-                  "en combiner plusieurs. Force négative : effet inverse.",
+                  "en combiner plusieurs. Force négative : effet inverse. FLUX.2 Klein "
+                  "seulement (les LoRA FLUX.2 ne vont pas sur FLUX 3).",
       inputs={"modele": (MODEL, "modèle")}, outputs={"modele": (MODEL, "modèle")},
       widgets=[Combo("lora", "LoRA", "", dynamic_options="loras"),
                Float("force", "force", 1.0, -4.0, 4.0, 0.05)])
@@ -552,7 +556,7 @@ CLOSE_UP_PROMPT = (" Image {n} is a close-up of the same person's face: reproduc
                    "exactly.")
 
 
-@node("FaceIdentity", title="Identité du visage", category="Génération",
+@node("FaceIdentity", title="Identité du visage (FLUX.2)", category="Génération",
       description="Fait reprendre au plus près le visage d'une personne (photo de "
                   "référence) pendant le débruitage, quelles que soient la tenue et la "
                   "pose : un gros plan de son visage est ajouté aux références, et à "
@@ -585,7 +589,7 @@ def shift_images(text: str, delta: int) -> str:
                   lambda m: f"{m.group(1)}{max(1, int(m.group(2)) + delta)}", text)
 
 
-@node("Morphology", title="Morphologie", category="Génération",
+@node("Morphology", title="Morphologie (FLUX.2)", category="Génération",
       description="Fait reprendre le corps de la personne (forme et proportions) dans "
                   "une autre pose : son corps est estimé en 3D d'après sa photo en pied "
                   "(SAM 3D Body), ajusté sur sa silhouette, placé dans la pose voulue, "
@@ -768,7 +772,7 @@ def remove_background(_id, image):
     return {"image": replace(image, background=_id)}
 
 
-@node("FaceDetail", title="Détail du visage", category="Retouche",
+@node("FaceDetail", title="Détail du visage (FLUX.2)", category="Retouche",
       description="Régénère en gros plan le visage de l'image produite, puis le recolle à "
                   "sa place (recalé, couleurs ajustées, bord progressif) : plus de détails "
                   "et, avec un visage de référence (Charger une image), plus de "
