@@ -175,13 +175,15 @@ Les fichiers ComfyUI FP8, NVFP4, INT8 (`int8_convrot`) et mixtes sont acceptés 
 
 **Réservé à FLUX.2.** Les nœuds dont le titre se termine par **(FLUX.2)** ne fonctionnent qu'avec FLUX.2 Klein : **LoRA** (les LoRA FLUX.2 ne s'appliquent pas à FLUX 3), **Identité du visage**, **Morphologie** et **Détail du visage**. Avec un modèle FLUX 3, ils s'arrêtent tout de suite avec un message clair. Les autres nœuds (Format d'image, Composition multi-sujets, Essayage virtuel, Supprimer l'arrière-plan, Image vers 3D…) marchent avec les deux familles.
 
-Essais sur une RTX 5070 Ti avec `flux3-image-klein-base-nvfp4-bdb` (version base, encodeur sur le CPU) :
+Essais sur une RTX 5070 Ti (transformer en FP8) :
 
-- texte vers image, 768 × 768, 28 étapes, guidage 3,5 : 25 s ;
-- édition avec une image de référence (768 × 768, 28 étapes) : 36 s ;
-- portrait 768 × 1024, puis Agrandissement ×2 avec raffinage 0,25 en 10 étapes : 25 s + 69 s, pour une image de 1536 × 2048.
+| Essai | Distillé (`flux3-image-klein-int8-convrot`) | Base (`flux3-image-klein-base-nvfp4-bdb`) |
+|---|---|---|
+| Texte vers image, 768 × 768 | 7,5 s (16 étapes, guidage 1) | 25 s (28 étapes, guidage 3,5) |
+| Édition avec une image de référence, 768 × 768 | — | 36 s (28 étapes) |
+| Portrait 768 × 1024, puis Agrandissement ×2 avec raffinage 0,25 → 1536 × 2048 | 8,6 s + 27 s (raffinage en 6 étapes) | 25 s + 69 s (raffinage en 10 étapes) |
 
-Le workflow d'exemple *FLUX 3 portrait agrandi* enchaîne ces deux dernières étapes.
+Le workflow d'exemple *FLUX 3 portrait agrandi* (version distillée) enchaîne le portrait et l'agrandissement.
 
 ## Utiliser l'éditeur
 
@@ -204,7 +206,7 @@ Exemples dans `workflows/` (menu **Ouvrir…**) :
 - *Objet 3D* : texte → image → modèle 3D texturé (GLB), prêt à lancer.
 - *Objet 3D deux vues* : choisir une photo de face d'un objet ; Fresque en génère la vue de dos, puis construit le modèle 3D à partir des deux.
 - *Assemblage de deux générations* : un chat (Klein 4B) et un chapeau (Klein 9B + LoRA), vus dans deux **Aperçus de l'image**, puis réunis par un troisième débruitage (Klein 9B) au **Format d'image** 4:3.
-- *FLUX 3 portrait agrandi* : un portrait généré par FLUX 3 Image Klein, puis agrandi ×2 avec un raffinage par le même modèle (le nom du modèle est à adapter à votre fichier FLUX 3).
+- *FLUX 3 portrait agrandi* : un portrait généré par FLUX 3 Image Klein, puis agrandi ×2 avec un raffinage par le même modèle (version distillée `flux3-image-klein-int8-convrot` ; à adapter si votre fichier FLUX 3 porte un autre nom).
 
 Pour ajouter une image : bouton **Envoyer une image…** d'un nœud *Charger une image*, déposer un fichier sur le canevas, coller (Ctrl+V), ou glisser une vignette des images récentes.
 

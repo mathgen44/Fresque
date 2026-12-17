@@ -1,322 +1,322 @@
 {
- "fresque": {
-  "version": 1
- },
- "graph": {
-  "last_node_id": 6,
-  "last_link_id": 7,
-  "nodes": [
-   {
-    "id": 1,
-    "type": "Modèles/LoadModel",
-    "pos": [
-     0,
-     0
+  "fresque": {
+    "version": 1
+  },
+  "graph": {
+    "last_node_id": 6,
+    "last_link_id": 7,
+    "nodes": [
+      {
+        "id": 1,
+        "type": "Modèles/LoadModel",
+        "pos": [
+          0,
+          0
+        ],
+        "size": {
+          "0": 343,
+          "1": 58
+        },
+        "flags": {},
+        "order": 0,
+        "mode": 0,
+        "outputs": [
+          {
+            "name": "modele",
+            "type": "MODEL",
+            "links": [
+              1
+            ],
+            "label": "modèle"
+          }
+        ],
+        "properties": {},
+        "widgets_values": [
+          "flux3-image-klein-int8-convrot"
+        ],
+        "color": "#3d3550",
+        "bgcolor": "#2e2a38"
+      },
+      {
+        "id": 2,
+        "type": "Génération/EncodePrompt",
+        "pos": [
+          0,
+          148
+        ],
+        "size": {
+          "0": 360,
+          "1": 148
+        },
+        "flags": {},
+        "order": 1,
+        "mode": 0,
+        "inputs": [
+          {
+            "name": "modele",
+            "type": "MODEL",
+            "link": 1,
+            "label": "modèle"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "conditionnement",
+            "type": "CONDITIONING",
+            "links": [
+              2
+            ],
+            "label": "conditionnement"
+          }
+        ],
+        "properties": {},
+        "widgets_values": [
+          "portrait photo of an elderly fisherman with a weathered face and a grey knitted beanie, harbour at dawn, soft light, 85mm"
+        ],
+        "color": "#2f3f52",
+        "bgcolor": "#262e38"
+      },
+      {
+        "id": 3,
+        "type": "Génération/Denoise",
+        "pos": [
+          480,
+          0
+        ],
+        "size": {
+          "0": 308,
+          "1": 346
+        },
+        "flags": {},
+        "order": 2,
+        "mode": 0,
+        "inputs": [
+          {
+            "name": "conditionnement",
+            "type": "CONDITIONING",
+            "link": 2,
+            "label": "conditionnement"
+          },
+          {
+            "name": "reference_1",
+            "type": "REFERENCE,IMAGE",
+            "link": null,
+            "label": "référence 1"
+          },
+          {
+            "name": "reference_2",
+            "type": "REFERENCE,IMAGE",
+            "link": null,
+            "label": "référence 2"
+          },
+          {
+            "name": "reference_3",
+            "type": "REFERENCE,IMAGE",
+            "link": null,
+            "label": "référence 3"
+          },
+          {
+            "name": "reference_4",
+            "type": "REFERENCE,IMAGE",
+            "link": null,
+            "label": "référence 4"
+          },
+          {
+            "name": "largeur",
+            "type": "INT",
+            "link": null,
+            "label": "largeur"
+          },
+          {
+            "name": "hauteur",
+            "type": "INT",
+            "link": null,
+            "label": "hauteur"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "latent",
+            "type": "LATENT",
+            "links": [
+              3
+            ],
+            "label": "latents"
+          }
+        ],
+        "properties": {},
+        "widgets_values": [
+          768,
+          1024,
+          16,
+          1.0,
+          11,
+          "fixe",
+          1,
+          true
+        ],
+        "color": "#2f3f52",
+        "bgcolor": "#262e38"
+      },
+      {
+        "id": 4,
+        "type": "Génération/DecodeVAE",
+        "pos": [
+          480,
+          436
+        ],
+        "size": {
+          "0": 240,
+          "1": 26
+        },
+        "flags": {},
+        "order": 3,
+        "mode": 0,
+        "inputs": [
+          {
+            "name": "latent",
+            "type": "LATENT",
+            "link": 3,
+            "label": "latents"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "image",
+            "type": "IMAGE",
+            "links": [
+              5
+            ],
+            "label": "image"
+          }
+        ],
+        "properties": {},
+        "color": "#2f3f52",
+        "bgcolor": "#262e38"
+      },
+      {
+        "id": 5,
+        "type": "Sorties/SaveImage",
+        "pos": [
+          1040,
+          376
+        ],
+        "size": {
+          "0": 300,
+          "1": 320
+        },
+        "flags": {},
+        "order": 5,
+        "mode": 0,
+        "inputs": [
+          {
+            "name": "image",
+            "type": "IMAGE",
+            "link": 6,
+            "label": "image"
+          }
+        ],
+        "properties": {},
+        "widgets_values": [
+          "flux3"
+        ],
+        "color": "#2f4a40",
+        "bgcolor": "#25332d"
+      },
+      {
+        "id": 6,
+        "type": "Retouche/Upscale",
+        "pos": [
+          740,
+          376
+        ],
+        "size": {
+          "0": 360,
+          "1": 288
+        },
+        "flags": {},
+        "order": 4,
+        "mode": 0,
+        "inputs": [
+          {
+            "name": "image",
+            "type": "IMAGE,REFERENCE",
+            "link": 5,
+            "label": "image"
+          },
+          {
+            "name": "modele",
+            "type": "MODEL",
+            "link": null,
+            "label": "modèle (raffinage)"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "image",
+            "type": "IMAGE",
+            "links": [
+              6
+            ],
+            "label": "image"
+          }
+        ],
+        "properties": {},
+        "widgets_values": [
+          "2",
+          "auto",
+          0.25,
+          6,
+          true,
+          ""
+        ]
+      }
     ],
-    "size": {
-     "0": 343,
-     "1": 58
-    },
-    "flags": {},
-    "order": 0,
-    "mode": 0,
-    "outputs": [
-     {
-      "name": "modele",
-      "type": "MODEL",
-      "links": [
-       1
+    "links": [
+      [
+        1,
+        1,
+        0,
+        2,
+        0,
+        "MODEL"
       ],
-      "label": "modèle"
-     }
-    ],
-    "properties": {},
-    "widgets_values": [
-     "flux3-image-klein-base-nvfp4-bdb"
-    ],
-    "color": "#3d3550",
-    "bgcolor": "#2e2a38"
-   },
-   {
-    "id": 2,
-    "type": "Génération/EncodePrompt",
-    "pos": [
-     0,
-     148
-    ],
-    "size": {
-     "0": 360,
-     "1": 148
-    },
-    "flags": {},
-    "order": 1,
-    "mode": 0,
-    "inputs": [
-     {
-      "name": "modele",
-      "type": "MODEL",
-      "link": 1,
-      "label": "modèle"
-     }
-    ],
-    "outputs": [
-     {
-      "name": "conditionnement",
-      "type": "CONDITIONING",
-      "links": [
-       2
+      [
+        2,
+        2,
+        0,
+        3,
+        0,
+        "CONDITIONING"
       ],
-      "label": "conditionnement"
-     }
-    ],
-    "properties": {},
-    "widgets_values": [
-     "portrait photo of an elderly fisherman with a weathered face and a grey knitted beanie, harbour at dawn, soft light, 85mm"
-    ],
-    "color": "#2f3f52",
-    "bgcolor": "#262e38"
-   },
-   {
-    "id": 3,
-    "type": "Génération/Denoise",
-    "pos": [
-     480,
-     0
-    ],
-    "size": {
-     "0": 308,
-     "1": 346
-    },
-    "flags": {},
-    "order": 2,
-    "mode": 0,
-    "inputs": [
-     {
-      "name": "conditionnement",
-      "type": "CONDITIONING",
-      "link": 2,
-      "label": "conditionnement"
-     },
-     {
-      "name": "reference_1",
-      "type": "REFERENCE,IMAGE",
-      "link": null,
-      "label": "référence 1"
-     },
-     {
-      "name": "reference_2",
-      "type": "REFERENCE,IMAGE",
-      "link": null,
-      "label": "référence 2"
-     },
-     {
-      "name": "reference_3",
-      "type": "REFERENCE,IMAGE",
-      "link": null,
-      "label": "référence 3"
-     },
-     {
-      "name": "reference_4",
-      "type": "REFERENCE,IMAGE",
-      "link": null,
-      "label": "référence 4"
-     },
-     {
-      "name": "largeur",
-      "type": "INT",
-      "link": null,
-      "label": "largeur"
-     },
-     {
-      "name": "hauteur",
-      "type": "INT",
-      "link": null,
-      "label": "hauteur"
-     }
-    ],
-    "outputs": [
-     {
-      "name": "latent",
-      "type": "LATENT",
-      "links": [
-       3
+      [
+        3,
+        3,
+        0,
+        4,
+        0,
+        "LATENT"
       ],
-      "label": "latents"
-     }
-    ],
-    "properties": {},
-    "widgets_values": [
-     768,
-     1024,
-     28,
-     3.5,
-     11,
-     "fixe",
-     1,
-     true
-    ],
-    "color": "#2f3f52",
-    "bgcolor": "#262e38"
-   },
-   {
-    "id": 4,
-    "type": "Génération/DecodeVAE",
-    "pos": [
-     480,
-     436
-    ],
-    "size": {
-     "0": 240,
-     "1": 26
-    },
-    "flags": {},
-    "order": 3,
-    "mode": 0,
-    "inputs": [
-     {
-      "name": "latent",
-      "type": "LATENT",
-      "link": 3,
-      "label": "latents"
-     }
-    ],
-    "outputs": [
-     {
-      "name": "image",
-      "type": "IMAGE",
-      "links": [
-       5
+      [
+        5,
+        4,
+        0,
+        6,
+        0,
+        "IMAGE,REFERENCE"
       ],
-      "label": "image"
-     }
+      [
+        6,
+        6,
+        0,
+        5,
+        0,
+        "IMAGE"
+      ]
     ],
-    "properties": {},
-    "color": "#2f3f52",
-    "bgcolor": "#262e38"
-   },
-   {
-    "id": 5,
-    "type": "Sorties/SaveImage",
-    "pos": [
-     1040,
-     376
-    ],
-    "size": {
-     "0": 300,
-     "1": 320
-    },
-    "flags": {},
-    "order": 5,
-    "mode": 0,
-    "inputs": [
-     {
-      "name": "image",
-      "type": "IMAGE",
-      "link": 6,
-      "label": "image"
-     }
-    ],
-    "properties": {},
-    "widgets_values": [
-     "flux3"
-    ],
-    "color": "#2f4a40",
-    "bgcolor": "#25332d"
-   },
-   {
-    "id": 6,
-    "type": "Retouche/Upscale",
-    "pos": [
-     740,
-     376
-    ],
-    "size": {
-     "0": 360,
-     "1": 288
-    },
-    "flags": {},
-    "order": 4,
-    "mode": 0,
-    "inputs": [
-     {
-      "name": "image",
-      "type": "IMAGE,REFERENCE",
-      "link": 5,
-      "label": "image"
-     },
-     {
-      "name": "modele",
-      "type": "MODEL",
-      "link": null,
-      "label": "modèle (raffinage)"
-     }
-    ],
-    "outputs": [
-     {
-      "name": "image",
-      "type": "IMAGE",
-      "links": [
-       6
-      ],
-      "label": "image"
-     }
-    ],
-    "properties": {},
-    "widgets_values": [
-     "2",
-     "auto",
-     0.25,
-     10,
-     true,
-     ""
-    ]
-   }
-  ],
-  "links": [
-   [
-    1,
-    1,
-    0,
-    2,
-    0,
-    "MODEL"
-   ],
-   [
-    2,
-    2,
-    0,
-    3,
-    0,
-    "CONDITIONING"
-   ],
-   [
-    3,
-    3,
-    0,
-    4,
-    0,
-    "LATENT"
-   ],
-   [
-    5,
-    4,
-    0,
-    6,
-    0,
-    "IMAGE,REFERENCE"
-   ],
-   [
-    6,
-    6,
-    0,
-    5,
-    0,
-    "IMAGE"
-   ]
-  ],
-  "groups": [],
-  "config": {},
-  "extra": {},
-  "version": 0.4
- }
+    "groups": [],
+    "config": {},
+    "extra": {},
+    "version": 0.4
+  }
 }
