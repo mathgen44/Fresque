@@ -156,7 +156,7 @@ models:
 
 - FLUX.2 Klein 4B and 9B, with their Qwen3 text encoders;
 - FLUX 3 Image Klein (base and distilled), with its Qwen3-VL 4B text encoder (see below);
-- FLUX.2 Klein LoRAs (LoKr is not supported).
+- FLUX.2 Klein and FLUX 3 Image Klein LoRAs (LoKr is not supported).
 
 **Model licenses:** FLUX.2 Klein 4B is released under Apache 2.0. Klein 9B is under a non-commercial license, FLUX 3 Image Klein under the FLUX Kommunity License. Check each model card on Hugging Face before using its images.
 
@@ -176,7 +176,9 @@ The VAE is the FLUX.2 one, already there. Fresque recognizes the model by its we
 
 ComfyUI FP8, NVFP4, INT8 (`int8_convrot`) and mixed files are accepted: they are decompressed, then quantized again to suit your GPU (FP8 on an RTX 5070 Ti).
 
-**FLUX.2 only.** Nodes whose title ends with **(FLUX.2)** only work with FLUX.2 Klein: **LoRA** (FLUX.2 LoRAs do not apply to FLUX 3), **Identité du visage** (face identity), **Morphologie** (body shape) and **Détail du visage** (face detail). With a FLUX 3 model they stop at once with a clear message. The other nodes (image format, multi-subject composition, virtual try-on, background removal, image to 3D…) work with both families.
+**LoRAs.** FLUX 3 LoRAs go through the **LoRA (FLUX 3)** node, FLUX.2 LoRAs through **LoRA (FLUX.2)**: each node only lists the LoRAs of its family, recognized from the file's layers. Files trained with ai-toolkit or saved by ComfyUI (original BFL layer names) and diffusers files are accepted. A LoRA used with a model of the other family is rejected at once with a clear message.
+
+**FLUX.2 only.** Nodes whose title ends with **(FLUX.2)** only work with FLUX.2 Klein: **LoRA (FLUX.2)**, **Identité du visage** (face identity), **Morphologie** (body shape) and **Détail du visage** (face detail). With a FLUX 3 model they stop at once with a clear message. The other nodes (image format, multi-subject composition, virtual try-on, background removal, image to 3D…) work with both families.
 
 Tests on an RTX 5070 Ti (transformer in FP8):
 
@@ -185,6 +187,7 @@ Tests on an RTX 5070 Ti (transformer in FP8):
 | Text to image, 768 × 768 | 7.5 s (16 steps, guidance 1) | 25 s (28 steps, guidance 3.5) |
 | Editing with one reference image, 768 × 768 | — | 36 s (28 steps) |
 | Portrait at 768 × 1024, then Agrandissement ×2 with refinement 0.25 → 1536 × 2048 | 8.6 s + 27 s (refinement in 6 steps) | 25 s + 69 s (refinement in 10 steps) |
+| Text to image, 1024 × 768, without then with a LoRA (rank 128, 258 layers) | 9.8 s → 11.3 s | — |
 
 The example workflow *FLUX 3 portrait agrandi* (distilled version) chains the portrait and the upscale.
 
@@ -220,7 +223,8 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Node (UI) | English | Purpose |
 |---|---|---|
 | Modèle | Load model | Picks the model (FLUX.2 Klein 4B / 9B or FLUX 3 Image Klein, file or Hugging Face) |
-| LoRA (FLUX.2) | LoRA | Adds a LoRA with a strength (−4 … 4); chain several |
+| LoRA (FLUX.2) | LoRA | Adds a FLUX.2 LoRA with a strength (−4 … 4); chain several |
+| LoRA (FLUX 3) | LoRAFlux3 | Same for a FLUX 3 Image Klein LoRA |
 | Charger une image | Load image | An image to use as a reference |
 | Lot d'images | Image batch | Several images; the generation is repeated for each one |
 | Encodage du prompt | Encode prompt | Text prompt |
@@ -403,7 +407,7 @@ Add a **Lot d'images** (image batch) node and connect it where you would connect
 ### LoRAs
 
 1. Put the file in `models/loras/`.
-2. Add a **LoRA** node between **Modèle** and the encoding node.
+2. Add a **LoRA (FLUX.2)** or **LoRA (FLUX 3)** node, matching the model, between **Modèle** and the encoding node.
 3. Pick the file (the first LoRA found is selected) and set the strength. The list fills in once the machine has loaded its model, a few seconds after startup, with no need to reload the page. After adding or removing a file while Fresque is running, click **⟳ Modèles et LoRA** at the top of the Machines panel.
 
 A strength of 0 turns the LoRA off without removing the node.
@@ -414,7 +418,7 @@ The LoRA is applied on the fly, without changing the model weights:
 - changing the LoRA or its strength costs no reload;
 - a later image without the LoRA is the same as the original model's, pixel for pixel.
 
-A LoRA made for the other base model (4B vs 9B) is rejected with a clear error.
+A LoRA made for another base model (4B vs 9B, FLUX.2 vs FLUX 3) is rejected with a clear error.
 
 ## Image to 3D
 

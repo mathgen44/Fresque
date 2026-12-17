@@ -11,8 +11,9 @@ quantification et la gestion de la VRAM sont repris) :
     modèle distillé (« flow map ») sans guidage, en 4 à 16 étapes ;
   - VAE : celui de FLUX.2.
 
-Les LoRA, l'identité du visage, la morphologie et le détail du visage de Fresque sont
-propres à FLUX.2 : refusés ici avec un message clair.
+Les LoRA FLUX 3 s'appliquent comme ceux de FLUX.2 (crochets sur les couches). L'identité
+du visage, la morphologie et le détail du visage de Fresque sont propres à FLUX.2 :
+refusés ici avec un message clair.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ NEGATIVE_TOKENS = PAD_MULTIPLE
 
 CHAT_TEMPLATE = "<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n"
 
-FLUX2_ONLY = ("LoRA", "Identité du visage", "Morphologie", "Détail du visage")
+FLUX2_ONLY = ("Identité du visage", "Morphologie", "Détail du visage")
 
 
 class Flux2OnlyError(ValueError):
@@ -234,8 +235,6 @@ class Flux3Klein(Flux2Klein):
         """Même contrat que `Flux2Klein.denoise` ; renvoie les latents du VAE."""
         import torch
 
-        if loras:
-            raise flux2_only("LoRA")
         if identity is not None:
             raise flux2_only("Identité du visage")
         if width % 16 or height % 16:
@@ -244,6 +243,7 @@ class Flux3Klein(Flux2Klein):
         if images and self.residency:
             self.residency.evict("text_encoder")
         self._ensure("transformer")
+        self._apply_loras(loras)
         if images or init_image is not None:
             self._ensure("vae")
         if images:

@@ -321,7 +321,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         body_factory=lambda remover: _body_estimator(cfg, remover),
         mesh3d_factory=lambda: default_trellis(model_roots(cfg)),
         upscalers_provider=lambda: find_upscalers(model_roots(cfg)),
-        loras_provider=lambda: {n: f.path for n, f in lora.scan(model_roots(cfg)).items()
+        loras_provider=lambda: {n: f for n, f in lora.scan(model_roots(cfg)).items()
                                 if f.problem is None},
     )
     print(f"Worker {reg.name} → {worker.base} (rôles : {args.roles}"

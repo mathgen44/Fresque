@@ -153,7 +153,7 @@ models:
 
 - FLUX.2 Klein 4B et 9B, avec leurs encodeurs Qwen3 ;
 - FLUX 3 Image Klein (base et distillé), avec son encodeur Qwen3-VL 4B (voir ci-dessous) ;
-- les LoRA de FLUX.2 Klein (les LoKr ne sont pas pris en charge).
+- les LoRA de FLUX.2 Klein et de FLUX 3 Image Klein (les LoKr ne sont pas pris en charge).
 
 **Licences des modèles :** FLUX.2 Klein 4B est publié sous Apache 2.0. Klein 9B est sous une licence non commerciale, FLUX 3 Image Klein sous la FLUX Kommunity License. Consultez la fiche de chaque modèle sur Hugging Face avant d'utiliser ses images.
 
@@ -173,7 +173,9 @@ Le VAE est celui de FLUX.2, déjà présent. Fresque reconnaît le modèle à se
 
 Les fichiers ComfyUI FP8, NVFP4, INT8 (`int8_convrot`) et mixtes sont acceptés : ils sont décompressés, puis quantifiés à nouveau selon votre carte graphique (FP8 sur une RTX 5070 Ti).
 
-**Réservé à FLUX.2.** Les nœuds dont le titre se termine par **(FLUX.2)** ne fonctionnent qu'avec FLUX.2 Klein : **LoRA** (les LoRA FLUX.2 ne s'appliquent pas à FLUX 3), **Identité du visage**, **Morphologie** et **Détail du visage**. Avec un modèle FLUX 3, ils s'arrêtent tout de suite avec un message clair. Les autres nœuds (Format d'image, Composition multi-sujets, Essayage virtuel, Supprimer l'arrière-plan, Image vers 3D…) marchent avec les deux familles.
+**LoRA.** Les LoRA FLUX 3 passent par le nœud **LoRA (FLUX 3)**, ceux de FLUX.2 par **LoRA (FLUX.2)** : chaque nœud ne liste que les LoRA de sa famille, reconnus d'après les couches du fichier. Les fichiers entraînés avec ai-toolkit ou enregistrés par ComfyUI (noms de couches d'origine de BFL) et ceux de diffusers sont acceptés. Un LoRA utilisé avec un modèle de l'autre famille est refusé tout de suite avec un message clair.
+
+**Réservé à FLUX.2.** Les nœuds dont le titre se termine par **(FLUX.2)** ne fonctionnent qu'avec FLUX.2 Klein : **LoRA (FLUX.2)**, **Identité du visage**, **Morphologie** et **Détail du visage**. Avec un modèle FLUX 3, ils s'arrêtent tout de suite avec un message clair. Les autres nœuds (Format d'image, Composition multi-sujets, Essayage virtuel, Supprimer l'arrière-plan, Image vers 3D…) marchent avec les deux familles.
 
 Essais sur une RTX 5070 Ti (transformer en FP8) :
 
@@ -182,6 +184,7 @@ Essais sur une RTX 5070 Ti (transformer en FP8) :
 | Texte vers image, 768 × 768 | 7,5 s (16 étapes, guidage 1) | 25 s (28 étapes, guidage 3,5) |
 | Édition avec une image de référence, 768 × 768 | — | 36 s (28 étapes) |
 | Portrait 768 × 1024, puis Agrandissement ×2 avec raffinage 0,25 → 1536 × 2048 | 8,6 s + 27 s (raffinage en 6 étapes) | 25 s + 69 s (raffinage en 10 étapes) |
+| Texte vers image, 1024 × 768, sans puis avec un LoRA (rang 128, 258 couches) | 9,8 s → 11,3 s | — |
 
 Le workflow d'exemple *FLUX 3 portrait agrandi* (version distillée) enchaîne le portrait et l'agrandissement.
 
@@ -217,7 +220,8 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Nœud | Rôle |
 |---|---|
 | Modèle | Choisit le modèle (FLUX.2 Klein 4B / 9B ou FLUX 3 Image Klein, fichier ou Hugging Face) |
-| LoRA (FLUX.2) | Ajoute un LoRA avec une force (−4 … 4) ; plusieurs peuvent s'enchaîner |
+| LoRA (FLUX.2) | Ajoute un LoRA FLUX.2 avec une force (−4 … 4) ; plusieurs peuvent s'enchaîner |
+| LoRA (FLUX 3) | Pareil pour un LoRA FLUX 3 Image Klein |
 | Charger une image | Une image à utiliser comme référence |
 | Lot d'images | Plusieurs images ; la génération est refaite pour chacune |
 | Encodage du prompt | Prompt texte |
@@ -400,7 +404,7 @@ Ajouter un nœud **Lot d'images** et le relier là où l'on relierait une seule 
 ### LoRA
 
 1. Déposer le fichier dans `models/loras/`.
-2. Ajouter un nœud **LoRA** entre **Modèle** et le nœud d'encodage.
+2. Ajouter un nœud **LoRA (FLUX.2)** ou **LoRA (FLUX 3)**, selon le modèle, entre **Modèle** et le nœud d'encodage.
 3. Choisir le fichier (le premier LoRA trouvé est présélectionné) et régler la force. La liste se remplit dès que la machine a chargé son modèle, quelques secondes après le démarrage, sans recharger la page. Après avoir ajouté ou retiré un fichier pendant que Fresque tourne, cliquer sur **⟳ Modèles et LoRA** en haut du panneau des machines.
 
 Une force de 0 désactive le LoRA sans retirer le nœud.
@@ -411,7 +415,7 @@ Le LoRA est appliqué à la volée, sans modifier les poids du modèle :
 - changer de LoRA ou de force ne demande aucun rechargement ;
 - une image produite ensuite sans LoRA est identique, au pixel près, à celle du modèle d'origine.
 
-Un LoRA prévu pour l'autre modèle de base (4B ou 9B) est refusé avec un message clair.
+Un LoRA prévu pour un autre modèle de base (4B ou 9B, FLUX.2 ou FLUX 3) est refusé avec un message clair.
 
 ## Image vers 3D
 

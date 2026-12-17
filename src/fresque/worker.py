@@ -386,10 +386,16 @@ class Worker:
                 log.warning("modèles de super-résolution illisibles : %s", exc)
         if self.loras_provider is not None:
             try:
-                self._lora_paths = dict(self.loras_provider())
+                found = dict(self.loras_provider())
+                # {nom: chemin}, ou {nom: LoraFile} (chemin et famille de modèles).
+                self._lora_paths = {n: getattr(f, "path", f) for n, f in found.items()}
                 loras = sorted(self._lora_paths)
-                changed = changed or loras != sorted(self.reg.loras)
+                flux3 = sorted(n for n, f in found.items()
+                               if getattr(f, "family", "flux2") == "flux3")
+                changed = (changed or loras != sorted(self.reg.loras)
+                           or flux3 != sorted(self.reg.flux3_loras))
                 self.reg.loras = loras
+                self.reg.flux3_loras = flux3
             except Exception as exc:
                 log.warning("LoRA illisibles : %s", exc)
         return changed
@@ -443,6 +449,7 @@ class Worker:
             model=self.reg.model,
             models=self.reg.models if models_changed else None,
             loras=self.reg.loras if models_changed else None,
+            flux3_loras=self.reg.flux3_loras if models_changed else None,
             upscalers=self.reg.upscalers if models_changed else None,
             switch_s=self.reg.switch_s,
             plan=self.reg.plan or None,
@@ -638,7 +645,6 @@ class Worker:
                 if guide is not None:
                     kwargs["identity"] = guide
             if req.loras:
-                self._require_flux2("LoRA")
                 kwargs["loras"] = [(self._lora_path(s.name), s.strength)
                                    for s in req.loras] + kwargs.get("loras", [])
             latents = self.engine.denoise(

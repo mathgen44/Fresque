@@ -492,6 +492,15 @@ class Flux2Klein:
         timings.encode_s = time.perf_counter() - t0
         return embeds
 
+    def _apply_loras(self, loras) -> None:
+        """LoRA demandés appliqués au transformer (aucun : modèle d'origine)."""
+        if loras or self._loras is not None:
+            if self._loras is None:
+                from fresque.lora import LoraManager
+
+                self._loras = LoraManager(self.pipe.transformer, family=self.family)
+            self._loras.apply(list(loras or []))
+
     def denoise(self, embeds, *, width, height, steps, guidance, seed, timings: StageTimings,
                 progress=None, images=None, loras=None, identity=None, init_image=None,
                 strength: float = 1.0):
@@ -513,12 +522,7 @@ class Flux2Klein:
             # libère la place de l'encodeur, inutile pendant le débruitage.
             self.residency.evict("text_encoder")
         self._ensure("transformer")
-        if loras or self._loras is not None:
-            if self._loras is None:
-                from fresque.lora import LoraManager
-
-                self._loras = LoraManager(self.pipe.transformer)
-            self._loras.apply(list(loras or []))
+        self._apply_loras(loras)
         if images or identity is not None:
             self._ensure("vae")  # encodage des références, décodage du guidage
         if images:

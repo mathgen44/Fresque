@@ -224,8 +224,8 @@ def _image_params(required_prompt: bool) -> dict:
         "guidance": {"type": "number", "minimum": 0, "maximum": 20, "default": 1.0},
         "model": {"type": "string", "description": "Model name (see fresque_status); "
                   "default FLUX.2 Klein 4B. FLUX 3 Image Klein 'base' models need about "
-                  "50 steps and guidance 3.5 (distilled ones: 16 steps, guidance 1); "
-                  "LoRAs work with FLUX.2 only."},
+                  "50 steps and guidance 3.5 (distilled ones: 16 steps, guidance 1). "
+                  "A LoRA must match the model family (FLUX.2 or FLUX 3)."},
         "references": {"type": "array", "items": {"type": "string"}, "maxItems": 4,
                        "description": "Up to 4 reference images (local file paths): "
                        "edit an image, keep a character or a style. The prompt then says "

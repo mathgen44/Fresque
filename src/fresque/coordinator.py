@@ -294,6 +294,8 @@ class Coordinator:
             w.reg.models = hb.models
         if hb.loras is not None:
             w.reg.loras = hb.loras
+        if hb.flux3_loras is not None:
+            w.reg.flux3_loras = hb.flux3_loras
         if hb.upscalers is not None:
             w.reg.upscalers = hb.upscalers
         if hb.switch_s is not None:
@@ -979,9 +981,13 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
         served = sorted({m for w in coord.workers.values() if coord.alive(w) for m in w.models})
         served_loras = sorted({x for w in coord.workers.values() if coord.alive(w)
                                for x in w.reg.loras})
+        flux3_loras = {x for w in coord.workers.values() if coord.alive(w)
+                       for x in w.reg.flux3_loras}
         upscalers = sorted({x for w in coord.workers.values() if coord.alive(w)
                             for x in w.reg.upscalers})
-        return nodes.schema({"models": served or [nodes.DEFAULT_MODEL], "loras": served_loras,
+        return nodes.schema({"models": served or [nodes.DEFAULT_MODEL],
+                             "loras": [x for x in served_loras if x not in flux3_loras],
+                             "loras_flux3": [x for x in served_loras if x in flux3_loras],
                              "inputs": [u["id"] for u in uploads.list()],
                              "upscalers": [nodes.AUTO_UPSCALER, *upscalers]})
 

@@ -250,6 +250,7 @@ class WorkerRegistration(BaseModel):
     # Modèles présents sur la machine (catalogue) : chargés à la demande.
     models: list[str] = Field(default_factory=list)
     loras: list[str] = Field(default_factory=list)  # LoRA présents sur la machine
+    flux3_loras: list[str] = Field(default_factory=list)  # ceux d'entre eux pour FLUX 3
     # Réseaux de super-résolution présents (nœud « Agrandissement »).
     upscalers: list[str] = Field(default_factory=list)
     switch_s: float = 30.0  # durée estimée d'un changement de modèle
@@ -269,6 +270,7 @@ class Heartbeat(BaseModel):
     model: str | None = None  # modèle chargé (après un changement)
     models: list[str] | None = None  # modèles présents (si la liste a changé)
     loras: list[str] | None = None  # LoRA présents (si la liste a changé)
+    flux3_loras: list[str] | None = None  # ceux d'entre eux pour FLUX 3
     upscalers: list[str] | None = None  # réseaux de super-résolution (si la liste a changé)
     switch_s: float | None = None
     plan: str | None = None  # plan matériel du modèle chargé (change avec le modèle)

@@ -1,8 +1,11 @@
-"""LoRA pour FLUX.2 Klein : catalogue, lecture et application au transformer.
+"""LoRA pour FLUX.2 Klein et FLUX 3 Image Klein : catalogue, lecture et application au
+transformer.
 
 Les fichiers se déposent dans `models/loras/` (sous-dossiers permis), comme dans
-ComfyUI. Formats reconnus par diffusers : ComfyUI / ai-toolkit (`diffusion_model.`),
-kohya (`lora_unet_`), PEFT / diffusers (`transformer.`). Les LoKr ne sont pas pris en
+ComfyUI. FLUX.2 : formats reconnus par diffusers, ComfyUI / ai-toolkit
+(`diffusion_model.`), kohya (`lora_unet_`), PEFT / diffusers (`transformer.`).
+FLUX 3 : noms d'origine de BFL (`diffusion_model.content_mode_blocks…`, ComfyUI,
+ai-toolkit) ou de diffusers (`transformer.mode_blocks…`). Les LoKr ne sont pas pris en
 charge.
 
 Application : un crochet sur chaque couche linéaire visée ajoute
@@ -28,6 +31,14 @@ log = logging.getLogger("fresque.lora")
 LORA_DIRS = ("loras",)
 # Largeur du transformer (dimension des jetons) → modèle de base.
 BASES = {3072: "FLUX.2 Klein 4B", 4096: "FLUX.2 Klein 9B"}
+FLUX3_BASE = "FLUX 3 Image Klein"
+# Blocs propres au transformer de FLUX 3 (noms d'origine et noms diffusers).
+FLUX3_MARKERS = ("content_mode_blocks.", "txt_mode_blocks.", "mode_blocks.")
+
+
+def family_of_keys(keys) -> str:
+    """« flux3 » si les clés visent des blocs de FLUX 3, « flux2 » sinon."""
+    return "flux3" if any(m in k for k in keys for m in FLUX3_MARKERS) else "flux2"
 
 
 class LoraError(ValueError):
@@ -44,28 +55,32 @@ class LoraFile:
     base: str | None  # modèle de base déduit des dimensions, si reconnu
     rank: int | None
     problem: str | None = None  # raison pour laquelle le fichier est ignoré
+    family: str = "flux2"  # « flux2 » ou « flux3 » : modèles auxquels il s'applique
 
 
-def _inspect(path: Path) -> tuple[str | None, int | None, str | None]:
-    """(base, rang, problème) d'après l'en-tête safetensors, sans lire les poids."""
+def _inspect(path: Path) -> tuple[str | None, int | None, str | None, str]:
+    """(base, rang, problème, famille) d'après l'en-tête safetensors, sans lire les
+    poids."""
     try:
         header = cat.read_header(path)
     except (OSError, ValueError) as exc:
-        return None, None, f"illisible : {exc}"
+        return None, None, f"illisible : {exc}", "flux2"
     keys = list(header)
     if any(".lokr_" in k for k in keys):
-        return None, None, "LoKr non pris en charge"
+        return None, None, "LoKr non pris en charge", "flux2"
     downs = [(k, v) for k, v in header.items()
              if k.endswith((".lora_A.weight", ".lora_down.weight")) and "shape" in v]
     if not downs:
-        return None, None, "pas un LoRA (aucune matrice lora_A / lora_down)"
+        return None, None, "pas un LoRA (aucune matrice lora_A / lora_down)", "flux2"
     rank = int(downs[0][1]["shape"][0])
+    if family_of_keys(keys) == "flux3":
+        return FLUX3_BASE, rank, None, "flux3"
     # Largeur du modèle : entrée d'une projection d'attention (q, k, v, qkv).
     for key, info in downs:
         if any(part in key for part in ("to_q.", "to_k.", "qkv", "to_qkv_mlp_proj")):
             width = int(info["shape"][1])
-            return BASES.get(width, f"inconnu (largeur {width})"), rank, None
-    return None, rank, None
+            return BASES.get(width, f"inconnu (largeur {width})"), rank, None, "flux2"
+    return None, rank, None, "flux2"
 
 
 def scan(roots: list[Path]) -> dict[str, LoraFile]:
@@ -80,8 +95,8 @@ def scan(roots: list[Path]) -> dict[str, LoraFile]:
                 name = path.relative_to(directory).as_posix()
                 if name in found:
                     continue
-                base, rank, problem = _inspect(path)
-                found[name] = LoraFile(name, path, base, rank, problem)
+                base, rank, problem, family = _inspect(path)
+                found[name] = LoraFile(name, path, base, rank, problem, family)
     return found
 
 
@@ -100,8 +115,23 @@ class LoraWeights:
     layers: dict[str, tuple[object, object, float]]  # module → (A, B, échelle)
 
 
-def load(path: Path, name: str | None = None) -> LoraWeights:
+def load(path: Path, name: str | None = None, family: str = "flux2") -> LoraWeights:
+    """Matrices du LoRA pour un modèle de la famille `family` ; LoraError si le fichier
+    est prévu pour l'autre famille."""
     import torch
+
+    try:
+        keys = list(cat.read_header(path))
+    except (OSError, ValueError) as exc:
+        raise LoraError(f"{path.name} : lecture impossible ({exc})") from exc
+    found = family_of_keys(keys)
+    if found != family:
+        wanted, other = (("FLUX 3", "FLUX.2") if family == "flux3"
+                         else ("FLUX.2", "FLUX 3"))
+        raise LoraError(f"{path.name} : LoRA prévu pour {other}, inutilisable avec un "
+                        f"modèle {wanted} (nœud « LoRA ({other}) » avec un modèle {other})")
+    if family == "flux3":
+        return _load_flux3(path, name)
     from diffusers import Flux2KleinPipeline
 
     try:
@@ -142,6 +172,74 @@ def load(path: Path, name: str | None = None) -> LoraWeights:
     return LoraWeights(name or path.name, layers)
 
 
+def flux3_module_names(modules: list[str]) -> dict[str, str]:
+    """Noms d'origine (BFL / ComfyUI) des couches de FLUX 3 → noms diffusers."""
+    from diffusers.loaders.single_file_utils import (
+        convert_flux3_transformer_checkpoint_to_diffusers,
+    )
+
+    out = {}
+    for module in modules:
+        converted = convert_flux3_transformer_checkpoint_to_diffusers(
+            {f"{module}.weight": None})
+        if converted:
+            out[module] = next(iter(converted)).removesuffix(".weight")
+    return out
+
+
+def _load_flux3(path: Path, name: str | None) -> LoraWeights:
+    import torch
+    from safetensors.torch import load_file
+
+    try:
+        state = load_file(str(path))
+    except Exception as exc:
+        raise LoraError(f"{path.name} : lecture impossible ({exc})") from exc
+    # Formats kohya : lora_down / lora_up ; les autres : lora_A / lora_B.
+    pairs: dict[str, tuple] = {}
+    for key, a in state.items():
+        for down, up in ((".lora_A.weight", ".lora_B.weight"),
+                         (".lora_down.weight", ".lora_up.weight")):
+            if key.endswith(down):
+                module = key[: -len(down)]
+                b = state.get(module + up)
+                if b is not None:
+                    pairs[module] = (a, b, state.get(f"{module}.alpha"))
+    skipped = 0
+    original: dict[str, tuple[object, object, float]] = {}
+    for module, (a, b, alpha) in pairs.items():
+        for prefix in ("diffusion_model.", "transformer.", "model.diffusion_model."):
+            if module.startswith(prefix):
+                inner = module[len(prefix):]
+                break
+        else:
+            skipped += 1  # encodeur de texte ou format inconnu
+            continue
+        rank = a.shape[0]
+        scale = float(alpha) / rank if alpha is not None else 1.0
+        a = a.to(torch.bfloat16).contiguous()
+        b = b.to(torch.bfloat16).contiguous()
+        if inner.endswith(".qkv"):
+            # QKV fusionnés (ComfyUI) : une même matrice A, B en trois parts.
+            stem = inner.removesuffix("qkv")
+            for part, chunk in zip(("q_proj", "k_proj", "v_proj"),
+                                   torch.chunk(b, 3, dim=0), strict=True):
+                original[stem + part] = (a, chunk.contiguous(), scale)
+        else:
+            original[inner] = (a, b, scale)
+    if any(m.startswith(("mode_blocks.", "single_transformer_blocks."))
+           or ".attn.to_" in m for m in original):
+        layers = original  # déjà aux noms diffusers
+    else:
+        names = flux3_module_names(list(original))
+        layers = {names.get(m, m): v for m, v in original.items()}
+    if skipped:
+        log.warning("%s : %d couches hors transformer ignorées", path.name, skipped)
+    if not layers:
+        raise LoraError(f"{path.name} : aucune couche du transformer")
+    return LoraWeights(name or path.name, layers)
+
+
 # --- Application ------------------------------------------------------------------------
 
 
@@ -151,8 +249,9 @@ class LoraManager:
     `apply([(chemin, force), …])` ne refait rien si la liste n'a pas changé ; une liste
     vide retire tous les crochets (le modèle redevient exactement celui d'origine)."""
 
-    def __init__(self, transformer, max_cached: int = 4):
+    def __init__(self, transformer, max_cached: int = 4, family: str = "flux2"):
         self.transformer = transformer
+        self.family = family
         self._modules = dict(transformer.named_modules())
         self._cache: OrderedDict[Path, LoraWeights] = OrderedDict()
         self.max_cached = max_cached
@@ -163,7 +262,7 @@ class LoraManager:
         if path in self._cache:
             self._cache.move_to_end(path)
             return self._cache[path]
-        weights = load(path)
+        weights = load(path, family=self.family)
         self._check(weights)
         self._cache[path] = weights
         while len(self._cache) > self.max_cached:

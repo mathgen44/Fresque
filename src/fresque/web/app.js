@@ -1620,10 +1620,17 @@
     const model = findNode("LoadModel");
     const encode = findNode("EncodePrompt");
     if (!model || !encode) return;
-    for (const n of graph._nodes.filter((x) => x.fspec && x.fspec.type === "LoRA")) graph.remove(n);
-    const spec = schema.nodes.find((n) => n.type === "LoRA");
+    const types = ["LoRA", "LoRAFlux3"];
+    for (const n of graph._nodes.filter((x) => x.fspec && types.includes(x.fspec.type))) {
+      graph.remove(n);
+    }
+    // LoRA FLUX 3 : listés par le nœud « LoRA (FLUX 3) » ; les autres, par « LoRA (FLUX.2) ».
+    const flux3 = schema.nodes.find((n) => n.type === "LoRAFlux3");
+    const flux3Names = flux3 ? flux3.widgets.find((w) => w.name === "lora").options : [];
     let previous = model;
     loras.forEach((l, i) => {
+      const spec = schema.nodes.find((n) => n.type
+        === (flux3Names.includes(l.name) ? "LoRAFlux3" : "LoRA"));
       const node = LiteGraph.createNode(`${spec.category}/${spec.type}`);
       node.pos = [model.pos[0], model.pos[1] - 110 * (loras.length - i)];
       graph.add(node);
@@ -1884,7 +1891,7 @@
         const w = spec && spec.widgets.find((x) => x.name === name);
         return w ? w.options.filter(Boolean).length : 0;
       };
-      const loras = count("LoRA", "lora");
+      const loras = count("LoRA", "lora") + count("LoRAFlux3", "lora");
       let msg = `Listes à jour : ${count("LoadModel", "modele")} modèle(s), `
         + `${loras} LoRA`;
       if (fresh.late && fresh.late.length) msg += ` (sans réponse : ${fresh.late.join(", ")})`;

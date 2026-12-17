@@ -421,13 +421,28 @@ MAX_LORAS = 8
 
 
 @node("LoRA", title="LoRA (FLUX.2)", category="Modèles",
-      description="Applique un LoRA (dossier models/loras/) au modèle ; à enchaîner pour "
-                  "en combiner plusieurs. Force négative : effet inverse. FLUX.2 Klein "
-                  "seulement (les LoRA FLUX.2 ne vont pas sur FLUX 3).",
+      description="Applique un LoRA FLUX.2 (dossier models/loras/) au modèle ; à enchaîner "
+                  "pour en combiner plusieurs. Force négative : effet inverse. Modèles "
+                  "FLUX.2 Klein seulement : pour FLUX 3, nœud « LoRA (FLUX 3) ».",
       inputs={"modele": (MODEL, "modèle")}, outputs={"modele": (MODEL, "modèle")},
       widgets=[Combo("lora", "LoRA", "", dynamic_options="loras"),
                Float("force", "force", 1.0, -4.0, 4.0, 0.05)])
 def apply_lora(_id, modele: Model, lora, force):
+    return _add_lora(modele, lora, force)
+
+
+@node("LoRAFlux3", title="LoRA (FLUX 3)", category="Modèles",
+      description="Applique un LoRA FLUX 3 (dossier models/loras/) au modèle ; à enchaîner "
+                  "pour en combiner plusieurs. Force négative : effet inverse. Modèles "
+                  "FLUX 3 Image Klein seulement : pour FLUX.2, nœud « LoRA (FLUX.2) ».",
+      inputs={"modele": (MODEL, "modèle")}, outputs={"modele": (MODEL, "modèle")},
+      widgets=[Combo("lora", "LoRA", "", dynamic_options="loras_flux3"),
+               Float("force", "force", 1.0, -4.0, 4.0, 0.05)])
+def apply_lora_flux3(_id, modele: Model, lora, force):
+    return _add_lora(modele, lora, force)
+
+
+def _add_lora(modele: Model, lora, force):
     if not lora:
         raise ValueError("aucun LoRA choisi (déposer les fichiers dans models/loras/)")
     if force == 0:

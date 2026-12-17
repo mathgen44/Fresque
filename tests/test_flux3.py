@@ -78,7 +78,7 @@ def test_flux3_sans_qwen3_vl_signale(models):
 
 def test_flux2_reste_associe_a_qwen3(models):
     """Un Qwen3-VL de bonne taille ne trompe pas l'appariement de FLUX.2 (3 × taille)."""
-    from tests.test_catalog import _flux2_bfl
+    from test_catalog import _flux2_bfl
 
     _flux2_bfl(models / "diffusion_models" / "k.safetensors", txt=96)
     _qwen(models / "text_encoders" / "qwen3vl.safetensors", hidden=32)
@@ -140,13 +140,11 @@ def test_fonctions_flux2_refusees_clairement():
     check(type("E", (), {"supports_flux2_only": True})())  # FLUX.2 : rien à redire
 
 
-def test_denoise_flux3_refuse_lora_et_identite():
+def test_denoise_flux3_refuse_l_identite():
     engine = flux3_klein.Flux3Klein.__new__(flux3_klein.Flux3Klein)
-    for kwargs, what in (({"loras": [("x", 1.0)]}, "LoRA"),
-                         ({"identity": object()}, "Identité du visage")):
-        with pytest.raises(flux3_klein.Flux2OnlyError, match=what):
-            engine.denoise(None, width=512, height=512, steps=1, guidance=1, seed=0,
-                           timings=None, **kwargs)
+    with pytest.raises(flux3_klein.Flux2OnlyError, match="Identité du visage"):
+        engine.denoise(None, width=512, height=512, steps=1, guidance=1, seed=0,
+                       timings=None, identity=object())
 
 
 def test_titres_des_noeuds_propres_a_flux2():
