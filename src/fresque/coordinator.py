@@ -218,14 +218,16 @@ class Coordinator:
         )
 
     def image(self, job_id: str, step: StepKind | None = None) -> bytes:
-        """Image du job ; avec `step`, l'image intermédiaire de cette étape (`keep`)."""
+        """Image du job ; avec `step`, l'image intermédiaire de cette étape (`keep`,
+        `preview_steps`)."""
         job = self.job(job_id)
         if job.state != State.DONE:
             raise CoordinatorError(409, f"job {job_id} pas terminé ({job.state})")
         if step is None:
             return self.blobs[self._decode_task(job).output_blob]
         task = next((t for t in job.tasks if t.kind == step), None)
-        if step not in job.request.keep or task is None or task.output_blob not in self.blobs:
+        if (step not in job.request.keep and step not in job.request.preview_steps
+                or task is None or task.output_blob not in self.blobs):
             raise CoordinatorError(404, f"aucune image intermédiaire « {step} »")
         return self.blobs[task.output_blob]
 
@@ -461,7 +463,8 @@ class Coordinator:
             job.state, job.finished_at = State.DONE, self.clock()
             kept = (self._decode_task(job), self._mesh_task(job))
             for t in job.tasks:  # les intermédiaires ne servent plus
-                if t not in kept and t.kind not in job.request.keep:
+                if (t not in kept and t.kind not in job.request.keep
+                        and t.kind not in job.request.preview_steps):
                     self.blobs.pop(t.output_blob, None)
             job.finished.set()
             self._job_ended(job)

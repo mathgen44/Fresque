@@ -110,11 +110,23 @@
       FresqueNode.prototype.onDrawBackground = drawImages;
       FresqueNode.prototype.onDblClick = openImage;
       if (isBatchNode(spec)) FresqueNode.prototype.onMouseDown = batchMouseDown;
+      FresqueNode.prototype.onConnectionsChange = function () { syncLinkedWidgets(this); };
       FresqueNode.prototype.onRemoved = function () {
         for (const w of Object.values(this.fwidgets)) if (w.el) w.el.remove();
       };
       LiteGraph.registerNodeType(`${spec.category}/${spec.type}`, FresqueNode);
     }
+  }
+
+  /** Entrée reliée qui porte le nom d'un widget (largeur venue d'un Format d'image…) :
+   *  elle le remplace, le widget est grisé. */
+  function syncLinkedWidgets(node) {
+    if (!node.fspec) return;
+    for (const slot of node.inputs || []) {
+      const widget = node.fwidgets[slot.name];
+      if (widget) widget.disabled = slot.link != null;
+    }
+    node.setDirtyCanvas(true, true);
   }
 
   /** Largeur pour que libellé et valeur des listes et champs texte ne se chevauchent pas. */
@@ -501,6 +513,7 @@
     const upload = isUploadNode(this.fspec);
     if (this.fspec.step === "analyze") return drawAnalyses(this, ctx);
     if (isBatchNode(this.fspec)) return drawBatch(this, ctx);
+    if (this.fspec.type === "ImageFormat") return drawFormat(this, ctx);
     const intermediate = !this.fspec.terminal && !upload;
     if (intermediate && !(this.fimages && this.fimages.length)) return;
     const top = (this.widgets ? this.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 16;
@@ -554,6 +567,22 @@
       ctx.font = "11px system-ui, sans-serif";
       ctx.fillText(`${this.fimages.length} images`, 18, top + 17);
     }
+  }
+
+  /** Dimensions choisies, sous les réglages du Format d'image. */
+  function drawFormat(node, ctx) {
+    const f = node.fwidgets.format, t = node.fwidgets.taille;
+    const dims = f && t && schema.formats && schema.formats[`${f.value}|${t.value}`];
+    if (!dims) return;
+    // Sous le dernier widget (LiteGraph note sa position au dessin).
+    const last = node.widgets && node.widgets[node.widgets.length - 1];
+    if (!last || last.last_y == null) return;
+    const top = last.last_y + LiteGraph.NODE_WIDGET_HEIGHT + 14;
+    if (node.size[1] < top + 22) { node.size[1] = top + 22; node.setDirtyCanvas(true, true); }
+    ctx.fillStyle = "#c8ccd4";
+    ctx.font = "12px system-ui, sans-serif";
+    const mpx = (dims[0] * dims[1] / 1e6).toFixed(2).replace(".", ",");
+    ctx.fillText(`${dims[0]} × ${dims[1]} px (${mpx} Mpx)`, 10, top + 6);
   }
 
   function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
@@ -820,6 +849,16 @@
             widget.value = widget.value === false || widget.value === 0 ? "fixe" : w.options[0];
           }
         }
+      }
+      // Entrées ajoutées depuis l'enregistrement du workflow (ex. largeur et hauteur du
+      // Débruitage) : ajoutées à la fin, les liens existants ne bougent pas.
+      if (node.fspec) {
+        for (const port of node.fspec.inputs) {
+          if (!(node.inputs || []).some((slot) => slot.name === port.name)) {
+            node.addInput(port.name, port.type, { label: port.label });
+          }
+        }
+        syncLinkedWidgets(node);
       }
       // Libellés des entrées et sorties : ceux de la version actuelle (ils peuvent avoir
       // été renommés depuis l'enregistrement du workflow).

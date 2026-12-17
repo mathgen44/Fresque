@@ -30,9 +30,10 @@ LATENT = "LATENT"
 IMAGE = "IMAGE"
 REFERENCE = "REFERENCE"  # image de référence (édition, multi-référence)
 MESH = "MESH"  # modèle 3D texturé (GLB)
+INT = "INT"  # nombre entier (ex. largeur et hauteur du nœud « Format d'image »)
 
 TYPE_COLORS = {MODEL: "#b39ddb", CONDITIONING: "#ffcc80", LATENT: "#f48fb1", IMAGE: "#80cbc4",
-               REFERENCE: "#a5d6a7", MESH: "#90caf9"}
+               REFERENCE: "#a5d6a7", MESH: "#90caf9", INT: "#e0e0e0"}
 
 # Une entrée « référence » accepte aussi une image produite (sortie d'un Décodage VAE) :
 # la génération qui l'utilise attend alors cette image (passes successives).
@@ -157,6 +158,8 @@ class NodeSpec:
     step: StepKind | None
     build: Callable[..., Any]
     terminal: bool = False  # produit des résultats (point de départ de la compilation)
+    # Affiche l'image sans l'enregistrer, et la laisse passer (nœud « Aperçu de l'image »).
+    preview: bool = False
 
     def schema(self, dynamic: dict[str, list[str]]) -> dict:
         def widget(w: Widget) -> dict:
@@ -177,7 +180,7 @@ class NodeSpec:
         return {
             "type": self.type, "title": self.title, "category": self.category,
             "description": self.description, "step": self.step.value if self.step else None,
-            "terminal": self.terminal,
+            "terminal": self.terminal, "preview": self.preview,
             "inputs": [{"name": p.name, "type": ",".join(p.types),
                         "label": p.label, "optional": p.optional} for p in self.inputs],
             "outputs": [{"name": p.name, "type": p.type, "label": p.label} for p in self.outputs],
@@ -192,11 +195,13 @@ def node(type_: str, *, title: str, category: str, description: str = "",
          inputs: dict[str, tuple] | None = None,
          outputs: dict[str, tuple[str, str]] | None = None,
          widgets: list[Widget] | None = None, step: StepKind | None = None,
-         terminal: bool = False):
+         terminal: bool = False, preview: bool = False):
     """Déclare un nœud. `inputs` / `outputs` : {nom: (type, libellé)}, ou pour une
     entrée facultative (type, libellé, True) ; en 4e position, les types acceptés.
     La fonction décorée reçoit les entrées (None si non reliée) et les widgets par nom
-    et renvoie un dict de sorties."""
+    et renvoie un dict de sorties. Une entrée qui porte le nom d'un widget le remplace
+    quand elle est reliée (ex. largeur venue d'un « Format d'image ») ; si la fonction
+    a un paramètre `linked`, elle reçoit le nom de ces widgets reliés."""
 
     def register(fn):
         if type_ in REGISTRY:
@@ -205,7 +210,8 @@ def node(type_: str, *, title: str, category: str, description: str = "",
             type=type_, title=title, category=category, description=description,
             inputs=[Port(n, *spec) for n, spec in (inputs or {}).items()],
             outputs=[Port(n, t, lbl) for n, (t, lbl) in (outputs or {}).items()],
-            widgets=list(widgets or []), step=step, build=fn, terminal=terminal,
+            widgets=list(widgets or []), step=step, build=fn,
+            terminal=terminal or preview, preview=preview,
         )
         return fn
 
@@ -217,6 +223,8 @@ def schema(dynamic: dict[str, list[str]] | None = None) -> dict:
     return {
         "types": TYPE_COLORS,
         "nodes": [spec.schema(dynamic) for spec in REGISTRY.values()],
+        "formats": {f"{name}|{size}": list(image_format(name, size))
+                    for name in FORMATS for size in FORMAT_SIZES},
     }
 
 
@@ -376,16 +384,20 @@ class Output:
     prefix: str = ""
     batch_node: str | None = None  # « Lot d'images » en amont : avancement du lot
     image: Image | None = None  # image produite par ces demandes
-    # Passe suivante : une référence est une image produite par une autre génération.
-    # Les demandes sont alors des modèles, lancés une fois par image de `source`, avec
-    # cette image à la place `source_slot` de `images` (et sa taille si `fit_source`).
-    source: Image | None = None
-    source_slot: int | None = 0  # None : l'image ne sert pas de référence au débruitage
+    # Passe suivante : des références sont des images produites par d'autres
+    # générations (`sources`). Les demandes sont alors des modèles, lancés une fois par
+    # combinaison d'images de ces sources, avec chacune à sa place dans `images`
+    # (`source_slots` : place → numéro de la source), et la taille de celle de la
+    # place 0 si `fit_source`.
+    sources: tuple[Image, ...] = ()
+    source_slots: dict[int, int] = field(default_factory=dict)
     fit_source: bool = False
-    # Autres champs de la demande remplis par cette image : "identity" (Identité du
-    # visage), "face_reference" (Analyse des visages), "face_detail" (Détail du visage).
-    source_fields: tuple[str, ...] = ()
+    # Autres champs de la demande remplis par ces images : "identity" (Identité du
+    # visage), "face_reference" (Analyse des visages), "face_detail" (Détail du visage),
+    # "morphology", "morphology_pose" → numéro de la source.
+    source_fields: dict[str, int] = field(default_factory=dict)
     intermediate: bool = False  # étape sans « Enregistrer l'image » (passe précédente)
+    preview: bool = False  # « Aperçu de l'image » : affichée, jamais enregistrée
 
 
 # --- Nœuds de base -------------------------------------------------------------------
@@ -485,9 +497,12 @@ def encode_prompt(_id, modele: Model, prompt: str):
 
 
 @node("Denoise", title="Débruitage", category="Génération",
-      description="Génère les latents à partir du conditionnement.",
+      description="Génère les latents à partir du conditionnement. Largeur et hauteur "
+                  "peuvent venir d'un « Format d'image » (entrées du même nom) : elles "
+                  "l'emportent alors sur la taille de la référence.",
       inputs={"conditionnement": (CONDITIONING, "conditionnement"),
-              **{f"reference_{i}": (REFERENCE, f"référence {i}", True) for i in range(1, 5)}},
+              **{f"reference_{i}": (REFERENCE, f"référence {i}", True) for i in range(1, 5)},
+              "largeur": (INT, "largeur", True), "hauteur": (INT, "hauteur", True)},
       outputs={"latent": (LATENT, "latents")},
       widgets=[
           Int("largeur", "largeur", 1024, 256, 2048, 16),
@@ -503,7 +518,9 @@ def encode_prompt(_id, modele: Model, prompt: str):
       step=StepKind.DENOISE)
 def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidage, graine,
             graine_mode, images, taille_reference, reference_1=None, reference_2=None,
-            reference_3=None, reference_4=None):  # graine_mode : géré par l'éditeur
+            reference_3=None, reference_4=None, linked=frozenset()):
+    # graine_mode : géré par l'éditeur. `linked` : largeur et hauteur reliées (Format
+    # d'image), qui l'emportent sur la taille de la référence.
     # Les images citées par le prompt d'abord (leur numéro est celui du prompt).
     refs = conditionnement.references + tuple(
         r for r in (reference_1, reference_2, reference_3, reference_4) if r)
@@ -517,10 +534,11 @@ def denoise(_id, conditionnement: Conditioning, largeur, hauteur, etapes, guidag
                                     "deux", morph)) if used]
         raise ValueError(f"au plus {limit} autres images de référence"
                          + (f" ({' ; '.join(notes)})" if notes else ""))
-    fit = bool(refs and taille_reference)
+    imposed = bool({"largeur", "hauteur"} & linked)  # taille venue d'un nœud relié
+    fit = bool(refs and taille_reference and not imposed)
     if morph is not None:  # cadrage : celui de la photo de pose, s'il y en a une
         fit = False
-        if taille_reference and morph.pose is not None:
+        if taille_reference and not imposed and morph.pose is not None:
             largeur, hauteur = reference_size(morph.pose)
     elif fit:  # édition : même cadrage que l'image de départ
         largeur, hauteur = reference_size(refs[0])
@@ -597,6 +615,51 @@ def morphology(_id, conditionnement: Conditioning, personne: Reference, force, a
       step=StepKind.DECODE)
 def decode_vae(_id, latent: Latent):
     return {"image": Image(latent, _id)}
+
+
+# --- Format d'image ----------------------------------------------------------------------
+
+# Dimensions pour FLUX.2 Klein : multiples de 16, au format horizontal (largeur, hauteur).
+# « ~1 Mpx » est la taille d'entraînement du modèle, le meilleur compromis ; « ~0,5 Mpx »
+# va environ deux fois plus vite ; « ~2 Mpx » donne plus de détails, plus lentement.
+FORMAT_SIZES = ("~1 Mpx (conseillé)", "~0,5 Mpx (rapide)", "~2 Mpx (lent)")
+_FORMAT_TABLE = {
+    "1:1": ((1024, 1024), (768, 768), (1408, 1408)),
+    "5:4": ((1120, 896), (800, 640), (1600, 1280)),
+    "4:3": ((1152, 864), (832, 624), (1664, 1248)),
+    "3:2": ((1248, 832), (864, 576), (1728, 1152)),
+    "16:9": ((1360, 768), (960, 544), (1920, 1088)),
+    "2:1": ((1440, 720), (1024, 512), (2048, 1024)),
+    "21:9": ((1568, 672), (1120, 480), (2016, 864)),
+}
+FORMATS = ("1:1 carré",
+           *(f"{r} horizontal" for r in _FORMAT_TABLE if r != "1:1"),
+           *(f"{':'.join(reversed(r.split(':')))} vertical" for r in _FORMAT_TABLE
+             if r != "1:1"))
+
+
+def image_format(name: str, size: str) -> tuple[int, int]:
+    """(largeur, hauteur) d'un format : « 16:9 horizontal », « 9:16 vertical »…"""
+    ratio, orientation = name.split(" ", 1)
+    if orientation == "vertical":
+        ratio = ":".join(reversed(ratio.split(":")))
+    w, h = _FORMAT_TABLE[ratio][FORMAT_SIZES.index(size)]
+    return (h, w) if orientation == "vertical" else (w, h)
+
+
+@node("ImageFormat", title="Format d'image", category="Entrées",
+      description="Dimensions prêtes pour FLUX.2 Klein (multiples de 16) : carré, "
+                  "horizontal ou vertical, aux proportions usuelles. Relier largeur et "
+                  "hauteur aux entrées du même nom d'un Débruitage : elles l'emportent "
+                  "sur ses réglages et sur la taille de la référence. ~1 Mpx : taille "
+                  "conseillée ; ~0,5 Mpx : environ deux fois plus rapide ; ~2 Mpx : plus "
+                  "de détails, plus lent.",
+      outputs={"largeur": (INT, "largeur"), "hauteur": (INT, "hauteur")},
+      widgets=[Combo("format", "format", "1:1 carré", FORMATS),
+               Combo("taille", "taille", FORMAT_SIZES[0], FORMAT_SIZES)])
+def image_format_node(_id, format, taille):  # noqa: A002
+    largeur, hauteur = image_format(format, taille)
+    return {"largeur": largeur, "hauteur": hauteur}
 
 
 # --- Compositions et essayage (multi-référence) ----------------------------------------
@@ -886,6 +949,25 @@ def save_image(_id, image: Image, prefixe):
     return image_output(image, prefixe)
 
 
+@node("PreviewImage", title="Aperçu de l'image", category="Sorties",
+      description="Affiche l'image d'une étape (sortie d'un Décodage VAE, d'une retouche…) "
+                  "sans l'enregistrer dans la galerie, et la laisse passer vers la suite : "
+                  "par exemple pour voir les images d'une première passe. Seul au bout "
+                  "d'une chaîne, il lance la génération sans rien enregistrer.",
+      inputs={"image": (IMAGE, "image")}, outputs={"image": (IMAGE, "image")},
+      preview=True)
+def preview_image(_id, image: Image):
+    return {"image": image}
+
+
+def preview_output(image: Image) -> Output:
+    """Demandes qui produisent l'image d'un « Aperçu de l'image » (non enregistrée)."""
+    out = image_output(image, "apercu")
+    out.requests = [r.model_copy(update={"save": False}) for r in out.requests]
+    out.preview = True
+    return out
+
+
 def image_output(image: Image, prefixe: str) -> Output:
     """Demandes de génération qui produisent `image` (ou son modèle 3D)."""
     lat = image.latent
@@ -900,19 +982,21 @@ def image_output(image: Image, prefixe: str) -> Output:
     cond = lat.conditioning
     ident = cond.identity
     morph = cond.morphology
-    sources = [i for i, r in enumerate(lat.references) if r.source is not None]
-    # Image produite (passe précédente : génération, détourage…) servant de référence ou
-    # de visage de référence : une seule par génération, éventuellement à plusieurs
-    # endroits.
+    # Images produites (passes précédentes : génération, détourage…) servant de
+    # références ou de visage de référence, une même image pouvant servir à plusieurs
+    # endroits. La génération attend qu'elles soient toutes prêtes.
+    produced: dict[Image, int] = {}
+
+    def source_index(ref: Reference) -> int:
+        return produced.setdefault(replace(ref.source, faces=None), len(produced))
+
+    slots = {i: source_index(r) for i, r in enumerate(lat.references) if r.source is not None}
     fields = {"identity": ident.reference if ident else None,
               "morphology": morph.person if morph else None,
               "morphology_pose": morph.pose if morph else None,
               "face_reference": face_ref, "face_detail": detail_ref}
-    fields = {k: r for k, r in fields.items() if r is not None and r.source is not None}
-    produced = {replace(r.source, faces=None) for r in
-                [*(lat.references[i] for i in sources), *fields.values()]}
-    if len(sources) > 1 or len(produced) > 1:
-        raise ValueError("une seule image produite en référence par génération")
+    fields = {k: source_index(r) for k, r in fields.items()
+              if r is not None and r.source is not None}
     if produced and batch_node is not None:
         raise ValueError("une image produite et un « Lot d'images » ne peuvent pas servir "
                          "de références à la même génération (relier le lot à la passe "
@@ -965,10 +1049,9 @@ def image_output(image: Image, prefixe: str) -> Output:
                   StepKind.DECODE: image.node_id, **_extra_steps(image)}
     return Output(requests=requests, step_nodes=step_nodes, prefix=prefixe,
                   batch_node=batch_node, image=image,
-                  source=next(iter(produced)) if produced else None,
-                  source_slot=sources[0] if sources else None,
-                  fit_source=bool(sources and lat.fit_reference and sources[0] == 0),
-                  source_fields=tuple(fields))
+                  sources=tuple(produced), source_slots=slots,
+                  fit_source=bool(0 in slots and lat.fit_reference),
+                  source_fields=fields)
 
 
 # --- 3D ----------------------------------------------------------------------------------

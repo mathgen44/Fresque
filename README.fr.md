@@ -20,6 +20,8 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Édition d'images et références** : modifier une image selon une consigne (« la même scène en hiver »), ou combiner jusqu'à 4 images dans un prompt.
 - **Traitement par lot** : mettre une série de photos dans un nœud *Lot d'images*, elles sont toutes modifiées de la même façon, l'une après l'autre.
 - **Charge des machines en direct** : CPU, RAM, GPU et VRAM de chaque machine, avec un court historique, mis à jour pendant la génération.
+- **Débruitages en chaîne** : générer plusieurs images, chacune avec son modèle et ses LoRA, puis les passer en références à un autre débruitage qui les assemble ou les retouche ; le nœud **Aperçu de l'image** montre les images intermédiaires sans les enregistrer.
+- **Format d'image** : des dimensions prêtes pour FLUX.2 Klein (carré, horizontal, vertical ; 1:1 à 21:9), à relier au Débruitage.
 - **Composition multi-sujets** et **essayage virtuel** : des nœuds prêts à l'emploi qui numérotent vos images dans le prompt à votre place.
 - **LoRA** :
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
@@ -173,6 +175,7 @@ Exemples dans `workflows/` (menu **Ouvrir…**) :
 - *Composition multi-sujets* : jusqu'à quatre sujets dans une nouvelle scène.
 - *Objet 3D* : texte → image → modèle 3D texturé (GLB), prêt à lancer.
 - *Objet 3D deux vues* : choisir une photo de face d'un objet ; Fresque en génère la vue de dos, puis construit le modèle 3D à partir des deux.
+- *Assemblage de deux générations* : un chat (Klein 4B) et un chapeau (Klein 9B + LoRA), vus dans deux **Aperçus de l'image**, puis réunis par un troisième débruitage (Klein 9B) au **Format d'image** 4:3.
 
 Pour ajouter une image : bouton **Envoyer une image…** d'un nœud *Charger une image*, déposer un fichier sur le canevas, coller (Ctrl+V), ou glisser une vignette des images récentes.
 
@@ -189,13 +192,15 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Encodage du prompt | Prompt texte |
 | Composition multi-sujets | 1 à 4 sujets + description de la scène |
 | Essayage virtuel | Personne + 1 ou 2 vêtements, en image ou seulement décrits, + consignes |
-| Débruitage | Taille, étapes, guidage, graine, jusqu'à 4 références |
+| Format d'image | Largeur et hauteur prêtes pour Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, horizontal ou vertical ; ~1, ~0,5 ou ~2 Mpx) |
+| Débruitage | Taille (réglée ou reliée à un Format d'image), étapes, guidage, graine, jusqu'à 4 références |
 | Décodage VAE | Latents → image |
 | Identité du visage | Visage d'une photo repris pendant le débruitage (gros plan + guidage), force réglable |
 | Détail du visage | Visage régénéré en gros plan, avec un visage de référence facultatif |
 | Agrandissement | Image générée ou chargée agrandie ×1,5, ×2 ou ×4 (super-résolution, raffinage facultatif) |
 | Supprimer l'arrière-plan | Image générée ou chargée → PNG transparent |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
+| Aperçu de l'image | Affiche l'image d'une étape sans l'enregistrer, et la laisse passer vers la suite |
 | Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
 
 **Essayage virtuel ou Débruitage avec références ?** Les deux envoient les mêmes images au modèle. L'essayage rédige en plus le prompt à votre place : il numérote les images (« la personne de l'image 1 porte la veste de l'image 2 ») et demande de garder le visage, la pose et le décor. Un vêtement peut venir d'une image, reproduite à l'identique, ou de sa seule description si aucune image n'est reliée ; seule la personne est obligatoire. Avec un simple Débruitage, c'est à vous d'écrire ce prompt.
@@ -206,7 +211,23 @@ Une entrée **référence** accepte aussi la sortie *image* d'un **Décodage VAE
 
 - Le traitement se fait **image après image, de bout en bout** : la première image passe toutes les étapes avant que la deuxième ne commence. Par exemple, un **Lot d'images** relié à **Supprimer l'arrière-plan**, puis au **Débruitage**, enchaîne détourage, génération, puis l'image suivante. Avec 2 images en première passe et 1 en seconde, on obtient 2 images finales.
 - Les images de la première passe ne sont **pas enregistrées** dans `outputs/`. Elles s'affichent en aperçu dans le nœud qui les produit (par exemple **Supprimer l'arrière-plan**), et le fichier temporaire qui sert à la passe suivante est supprimé à la fin. Pour les garder, reliez aussi ce nœud à un **Enregistrer l'image** : elles ne sont produites qu'une fois.
-- Une seule image produite en référence par génération, et pas en même temps qu'un **Lot d'images** : relier plutôt le lot à la première passe.
+- Une génération peut recevoir **plusieurs images produites** (jusqu'à 4 références) : elle attend qu'elles soient toutes prêtes. Chaque combinaison est générée une fois : 2 images d'une passe et 2 d'une autre donnent 4 assemblages. Une image produite ne va pas avec un **Lot d'images** dans la même génération : relier plutôt le lot à la première passe.
+- Chaque passe garde **son modèle et ses LoRA** : plusieurs nœuds **Modèle** peuvent coexister dans un graphe (par exemple Klein 4B pour une esquisse rapide, Klein 9B avec un LoRA pour la suite). Le worker change de modèle entre les étapes au besoin (quelques dizaines de secondes à chaque changement).
+
+**Exemple : assembler deux générations.** Deux chaînes *Modèle → Encodage → Débruitage → Décodage VAE* produisent chacune une image (un chat, un chapeau). Leurs sorties *image* vont aux entrées **référence 1** et **référence 2** d'un troisième **Débruitage**, dont le prompt les cite (« le chat de l'image 1 porte le chapeau de l'image 2 »). Seule l'image finale passe par **Enregistrer l'image**. Voir le workflow *Assemblage de deux générations*.
+
+### Aperçu de l'image
+
+Le nœud **Aperçu de l'image** affiche l'image qu'on lui relie (sortie d'un **Décodage VAE**, d'une retouche…) sans l'enregistrer dans `outputs/` ni dans la galerie. Sa sortie laisse passer la même image vers la suite (référence d'un autre débruitage, retouche, enregistrement).
+
+- Il ne refait jamais une image : s'il montre l'image d'une passe, ou une étape d'une génération avant sa retouche (par exemple avant un **Agrandissement**), il prend celle de la génération qui la produit déjà.
+- Seul au bout d'une chaîne, il lance la génération sans rien enregistrer : pratique pour essayer un prompt.
+
+### Format d'image
+
+Le nœud **Format d'image** donne une largeur et une hauteur prêtes pour FLUX.2 Klein : multiples de 16, aux proportions usuelles (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9), en horizontal ou en vertical (3:4, 2:3, 9:16…). Trois tailles : **~1 Mpx** (conseillée, la taille d'entraînement du modèle, ex. 1360 × 768 en 16:9), **~0,5 Mpx** (environ deux fois plus rapide) et **~2 Mpx** (plus de détails, plus lent). Les dimensions choisies s'affichent sous les réglages.
+
+Reliez ses sorties **largeur** et **hauteur** aux entrées du même nom d'un **Débruitage** : ses champs largeur et hauteur sont alors grisés, et la taille reliée l'emporte aussi sur l'option *taille de la référence*. Un même Format peut alimenter plusieurs débruitages.
 
 ### Identité du visage
 

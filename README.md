@@ -23,6 +23,8 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Image editing and references**: edit an image from an instruction (“the same scene in winter”), or combine up to 4 images in one prompt.
 - **Batch processing**: put a series of photos in an *image batch* node and they are all edited the same way, one after another.
 - **Live machine load**: CPU, RAM, GPU and VRAM of each machine, with a short history, updated while you generate.
+- **Chained denoising**: generate several images, each with its own model and LoRAs, then pass them as references to another denoise that combines or edits them; the **Aperçu de l'image** (image preview) node shows the intermediate images without saving them.
+- **Image format**: sizes ready for FLUX.2 Klein (square, landscape, portrait; 1:1 to 21:9), to connect to the Denoise node.
 - **Multi-subject composition** and **virtual try-on**: ready-made nodes that number your images in the prompt for you.
 - **LoRA** support:
   - drop `.safetensors` files into `models/loras/`;
@@ -176,6 +178,7 @@ Examples in `workflows/` (open them with **Ouvrir…**):
 - *Composition multi-sujets*: up to four subjects in a new scene.
 - *Objet 3D*: text → image → textured 3D model (GLB), ready to run.
 - *Objet 3D deux vues* (two views): choose a front photo of an object; Fresque generates its back view, then builds the 3D model from both.
+- *Assemblage de deux générations* (combining two generations): a cat (Klein 4B) and a hat (Klein 9B + LoRA), shown in two **Aperçu de l'image** (image preview) nodes, then combined by a third denoise (Klein 9B) at a 4:3 **Format d'image** (image format).
 
 To add an image: click **Envoyer une image…** on a *Charger une image* node, drop a file on the canvas, paste with Ctrl+V, or drag a thumbnail from the recent images.
 
@@ -192,13 +195,15 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Encodage du prompt | Encode prompt | Text prompt |
 | Composition multi-sujets | Multi-subject composition | 1–4 subjects + scene description |
 | Essayage virtuel | Virtual try-on | Person + 1–2 garments, as images or only described, + instructions |
-| Débruitage | Denoise | Size, steps, guidance, seed, up to 4 references |
+| Format d'image | Image format | Width and height ready for Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, landscape or portrait; ~1, ~0.5 or ~2 MP) |
+| Débruitage | Denoise | Size (set, or connected to an image format), steps, guidance, seed, up to 4 references |
 | Décodage VAE | Decode | Latents → image |
 | Identité du visage | Face identity | Face of a photo kept during denoising (close-up + guidance), adjustable strength |
 | Détail du visage | Face detail | Face regenerated as a close-up, optional reference face |
 | Agrandissement | Upscale | Generated or loaded image enlarged ×1.5, ×2 or ×4 (super-resolution, optional refinement) |
 | Supprimer l'arrière-plan | Remove background | Generated or loaded image → transparent PNG |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
+| Aperçu de l'image | Preview image | Shows the image of a step without saving it, and passes it on |
 | Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
 
 **Virtual try-on or Denoise with references?** Both send the same images to the model. The try-on node also writes the prompt for you: it numbers the images (“the person from image 1 wearing the jacket from image 2”) and asks to keep the face, pose and background. A garment can come from an image, copied exactly, or only from its description when no image is connected; only the person is required. With a plain Débruitage node, you write that prompt yourself.
@@ -209,7 +214,23 @@ A **référence** (reference) input also accepts the *image* output of a **Déco
 
 - Processing goes **one image after another, end to end**: the first image goes through every step before the second one starts. For example, a **Lot d'images** (image batch) connected to **Supprimer l'arrière-plan** (remove background), then to **Débruitage** (denoise), chains cut-out, generation, then the next image. With 2 images in the first pass and 1 in the second, you get 2 final images.
 - The first pass's images are **not saved** in `outputs/`. They show as a preview in the node that produces them (for example **Supprimer l'arrière-plan**), and the temporary file used by the next pass is deleted at the end. To keep them, also connect that node to an **Enregistrer l'image** (save image) node: they are generated only once.
-- Only one generated image as a reference per generation, and not together with a **Lot d'images** (image batch) node: connect the batch to the first pass instead.
+- A generation can take **several generated images** (up to 4 references): it waits until they are all ready. Each combination is generated once: 2 images from one pass and 2 from another give 4 combined images. A generated image does not go with a **Lot d'images** (image batch) node in the same generation: connect the batch to the first pass instead.
+- Each pass keeps **its own model and LoRAs**: several **Modèle** nodes can live in one graph (for example Klein 4B for a quick draft, Klein 9B with a LoRA afterwards). The worker switches models between steps when needed (a few tens of seconds per switch).
+
+**Example: combining two generations.** Two *Modèle → Encodage → Débruitage → Décodage VAE* chains each produce an image (a cat, a hat). Their *image* outputs go to the **référence 1** and **référence 2** inputs of a third **Débruitage**, whose prompt cites them (“the cat from image 1 wearing the hat from image 2”). Only the final image goes through **Enregistrer l'image**. See the *Assemblage de deux générations* workflow.
+
+### Image preview
+
+The **Aperçu de l'image** (image preview) node shows the image connected to it (output of a **Décodage VAE**, of a retouch…) without saving it to `outputs/` or the gallery. Its output passes the same image on (reference of another denoise, retouch, save).
+
+- It never generates an image twice: when it shows the image of a pass, or a step of a generation before its retouch (for example before an **Agrandissement**/upscale), it takes it from the generation that already produces it.
+- Alone at the end of a chain, it runs the generation without saving anything: handy to try a prompt.
+
+### Image format
+
+The **Format d'image** (image format) node gives a width and a height ready for FLUX.2 Klein: multiples of 16, in common proportions (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9), landscape or portrait (3:4, 2:3, 9:16…). Three sizes: **~1 MP** (recommended, the model's training size, e.g. 1360 × 768 at 16:9), **~0.5 MP** (about twice as fast) and **~2 MP** (more detail, slower). The chosen size is shown under the settings.
+
+Connect its **largeur** (width) and **hauteur** (height) outputs to the inputs of the same name on a **Débruitage** node: its width and height fields are then greyed out, and the connected size also overrides the *taille de la référence* (reference size) option. One format node can feed several denoise nodes.
 
 ### Face identity
 

@@ -203,6 +203,9 @@ class GenerateRequest(BaseModel):
     keep: dict[StepKind, Annotated[str, Field(min_length=1, max_length=60,
                                               pattern=r"^[\w .\-]+$")]] = Field(
         default_factory=dict)
+    # Images intermédiaires gardées pour l'affichage seulement (« Aperçu de l'image »
+    # d'une étape avant une retouche), jamais enregistrées.
+    preview_steps: list[StepKind] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def _prompt_needed(self):

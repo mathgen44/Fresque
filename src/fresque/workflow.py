@@ -12,6 +12,8 @@ Ce module ne dépend pas de PyTorch.
 
 from __future__ import annotations
 
+import inspect
+import itertools
 import json
 import logging
 import re
@@ -81,7 +83,7 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
     terminals = [i for i, n in wf.nodes.items() if nodes.REGISTRY[n.type].terminal]
     if not terminals:
         raise CompileError("aucun nœud « Enregistrer l'image » (ou « Enregistrer le "
-                           "modèle 3D ») : rien à produire")
+                           "modèle 3D », « Aperçu de l'image ») : rien à produire")
 
     cache: dict[str, Any] = {}
     visiting: set[str] = set()
@@ -95,6 +97,7 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
         n = wf.nodes[node_id]
         spec = nodes.REGISTRY[n.type]
         kwargs = {}
+        widget_names = {w.name for w in spec.widgets}
         for port in spec.inputs:
             src = n.inputs.get(port.name)
             if src is None:
@@ -106,11 +109,17 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
             if port.type == nodes.REFERENCE:
                 value = nodes.as_reference(value)
             kwargs[port.name] = value
+        # Entrée reliée qui porte le nom d'un widget : elle le remplace.
+        linked = frozenset(name for name in widget_names
+                           if name in n.inputs and n.inputs[name].node in wf.nodes)
         for w in spec.widgets:
             try:
-                kwargs[w.name] = w.coerce(n.widgets.get(w.name))
+                kwargs[w.name] = w.coerce(kwargs[w.name] if w.name in linked
+                                          else n.widgets.get(w.name))
             except (TypeError, ValueError) as exc:
                 raise CompileError(f"{spec.title} : {exc}", node_id) from exc
+        if "linked" in inspect.signature(spec.build).parameters:
+            kwargs["linked"] = linked
         try:
             result = spec.build(node_id, **kwargs)
         except ValueError as exc:
@@ -119,7 +128,16 @@ def compile_workflow(wf: Workflow) -> dict[str, nodes.Output]:
         cache[node_id] = result
         return result
 
-    return {t: evaluate(t) for t in terminals}
+    def terminal(node_id: str) -> nodes.Output:
+        result = evaluate(node_id)
+        if not nodes.REGISTRY[wf.nodes[node_id].type].preview:
+            return result
+        try:
+            return nodes.preview_output(result["image"])
+        except ValueError as exc:
+            raise CompileError(f"Aperçu de l'image : {exc}", node_id) from exc
+
+    return {t: terminal(t) for t in terminals}
 
 
 # --- Exécution et suivi ------------------------------------------------------------------
@@ -180,6 +198,13 @@ class Run:
     jobs: dict[str, list[str]] = field(default_factory=dict)  # génération → jobs
     # Générations lancées à chaque image terminée d'une autre (passes successives).
     followers: dict[str, list[str]] = field(default_factory=dict)
+    # Générations d'où viennent les images produites d'une passe suivante, dans l'ordre
+    # de ses `sources` ; images de chacune, déjà terminées (identifiants envoyés).
+    upstream: dict[str, list[str]] = field(default_factory=dict)
+    produced: dict[str, list[str]] = field(default_factory=dict)
+    # « Aperçu de l'image » qui montre l'image d'une autre génération :
+    # nœud → (génération, étape ; None : son image finale).
+    mirrors: dict[str, tuple[str, StepKind | None]] = field(default_factory=dict)
     # Enregistrement d'une image intermédiaire d'une autre génération (ex. avant la
     # retouche du visage) : nœud terminal → (génération, étape).
     aliases: dict[str, tuple[str, StepKind]] = field(default_factory=dict)
@@ -219,18 +244,21 @@ class Runs:
         token = nodes.UPLOADS.set(self.uploads)
         try:
             terminals = compile_workflow(wf)
-            outputs, followers = self._stages(terminals)
+            outputs, followers, upstream, mirrors = self._stages(terminals)
         finally:
             nodes.UPLOADS.reset(token)
         aliases = self._shared(outputs, followers)
-        total = sum(self._count(key, outputs) for key in outputs if key not in aliases)
+        mirrors = self._unalias(mirrors, aliases, outputs)
+        total = sum(self._count(key, outputs, upstream) for key in outputs
+                    if key not in aliases)
         if total > MAX_IMAGES_PER_RUN:
             raise CompileError(f"{total} images demandées : au plus {MAX_IMAGES_PER_RUN} "
                                "par lancement")
-        if any(out.source for out in outputs.values()) and self.uploads is None:
+        if any(out.sources for out in outputs.values()) and self.uploads is None:
             raise CompileError("images de référence indisponibles")
         run = Run(uuid.uuid4().hex[:12], time.time(), outputs, followers=followers,
-                  aliases=aliases, label=wf.label.strip())
+                  upstream=upstream, mirrors=mirrors, aliases=aliases,
+                  label=wf.label.strip())
         self.runs[run.id] = run
         run.jobs = {key: [] for key in outputs}
         self.queue.append(run.id)
@@ -268,7 +296,7 @@ class Runs:
 
     def _start(self, run: Run) -> None:
         for key, out in run.outputs.items():
-            if out.source is None and key not in run.aliases:
+            if not out.sources and key not in run.aliases:
                 requests = list(out.requests)
                 if key in run.followers:  # passes successives : une image à la fois
                     requests, run.pending[key] = requests[:1], requests[1:]
@@ -317,14 +345,19 @@ class Runs:
     def _stages(terminals: dict[str, nodes.Output]):
         """Générations à lancer : les nœuds terminaux, plus chaque passe intermédiaire
         dont l'image sert de référence sans être enregistrée. Une même image n'est
-        produite qu'une fois."""
-        outputs = dict(terminals)
+        produite qu'une fois : un « Aperçu de l'image » montre celle d'une autre
+        génération quand il y en a une. Renvoie (générations, suivantes, sources de
+        chaque passe suivante, aperçus repris d'une autre génération)."""
+        outputs = {k: out for k, out in terminals.items() if not out.preview}
+        previews = {k: out for k, out in terminals.items() if out.preview}
 
         def same(image):  # l'analyse des visages ne change pas l'image produite
             return replace(image, faces=None)
 
-        by_image = {same(out.image): key for key, out in terminals.items() if out.image}
+        by_image = {same(out.image): key for key, out in outputs.items() if out.image}
         followers: dict[str, list[str]] = {}
+        upstream: dict[str, list[str]] = {}
+        mirrors: dict[str, tuple[str, StepKind | None]] = {}
 
         def stage_of(image, prefix: str) -> str:
             if same(image) in by_image:
@@ -342,13 +375,60 @@ class Runs:
             return key
 
         def link(key: str, out: nodes.Output) -> None:
-            if out.source is not None:
-                up = stage_of(out.source, f"{out.prefix.strip() or 'fresque'}-passe")
-                followers.setdefault(up, []).append(key)
+            ups = []
+            for source in out.sources:
+                up = stage_of(source, f"{out.prefix.strip() or 'fresque'}-passe")
+                ups.append(up)
+                if key not in followers.setdefault(up, []):
+                    followers[up].append(key)
+            if ups:
+                upstream[key] = ups
 
-        for key, out in terminals.items():
+        for key, out in list(outputs.items()):
             link(key, out)
-        return outputs, followers
+        for key, out in previews.items():
+            found = Runs._mirror(out.image, outputs)
+            if found is not None:
+                mirrors[key] = found
+                continue
+            outputs[key] = out  # rien d'autre ne la produit : l'aperçu la lance
+            by_image.setdefault(same(out.image), key)
+            link(key, out)
+        return outputs, followers, upstream, mirrors
+
+    @staticmethod
+    def _mirror(image: nodes.Image, outputs: dict[str, nodes.Output]):
+        """Génération qui produit déjà `image`, à la fin ou à une étape intermédiaire
+        (avant une retouche) : (génération, étape ; None pour son image finale)."""
+        target = replace(image, faces=None, mesh=None)
+        for key, out in outputs.items():
+            if out.image is None or not out.requests:
+                continue
+            steps = [k for k in job_steps(out.requests[0]) if k in IMAGE_STEPS]
+            for variant, kind in _variants(out.image):
+                if variant != target or kind not in steps:
+                    continue
+                if kind == steps[-1]:
+                    return key, None
+                _show_step(out, kind)
+                return key, kind
+        return None
+
+    @staticmethod
+    def _unalias(mirrors, aliases, outputs):
+        """Aperçu d'une génération qui n'est pas lancée (elle reprend l'étape d'une
+        autre) : il montre cette étape de l'autre."""
+        result = {}
+        for key, (gen, kind) in mirrors.items():
+            if gen in aliases:
+                other, alias_kind = aliases[gen]
+                if kind is None:
+                    kind = alias_kind
+                else:
+                    _show_step(outputs[other], kind)
+                gen = other
+            result[key] = (gen, kind)
+        return result
 
     @staticmethod
     def _shared(outputs: dict[str, nodes.Output], followers) -> dict[str, tuple]:
@@ -357,7 +437,7 @@ class Runs:
         enregistre aussi cette étape. Renvoie {nœud : (génération, étape)}."""
         retouch = {"face_detail": None, "remove_background": False, "analyze_faces": False,
                    "face_reference": None, "mesh3d": None, "upscale": None,
-                   "prefix": "fresque", "keep": {}}
+                   "prefix": "fresque", "keep": {}, "preview_steps": []}
 
         def base(req):
             return req.model_copy(update=retouch)
@@ -367,14 +447,14 @@ class Runs:
 
         aliases = {}
         for key, out in outputs.items():
-            if (out.source is not None or out.intermediate or key in followers
+            if (out.sources or out.intermediate or out.preview or key in followers
                     or key in {target for target, _ in aliases.values()}
                     or not out.requests or any(r.analyze_faces for r in out.requests)
                     or out.requests[0].mesh3d):  # le modèle 3D n'est fait qu'une fois
                 continue
             mine = image_steps(out.requests[0])
             for other, full in outputs.items():
-                if other == key or other in aliases or full.source is not None:
+                if other == key or other in aliases or full.sources:
                     continue
                 theirs = image_steps(full.requests[0]) if full.requests else []
                 kind = mine[-1]
@@ -396,15 +476,16 @@ class Runs:
         return aliases
 
     @staticmethod
-    def _count(key: str, outputs: dict[str, nodes.Output], depth: int = 0) -> int:
-        """Images produites par une génération : ses demandes, fois celles de la passe
-        précédente."""
-        out = outputs[key]
-        if out.source is None or depth > 50:
-            return len(out.requests)
-        up = next(k for k, o in outputs.items()
-                  if replace(o.image, faces=None) == replace(out.source, faces=None))
-        return len(out.requests) * Runs._count(up, outputs, depth + 1)
+    def _count(key: str, outputs: dict[str, nodes.Output], upstream: dict[str, list[str]],
+               depth: int = 0) -> int:
+        """Images produites par une génération : ses demandes, fois le nombre de
+        combinaisons des images des passes dont elle reprend les images."""
+        n = len(outputs[key].requests)
+        if depth > 50:
+            return n
+        for up in upstream.get(key, ()):
+            n *= Runs._count(up, outputs, upstream, depth + 1)
+        return n
 
     def _launch(self, run: Run, key: str, req) -> None:
         job = self.coord.submit(req)
@@ -438,33 +519,48 @@ class Runs:
                    for ids in run.jobs.values() for j in ids if j in self.coord.jobs)
 
     def _follow(self, run: Run, key: str, job) -> None:
+        """Image terminée d'une génération : chaque passe suivante est lancée avec elle,
+        combinée à chacune des images déjà terminées de ses autres sources (chaque
+        combinaison une seule fois)."""
         data = self.coord.image(job.id)
         info = self.uploads.save(data, f"{run.outputs[key].prefix or 'passe'}.png",
                                  temporary=True)
         if info.get("temporary"):
             run.temporary.append(info["id"])
+        run.produced.setdefault(key, []).append(info["id"])
         for nxt in run.followers[key]:
             out = run.outputs[nxt]
-            for template in out.requests:
-                update = {}
-                if out.source_slot is not None:
-                    images = list(template.images)
-                    images[out.source_slot] = info["id"]
-                    update["images"] = images
-                for name in out.source_fields:
-                    if name == "face_reference":
-                        update[name] = info["id"]
-                    elif name in ("morphology", "morphology_pose"):
-                        spec = update.get("morphology", template.morphology)
-                        key = "person" if name == "morphology" else "pose"
-                        update["morphology"] = spec.model_copy(update={key: info["id"]})
-                    else:  # identity, face_detail : la référence de la spécification
-                        spec = getattr(template, name)
-                        update[name] = spec.model_copy(update={"reference": info["id"]})
-                if out.fit_source:
-                    ref = nodes.Reference(info["id"], *self.uploads.size(info["id"]), "")
-                    update["width"], update["height"] = nodes.reference_size(ref)
-                self._launch(run, nxt, template.model_copy(update=update))
+            pools = [[info["id"]] if up == key else run.produced.get(up, [])
+                     for up in run.upstream[nxt]]
+            for combo in itertools.product(*pools):
+                for template in out.requests:
+                    self._launch(run, nxt, self._fill(out, template, combo))
+
+    def _fill(self, out: nodes.Output, template, combo: tuple[str, ...]):
+        """Demande d'une passe suivante, avec les images produites `combo` (une par
+        source) à leurs places."""
+        update = {}
+        if out.source_slots:
+            images = list(template.images)
+            for slot, index in out.source_slots.items():
+                images[slot] = combo[index]
+            update["images"] = images
+        for name, index in out.source_fields.items():
+            image_id = combo[index]
+            if name == "face_reference":
+                update[name] = image_id
+            elif name in ("morphology", "morphology_pose"):
+                spec = update.get("morphology", template.morphology)
+                part = "person" if name == "morphology" else "pose"
+                update["morphology"] = spec.model_copy(update={part: image_id})
+            else:  # identity, face_detail : la référence de la spécification
+                spec = getattr(template, name)
+                update[name] = spec.model_copy(update={"reference": image_id})
+        if out.fit_source:
+            image_id = combo[out.source_slots[0]]
+            ref = nodes.Reference(image_id, *self.uploads.size(image_id), "")
+            update["width"], update["height"] = nodes.reference_size(ref)
+        return template.model_copy(update=update)
 
     def get(self, run_id: str) -> Run:
         if run_id not in self.runs:
@@ -480,13 +576,14 @@ class Runs:
             jobs = [self.coord.jobs[j] for j in job_ids if j in self.coord.jobs]
             all_jobs += jobs
             out = run.outputs[terminal]
-            # Passe suivante, en attente de la précédente.
-            waiting = out.source is not None and not jobs and not run.cancelled
+            # Passe suivante, en attente des précédentes.
+            waiting = bool(out.sources) and not jobs and not run.cancelled
             # Images pas encore lancées : lot traité image après image, passe suivante.
             later = 0
             if not run.cancelled and terminal not in run.aliases:
-                later = (len(run.pending.get(terminal, ())) if out.source is None
-                         else max(0, self._count(terminal, run.outputs) - len(jobs)))
+                later = (len(run.pending.get(terminal, ())) if not out.sources
+                         else max(0, self._count(terminal, run.outputs, run.upstream)
+                                  - len(jobs)))
             if waiting or later:
                 for node_id in out.step_nodes.values():
                     st = statuses.setdefault(node_id, NodeStatus())
@@ -556,6 +653,28 @@ class Runs:
                         st.files.append(job.files[kind])
                 elif task.state == State.FAILED:
                     st.error = job.error
+        for node_id, (key, kind) in run.mirrors.items():
+            # « Aperçu de l'image » d'une autre génération : ses jobs, cette étape.
+            st = statuses.setdefault(node_id, NodeStatus())
+            jobs = [self.coord.jobs[j] for j in run.jobs[key] if j in self.coord.jobs]
+            if not jobs and not run.cancelled:
+                st.state = State.QUEUED
+            for job in jobs:
+                tasks = [t for t in job.tasks if t.kind in IMAGE_STEPS]
+                task = next((t for t in tasks if t.kind == kind), tasks[-1])
+                _accumulate(st, task.state, None, 1.0 if task.state == State.DONE
+                            else task.progress)
+                if job.state == State.DONE:
+                    step = f"?step={kind.value}" if kind else ""
+                    st.images.append(f"{API_PREFIX}/jobs/{job.id}/image{step}")
+                elif task.state == State.FAILED or job.state == State.FAILED:
+                    st.error = job.error
+                running = next((t for t in job.tasks if t.kind == StepKind.DENOISE
+                                and t.state == State.RUNNING and t.preview is not None),
+                               None)
+                if running is not None:
+                    st.preview = (f"{API_PREFIX}/tasks/{running.id}/preview"
+                                  f"?n={running.preview_n}")
         for st in statuses.values():
             _finish(st)
         states = {j.state for j in all_jobs}
@@ -568,7 +687,8 @@ class Runs:
             run_state = State.FAILED
         terminals = [k for k, out in run.outputs.items() if not out.intermediate]
         if not run.started:  # images prévues
-            done, total = 0, sum(self._count(k, run.outputs) for k in terminals)
+            done, total = 0, sum(self._count(k, run.outputs, run.upstream)
+                                 for k in terminals)
         else:
             done = sum(statuses[k].done for k in terminals if k in statuses)
             total = sum(statuses[k].total for k in terminals if k in statuses)
@@ -589,6 +709,28 @@ class Runs:
         return RunView(id=run.id, state=state, created_at=run.created_at,
                        jobs=[j.id for j in all_jobs], nodes=statuses, label=run.label,
                        done=done, total=total)
+
+
+def _variants(image: nodes.Image):
+    """L'image et celles des étapes qui la précèdent (avant détourage, avant
+    agrandissement, avant retouche du visage), chacune avec l'étape qui la produit."""
+    image = replace(image, faces=None, mesh=None)
+    result = []
+    for attr, kind in (("background", StepKind.MATTE), ("upscale", StepKind.UPSCALE),
+                       ("face_detail", StepKind.FACE)):
+        if getattr(image, attr) is not None:
+            result.append((image, kind))
+            image = replace(image, **{attr: None})
+    if image.latent is not None:
+        result.append((image, StepKind.DECODE))
+    return result
+
+
+def _show_step(out: nodes.Output, kind: StepKind) -> None:
+    """Fait garder l'image de l'étape `kind` des jobs de `out`, pour l'afficher."""
+    out.requests[:] = [r if kind in r.preview_steps else
+                       r.model_copy(update={"preview_steps": [*r.preview_steps, kind]})
+                       for r in out.requests]
 
 
 def _accumulate(st: NodeStatus, state: State, worker: str | None, progress: float | None):
