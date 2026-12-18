@@ -290,6 +290,21 @@ Le nœud **Format d'image** donne une largeur et une hauteur prêtes pour FLUX.2
 
 Reliez ses sorties **largeur** et **hauteur** aux entrées du même nom d'un **Débruitage** : ses champs largeur et hauteur sont alors grisés, et la taille reliée l'emporte aussi sur l'option *taille de la référence*. Un même Format peut alimenter plusieurs débruitages.
 
+### Modifier une image au-delà de 1 Mpx (FLUX.2 Klein)
+
+Pour modifier une photo (cheveux, tenue, pose…) en gardant une résolution supérieure à 1 Mpx, branchez-la seule sur une entrée **référence** du **Débruitage**, décochez *taille de la référence* et saisissez une taille aux mêmes proportions (ex. 1440 × 1792). Le pipeline de FLUX.2 ramène toujours ses références à 1 Mpx : le modèle recomposait alors le décor et décalait la personne. Fresque encode désormais cette référence exactement à la taille de l'image produite, comme pour FLUX 3, si la VRAM libre le permet. Sinon, la référence reste à 1 Mpx : déborder en RAM partagée rendrait le débruitage 3 à 25 fois plus lent. Plusieurs références, un autre cadrage ou une sortie sous 1 Mpx ne changent pas.
+
+Mesures sur deux personnes synthétiques, 3 modifications (cheveux, tenue, pose), RTX 5070 Ti 16 Go, 4 étapes. L'identité est la ressemblance SFace avec le visage de départ, le décor est le SSIM hors de la personne, le décalage est celui du centre du visage.
+
+| Sortie 1440 × 1792 | Identité | Décor | Décalage | Débruitage |
+|---|---|---|---|---|
+| Klein 4B, référence ramenée à 1 Mpx (avant) | 0,904 | 0,622 | 10,6 px | 7,7 s |
+| Klein 4B, référence à la taille de la sortie (maintenant) | 0,931 | 0,959 | 4,1 px | 12,5 s |
+| Klein 9B (NF4), référence ramenée à 1 Mpx | 0,914 | 0,720 | 4,4 px | ~19 s |
+| Klein 9B (NF4), référence à la taille de la sortie | 0,944 | 0,970 | 2,6 px | ~30 s |
+
+Avec Klein 9B sur une carte de 16 Go, la référence à la taille de la sortie ne tient en général pas dans la VRAM (en FP8 à 1152 × 1440 : pic de 16,8 Go, débruitage de 8 s à 25 s, parfois plus de 150 s). Fresque garde alors la référence à 1 Mpx. Pour profiter de la correction avec le 9B, libérez de la VRAM (autres applications) ou choisissez une sortie plus petite.
+
 ### Identité du visage
 
 Pour faire reprendre à la personne générée le visage d'une photo, dans une autre tenue et une autre pose, placez le nœud **Identité du visage** entre l'**Encodage du prompt** et le **Débruitage**, et reliez-y la photo de la personne (entrée **visage de référence**). Il agit pendant la génération, sans rien recoller :

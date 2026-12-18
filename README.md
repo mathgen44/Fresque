@@ -293,6 +293,21 @@ The **Format d'image** (image format) node gives a width and a height ready for 
 
 Connect its **largeur** (width) and **hauteur** (height) outputs to the inputs of the same name on a **Débruitage** node: its width and height fields are then greyed out, and the connected size also overrides the *taille de la référence* (reference size) option. One format node can feed several denoise nodes.
 
+### Editing an image above 1 MP (FLUX.2 Klein)
+
+To edit a photo (hair, outfit, pose…) while keeping a resolution above 1 MP, connect it alone to a **référence** (reference) input of the **Débruitage** node, untick *taille de la référence* (reference size) and enter a size with the same proportions (e.g. 1440 × 1792). The FLUX.2 pipeline always scales its references down to 1 MP, so the model used to recompose the background and shift the person. Fresque now encodes this reference at exactly the output size, as for FLUX 3, when there is enough free VRAM. Otherwise the reference stays at 1 MP: spilling into shared memory would make denoising 3 to 25 times slower. Several references, a different framing or an output under 1 MP are unchanged.
+
+Measured on two synthetic people, 3 edits (hair, outfit, pose), RTX 5070 Ti 16 GB, 4 steps. Identity is the SFace similarity with the original face, background is the SSIM outside the person, offset is the shift of the face centre.
+
+| 1440 × 1792 output | Identity | Background | Offset | Denoising |
+|---|---|---|---|---|
+| Klein 4B, reference scaled to 1 MP (before) | 0.904 | 0.622 | 10.6 px | 7.7 s |
+| Klein 4B, reference at the output size (now) | 0.931 | 0.959 | 4.1 px | 12.5 s |
+| Klein 9B (NF4), reference scaled to 1 MP | 0.914 | 0.720 | 4.4 px | ~19 s |
+| Klein 9B (NF4), reference at the output size | 0.944 | 0.970 | 2.6 px | ~30 s |
+
+With Klein 9B on a 16 GB card, a reference at the output size usually does not fit in VRAM (FP8 at 1152 × 1440: 16.8 GB peak, denoising goes from 8 s to 25 s, sometimes over 150 s). Fresque then keeps the reference at 1 MP. To get the fix with the 9B, free some VRAM (other applications) or choose a smaller output.
+
 ### Face identity
 
 To make the generated person keep the face of a photo, in other clothes and another pose, place the **Identité du visage** (face identity) node between **Encodage du prompt** (prompt encoding) and **Débruitage** (denoise), and connect the person's photo to it (input **visage de référence**, reference face). It works during generation, with no pasting:

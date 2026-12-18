@@ -22,7 +22,14 @@ import math
 import time
 
 from fresque.embedding_cache import cache_key
-from fresque.pipelines.flux2_klein import Flux2Klein, StageTimings, latent_preview
+from fresque.pipelines.flux2_klein import (  # noqa: F401 (edit_framing, fit_to_output :
+    # repris ici pour les appels existants)
+    Flux2Klein,
+    StageTimings,
+    edit_framing,
+    fit_to_output,
+    latent_preview,
+)
 
 TEXT_ENCODER_LAYERS = (4, 8, 12, 16, 20, 24, 28, 32)
 # `hidden_states[32]` est l'entrée de la couche 32 : on garde les couches 0 à 32 (voir
@@ -93,38 +100,6 @@ def patchify(latents):
     b, c, h, w = latents.shape
     latents = latents.view(b, c, h // 2, 2, w // 2, 2).permute(0, 1, 3, 5, 2, 4)
     return latents.reshape(b, c * 4, h // 2, w // 2)
-
-
-def edit_framing(size: tuple[int, int], width: int, height: int) -> str | None:
-    """Une référence unique a-t-elle le cadrage de l'image produite (même proportions, à
-    un jeton ou 3 % près) ? « crop » : elle la dépasse de moins d'un jeton et il suffit de
-    la recadrer au centre ; « resize » : elle doit être mise à l'échelle puis recadrée ;
-    None : autre cadrage, la référence garde son prétraitement ordinaire.
-
-    Le modèle recopie une référence position par position (RoPE) : quand ses jetons
-    n'ont pas l'échelle de ceux de l'image produite, la personne et le décor sortent
-    zoomés et décalés (essais, sortie de 2,6 Mpx : SSIM du décor 0,73 au lieu de 0,89)."""
-    rw, rh = size
-    scale = max(width / rw, height / rh)  # couvrir l'image produite
-    cw, ch = rw * scale, rh * scale  # avant le recadrage
-    if cw - width > max(16, 0.03 * width) or ch - height > max(16, 0.03 * height):
-        return None
-    if width <= rw < width + 16 and height <= rh < height + 16:
-        return "crop"
-    return "resize"
-
-
-def fit_to_output(image, width: int, height: int):
-    """Référence au cadrage de l'image produite, mise exactement à sa taille."""
-    from PIL import Image
-
-    if edit_framing(image.size, width, height) == "resize":
-        scale = max(width / image.width, height / image.height)
-        image = image.resize((max(width, round(image.width * scale)),
-                              max(height, round(image.height * scale))),
-                             Image.Resampling.LANCZOS)
-    left, top = (image.width - width) // 2, (image.height - height) // 2
-    return image.crop((left, top, left + width, top + height))
 
 
 def unpatchify(latents):

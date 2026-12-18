@@ -84,6 +84,45 @@ def fit_references(sizes: list[tuple[int, int]], *, available_bytes: float, widt
     return out
 
 
+def edit_framing(size: tuple[int, int], width: int, height: int) -> str | None:
+    """Une référence unique a-t-elle le cadrage de l'image produite (même proportions, à
+    un jeton ou 3 % près) ? « crop » : elle la dépasse de moins d'un jeton et il suffit de
+    la recadrer au centre ; « resize » : elle doit être mise à l'échelle puis recadrée ;
+    None : autre cadrage, la référence garde son prétraitement ordinaire.
+
+    Le modèle recopie une référence position par position (RoPE) : quand ses jetons
+    n'ont pas l'échelle de ceux de l'image produite, la personne et le décor sortent
+    zoomés et décalés (FLUX 3, sortie de 2,6 Mpx : SSIM du décor 0,73 au lieu de 0,89).
+    FLUX.2 Klein recompose le décor de la même façon quand la référence est ramenée à
+    1 Mpx (voir `Flux2Klein._edit_reference`)."""
+    rw, rh = size
+    scale = max(width / rw, height / rh)  # couvrir l'image produite
+    cw, ch = rw * scale, rh * scale  # avant le recadrage
+    if cw - width > max(16, 0.03 * width) or ch - height > max(16, 0.03 * height):
+        return None
+    if width <= rw < width + 16 and height <= rh < height + 16:
+        return "crop"
+    return "resize"
+
+
+def fit_to_output(image, width: int, height: int):
+    """Référence au cadrage de l'image produite, mise exactement à sa taille."""
+    from PIL import Image
+
+    if edit_framing(image.size, width, height) == "resize":
+        scale = max(width / image.width, height / image.height)
+        image = image.resize((max(width, round(image.width * scale)),
+                              max(height, round(image.height * scale))),
+                             Image.Resampling.LANCZOS)
+    left, top = (image.width - width) // 2, (image.height - height) // 2
+    return image.crop((left, top, left + width, top + height))
+
+
+def _unchanged(image, target_area=None):
+    """Remplace `_resize_to_target_area` du pipeline : référence laissée à sa taille."""
+    return image
+
+
 def denoise_need_bytes(width: int, height: int, ref_sizes: list[tuple[int, int]],
                        inner_dim: int) -> float:
     """VRAM que le débruitage réserve en plus des poids (estimation, voir plus haut)."""
@@ -505,6 +544,40 @@ class Flux2Klein:
             out.append(im)
         return out
 
+    def _edit_reference(self, images, width: int, height: int):
+        """Référence d'édition au-delà de 1 Mpx : une référence unique au cadrage de
+        l'image produite, quand celle-ci dépasse le plafond de 1 Mpx des références, est
+        mise exactement à sa taille (voir `edit_framing`) au lieu d'être ramenée à 1 Mpx.
+        Ramenée à 1 Mpx, le modèle recompose le décor et décale la personne (essais,
+        sortie 1440 × 1792 : SSIM du décor 0,62 → 0,96 sur Klein 4B, 0,72 → 0,97 sur
+        Klein 9B ; débruitage 1,6 fois plus long).
+
+        Renvoie [la référence mise à la taille], ou None : plusieurs références, autre
+        cadrage, sortie sous 1 Mpx (prétraitement ordinaire, inchangé), ou référence
+        trop grande pour la VRAM libre d'après `denoise_need_bytes` : elle déborderait en
+        RAM partagée (Klein 9B en FP8, sortie 1152 × 1440 : débruitage de 8 s à 25 s,
+        parfois plus de 150 s), on garde alors la référence ramenée à 1 Mpx."""
+        import logging
+
+        import torch
+
+        if (len(images) != 1 or width * height <= MAX_REFERENCE_PIXELS
+                or not edit_framing(images[0].size, width, height)):
+            return None
+        if self.residency is not None and torch.cuda.is_available():
+            free, _ = torch.cuda.mem_get_info()
+            available = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            cfg = self.pipe.transformer.config
+            need = denoise_need_bytes(width, height, [(width, height)],
+                                      cfg.num_attention_heads * cfg.attention_head_dim)
+            if vram_warning(need, available, 0.0):
+                logging.getLogger("fresque.engine").info(
+                    "référence d'édition ramenée à 1 Mpx : à %d×%d, elle déborderait de la "
+                    "VRAM (besoin ~%d Mio, libre %d Mio)", width, height, need / 2**20,
+                    available / 2**20)
+                return None
+        return [fit_to_output(images[0].convert("RGB"), width, height)]
+
     def _check_vram(self, width: int, height: int, images) -> None:
         """Prévient (journal et éditeur) quand le débruitage va déborder de la VRAM."""
         import logging
@@ -600,7 +673,10 @@ class Flux2Klein:
         self._apply_loras(loras)
         if images or identity is not None:
             self._ensure("vae")  # encodage des références, décodage du guidage
-        if images:
+        edit = self._edit_reference(images, width, height) if images else None
+        if edit:
+            images = edit
+        elif images:
             images = self._fit_references(images, width, height)
         self._check_vram(width, height, images)
         # Les embeddings peuvent venir d'un autre worker (reçus en RAM).
@@ -657,6 +733,11 @@ class Flux2Klein:
 
             scheduler.set_timesteps = set_timesteps
         scheduler.step = step_and_predict
+        processor = self.pipe.image_processor
+        if edit:
+            # Le pipeline ramène toute référence à 1 Mpx : plafond levé pour la référence
+            # d'édition, déjà à la taille de l'image produite.
+            processor._resize_to_target_area = _unchanged
         try:
             latents = self.pipe(
                 prompt=None, prompt_embeds=embeds,
@@ -670,6 +751,7 @@ class Flux2Klein:
             ).images
         finally:
             del scheduler.step  # retour à la méthode de la classe
+            processor.__dict__.pop("_resize_to_target_area", None)
             if start is not None:
                 del scheduler.set_timesteps
         self._sync()
