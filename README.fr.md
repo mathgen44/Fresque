@@ -303,7 +303,13 @@ Mesures sur deux personnes synthétiques, 3 modifications (cheveux, tenue, pose)
 | Klein 9B (NF4), référence ramenée à 1 Mpx | 0,914 | 0,720 | 4,4 px | ~19 s |
 | Klein 9B (NF4), référence à la taille de la sortie | 0,944 | 0,970 | 2,6 px | ~30 s |
 
-Avec Klein 9B sur une carte de 16 Go, la référence à la taille de la sortie ne tient en général pas dans la VRAM (en FP8 à 1152 × 1440 : pic de 16,8 Go, débruitage de 8 s à 25 s, parfois plus de 150 s). Fresque garde alors la référence à 1 Mpx. Pour profiter de la correction avec le 9B, libérez de la VRAM (autres applications) ou choisissez une sortie plus petite.
+La place nécessaire dépend du format du transformer. En NF4 (le choix automatique pour Klein 9B sur une carte de 16 Go), le débruitage réserve environ 35 % de VRAM de moins par jeton qu'en FP8 : Klein 9B en NF4 aligne la référence jusqu'à 1440 × 1792 (pic de 12,1 Go, sans débordement). En FP8, Klein 9B ne tient pas à cette taille (à 1152 × 1440 : pic de 16,7 Go, débruitage de 69 s contre 5,5 s sans référence) et Fresque garde alors la référence à 1 Mpx. Pour profiter de la correction dans ce cas, libérez de la VRAM (autres applications) ou choisissez une sortie plus petite.
+
+| VRAM réservée par le débruitage (RTX 5070 Ti, 0 à 2 références, 1 à 2,6 Mpx) | Mesurée | Estimée avant | Estimée maintenant |
+|---|---|---|---|
+| Klein 4B ou 9B, transformer en FP8 | 141 à 164 octets par jeton et par unité de largeur | 149 | 149 |
+| Klein 4B ou 9B, transformer en NF4 | 71 à 99 | 149 | 102 |
+| Exemple : Klein 9B NF4, 1440 × 1792 + référence alignée | 7,2 Go | 12,2 Go (refusée à tort) | 8,6 Go (acceptée) |
 
 ### Identité du visage
 

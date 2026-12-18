@@ -306,7 +306,13 @@ Measured on two synthetic people, 3 edits (hair, outfit, pose), RTX 5070 Ti 16 G
 | Klein 9B (NF4), reference scaled to 1 MP | 0.914 | 0.720 | 4.4 px | ~19 s |
 | Klein 9B (NF4), reference at the output size | 0.944 | 0.970 | 2.6 px | ~30 s |
 
-With Klein 9B on a 16 GB card, a reference at the output size usually does not fit in VRAM (FP8 at 1152 × 1440: 16.8 GB peak, denoising goes from 8 s to 25 s, sometimes over 150 s). Fresque then keeps the reference at 1 MP. To get the fix with the 9B, free some VRAM (other applications) or choose a smaller output.
+The room needed depends on the transformer format. In NF4 (the automatic choice for Klein 9B on a 16 GB card), denoising reserves about 35% less VRAM per token than in FP8: Klein 9B in NF4 aligns the reference up to 1440 × 1792 (12.1 GB peak, no spilling). In FP8, Klein 9B does not fit at that size (at 1152 × 1440: 16.7 GB peak, 69 s of denoising against 5.5 s without a reference), so Fresque keeps the reference at 1 MP. To get the fix in that case, free some VRAM (other applications) or choose a smaller output.
+
+| VRAM reserved by denoising (RTX 5070 Ti, 0 to 2 references, 1 to 2.6 MP) | Measured | Estimated before | Estimated now |
+|---|---|---|---|
+| Klein 4B or 9B, FP8 transformer | 141 to 164 bytes per token and per unit of width | 149 | 149 |
+| Klein 4B or 9B, NF4 transformer | 71 to 99 | 149 | 102 |
+| Example: Klein 9B NF4, 1440 × 1792 + aligned reference | 7.2 GB | 12.2 GB (wrongly refused) | 8.6 GB (accepted) |
 
 ### Face identity
 

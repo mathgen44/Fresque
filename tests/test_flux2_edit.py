@@ -95,6 +95,17 @@ def test_reference_d_edition_refusee_si_la_vram_manque(monkeypatch):
     assert engine._edit_reference([photo], 1440, 1792) is None
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (15 * gib, 16 * gib))
     assert engine._edit_reference([photo], 1440, 1792)[0].size == (1440, 1792)
+    # Klein 9B en NF4, ~10 Go libres : pic réel ~7,2 Go, la référence est alignée ;
+    # le même transformer en FP8 déborderait (pic réel ~10 Go à 2,6 Mpx).
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (10 * gib, 16 * gib))
+    engine.formats = {"transformer": "nf4"}
+    assert engine._edit_reference([photo], 1440, 1792)[0].size == (1440, 1792)
+    engine.formats = {"transformer": "fp8dyn"}
+    assert engine._edit_reference([photo], 1440, 1792) is None
+    # Klein 9B en FP8, ~6 Go libres, sortie 1152 × 1440 : débordement mesuré (pic
+    # 16,7 Go réservés sur 16 Go), référence ramenée à 1 Mpx.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (6 * gib, 16 * gib))
+    assert engine._edit_reference([photo], 1152, 1440) is None
 
 
 def test_fonctions_de_cadrage_partagees_avec_flux3():

@@ -148,6 +148,11 @@ class Flux3Klein(Flux2Klein):
     def distilled(self) -> bool:
         return bool(self.source.distilled)
 
+    def _transformer_format(self) -> str | None:
+        # VRAM par jeton mesurée sur FLUX.2 seulement : valeur prudente, quel que soit
+        # le format.
+        return None
+
     # --- Encodage -------------------------------------------------------------
 
     def _embed(self, prompt: str, device):

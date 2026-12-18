@@ -50,15 +50,29 @@ MAX_SEQUENCE_LENGTH = 512
 # largeur du transformer, et l'allocateur en réserve ~1,5 fois plus. Une référence à
 # 1 Mpx ajoute ~4 000 jetons : deux références sur Klein 9B débordent d'une carte de
 # 16 Go (débruitage 64 s au lieu de 10 s à 0,5 Mpx).
+# Le format du transformer compte : en FP8 dynamique, chaque couche linéaire garde
+# aussi l'entrée quantifiée (pic réservé mesuré : 141 à 164 octets par jeton et par
+# unité de largeur, 93 × 1,6 = 149) ; en NF4, les poids sont décompressés couche par
+# couche et le pic tombe à 71 à 99 (Klein 9B et 4B, 0 à 2 références, 1 à 2,6 Mpx).
+# Les formats non mesurés gardent la valeur la plus prudente.
 ACTIVATION_BYTES_PER_TOKEN_PER_DIM = 93
+ACTIVATION_BYTES_BY_FORMAT = {"nf4": 64}
 RESERVE_RATIO = 1.6
 REFERENCE_MARGIN_MIB = 512
 MAX_REFERENCE_PIXELS = 1024 * 1024  # plafond du pipeline
 MIN_REFERENCE_PIXELS = 384 * 384  # en dessous, le détail des références se perd
 
 
+def bytes_per_token(inner_dim: int, transformer_format: str | None = None) -> float:
+    """VRAM réservée par jeton de la séquence pendant le débruitage (voir plus haut)."""
+    per_dim = ACTIVATION_BYTES_BY_FORMAT.get(transformer_format,
+                                             ACTIVATION_BYTES_PER_TOKEN_PER_DIM)
+    return per_dim * inner_dim * RESERVE_RATIO
+
+
 def fit_references(sizes: list[tuple[int, int]], *, available_bytes: float, width: int,
-                   height: int, inner_dim: int) -> list[tuple[int, int]]:
+                   height: int, inner_dim: int,
+                   transformer_format: str | None = None) -> list[tuple[int, int]]:
     """Tailles des références pour que le débruitage tienne dans `available_bytes`.
 
     Chaque référence garde ses proportions ; toutes sont réduites du même facteur,
@@ -70,7 +84,7 @@ def fit_references(sizes: list[tuple[int, int]], *, available_bytes: float, widt
             k = (MAX_REFERENCE_PIXELS / (w * h)) ** 0.5
             w, h = w * k, h * k
         natural.append((w, h))
-    per_token = ACTIVATION_BYTES_PER_TOKEN_PER_DIM * inner_dim * RESERVE_RATIO
+    per_token = bytes_per_token(inner_dim, transformer_format)
     budget = max(0.0, available_bytes - REFERENCE_MARGIN_MIB * 2**20) / per_token
     ref_budget = budget - width * height / 256 - MAX_SEQUENCE_LENGTH
     wanted = sum(w * h for w, h in natural) / 256
@@ -124,10 +138,10 @@ def _unchanged(image, target_area=None):
 
 
 def denoise_need_bytes(width: int, height: int, ref_sizes: list[tuple[int, int]],
-                       inner_dim: int) -> float:
+                       inner_dim: int, transformer_format: str | None = None) -> float:
     """VRAM que le débruitage réserve en plus des poids (estimation, voir plus haut)."""
     tokens = (width * height + sum(w * h for w, h in ref_sizes)) / 256 + MAX_SEQUENCE_LENGTH
-    return (tokens * ACTIVATION_BYTES_PER_TOKEN_PER_DIM * inner_dim * RESERVE_RATIO
+    return (tokens * bytes_per_token(inner_dim, transformer_format)
             + REFERENCE_MARGIN_MIB * 2**20)
 
 
@@ -518,6 +532,11 @@ class Flux2Klein:
         self._model_tag["model"], self._model_tag["revision"] = ids
         return True
 
+    def _transformer_format(self) -> str | None:
+        """Format du transformer, qui fixe la VRAM du débruitage par jeton (voir
+        `bytes_per_token`)."""
+        return getattr(self, "formats", {}).get("transformer")
+
     def _fit_references(self, images, width: int, height: int):
         """Réduit les références si le débruitage risque de dépasser la VRAM libre
         (sous Windows, un dépassement ne fait pas d'erreur : il déborde en RAM
@@ -533,7 +552,8 @@ class Flux2Klein:
         cfg = self.pipe.transformer.config
         sizes = fit_references([im.size for im in images], available_bytes=available,
                                width=width, height=height,
-                               inner_dim=cfg.num_attention_heads * cfg.attention_head_dim)
+                               inner_dim=cfg.num_attention_heads * cfg.attention_head_dim,
+                               transformer_format=self._transformer_format())
         out = []
         for im, size in zip(images, sizes, strict=True):
             if size[0] * size[1] < im.size[0] * im.size[1] * 0.95:
@@ -569,7 +589,8 @@ class Flux2Klein:
             available = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             cfg = self.pipe.transformer.config
             need = denoise_need_bytes(width, height, [(width, height)],
-                                      cfg.num_attention_heads * cfg.attention_head_dim)
+                                      cfg.num_attention_heads * cfg.attention_head_dim,
+                                      self._transformer_format())
             if vram_warning(need, available, 0.0):
                 logging.getLogger("fresque.engine").info(
                     "référence d'édition ramenée à 1 Mpx : à %d×%d, elle déborderait de la "
@@ -591,7 +612,8 @@ class Flux2Klein:
         available = free + reserved - torch.cuda.memory_allocated()
         cfg = self.pipe.transformer.config
         need = denoise_need_bytes(width, height, [im.size for im in images or []],
-                                  cfg.num_attention_heads * cfg.attention_head_dim)
+                                  cfg.num_attention_heads * cfg.attention_head_dim,
+                                  self._transformer_format())
         warning = vram_warning(need, available, total - free - reserved)
         if warning and warning != self.vram_warning:
             logging.getLogger("fresque.engine").warning("%s", warning)

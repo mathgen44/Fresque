@@ -266,6 +266,11 @@ def test_references_reduites_selon_la_vram_libre():
     # Presque rien de libre : plancher de lisibilité.
     tiny = fit_references(sizes, available_bytes=1 * gib, **kw)
     assert all(w * h >= MIN_REFERENCE_PIXELS * 0.9 for w, h in tiny)
+    # Transformer en NF4 : ~35 % de VRAM en moins par jeton, références moins réduites.
+    nf4 = fit_references(sizes, available_bytes=6 * gib, transformer_format="nf4", **kw)
+    assert nf4[0][0] * nf4[0][1] > fitted[0][0] * fitted[0][1] * 1.3
+    assert fit_references(sizes, available_bytes=6 * gib, transformer_format="fp8dyn",
+                          **kw) == fitted
 
 
 def test_essayage_avec_vetement_seulement_decrit(tmp_path):
