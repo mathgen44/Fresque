@@ -36,6 +36,20 @@
     return spec.widgets.some((w) => w.kind === "images");
   }
 
+  /** Nœud « Débruitage » : il montre l'aperçu en direct de l'image qu'il produit. */
+  function isDenoiseNode(spec) {
+    return spec.step === "denoise";
+  }
+
+  // Hauteur réservée sous les réglages du Débruitage pour son aperçu.
+  const DENOISE_PREVIEW_H = 240;
+
+  /** Taille minimale d'un nœud Débruitage : ses réglages, puis la place de l'aperçu. */
+  function denoiseMinSize(node) {
+    const [w, h] = node.computeSize();
+    return [Math.max(w, 300), h + DENOISE_PREVIEW_H];
+  }
+
   // --- Utilitaires -------------------------------------------------------------------
 
   async function api(path, options = {}) {
@@ -104,6 +118,10 @@
         if (isUploadNode(spec)) this.size = [Math.max(this.size[0], 280), Math.max(this.size[1], 300)];
         if (isBatchNode(spec)) this.size = [Math.max(this.size[0], 300), Math.max(this.size[1], 320)];
         if (spec.step === "analyze") this.size = [Math.max(this.size[0], 320), Math.max(this.size[1], 170)];
+        if (isDenoiseNode(spec)) {
+          const min = denoiseMinSize(this);
+          this.size = [Math.max(this.size[0], min[0]), Math.max(this.size[1], min[1])];
+        }
       }
       FresqueNode.title = spec.title;
       FresqueNode.desc = spec.description;
@@ -467,10 +485,11 @@
     return previewCache.get(id);
   }
 
-  /** Aperçu du débruitage en cours (image JPEG renouvelée à chaque étape). */
+  /** Aperçu du débruitage en cours (image JPEG renouvelée à chaque étape) ; une fois le
+   *  débruitage fini, le dernier reçu reste affiché jusqu'au lancement suivant. */
   function previewImageOf(node) {
-    const url = node.fstatus && node.fstatus.state === "running" && node.fstatus.preview;
-    if (!url) return null;
+    const url = node.fstatus && node.fstatus.preview;
+    if (!url) return node.fpreview || null;
     const current = node.fpreview;
     const next = node.fnextPreview;
     if (!current || (current.dataset.url !== url && (!next || next.dataset.url !== url))) {
@@ -539,9 +558,47 @@
     if (y > node.size[1]) { node.size[1] = y; node.setDirtyCanvas(true, true); }
   }
 
+  /** Aperçu en direct du Débruitage, sous ses réglages. */
+  function drawDenoisePreview(node, ctx) {
+    const last = node.widgets && node.widgets[node.widgets.length - 1];
+    if (!last || last.last_y == null) return;  // position connue au premier dessin
+    const top = last.last_y + LiteGraph.NODE_WIDGET_HEIGHT + 8;
+    const areaW = node.size[0] - 16;
+    const areaH = node.size[1] - top - 8;
+    if (areaH < 40) return;
+    const img = previewImageOf(node);
+    if (!img || !img.complete || !img.naturalWidth) {
+      ctx.strokeStyle = "rgba(255,255,255,.22)";
+      ctx.setLineDash([4, 4]);
+      roundRect(ctx, 8, top, areaW, areaH, 6);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#8a909c";
+      ctx.font = "12px system-ui, sans-serif";
+      wrapText(ctx, "l'aperçu du débruitage apparaîtra ici pendant la génération",
+        16, top + 20, areaW - 16, 16);
+      return;
+    }
+    const scale = Math.min(areaW / img.naturalWidth, areaH / img.naturalHeight);
+    const w = img.naturalWidth * scale;
+    const h = img.naturalHeight * scale;
+    const x = 8 + (areaW - w) / 2;
+    ctx.drawImage(img, x, top, w, h);
+    const running = node.fstatus && node.fstatus.state === "running" && node.fstatus.preview;
+    const label = running ? "aperçu du débruitage" : "dernier aperçu";
+    ctx.font = "11px system-ui, sans-serif";
+    const bw = ctx.measureText(label).width + 16;
+    ctx.fillStyle = "rgba(20,22,26,.85)";
+    roundRect(ctx, x + 4, top + h - 22, bw, 18, 9);
+    ctx.fill();
+    ctx.fillStyle = "#e6e6e6";
+    ctx.fillText(label, x + 12, top + h - 9);
+  }
+
   function drawImages(ctx) {
     const upload = isUploadNode(this.fspec);
     if (this.fspec.step === "analyze") return drawAnalyses(this, ctx);
+    if (isDenoiseNode(this.fspec)) return drawDenoisePreview(this, ctx);
     if (isBatchNode(this.fspec)) return drawBatch(this, ctx);
     if (this.fspec.type === "ImageFormat") return drawFormat(this, ctx);
     const intermediate = !this.fspec.terminal && !upload;
@@ -554,10 +611,8 @@
     const areaW = this.size[0] - 16;
     const areaH = this.size[1] - top - 8;
     if (areaH < 40) return;
-    const preview = upload ? null : previewImageOf(this);
-    const img = upload ? uploadImageOf(this)
-      : preview && preview.complete && preview.naturalWidth ? preview
-      : this.fimages[this.fimages.length - 1];
+    // Image enregistrée ou affichée (l'aperçu en direct est dans le Débruitage).
+    const img = upload ? uploadImageOf(this) : this.fimages[this.fimages.length - 1];
     if (!img || !img.complete || !img.naturalWidth) {
       ctx.fillStyle = "#8a909c";
       ctx.font = "12px system-ui, sans-serif";
@@ -571,14 +626,7 @@
     const w = img.naturalWidth * scale;
     const h = img.naturalHeight * scale;
     ctx.drawImage(img, 8 + (areaW - w) / 2, top, w, h);
-    if (img === preview) {
-      ctx.fillStyle = "rgba(20,22,26,.85)";
-      roundRect(ctx, 12, top + h - 22, 120, 18, 9);
-      ctx.fill();
-      ctx.fillStyle = "#e6e6e6";
-      ctx.font = "11px system-ui, sans-serif";
-      ctx.fillText("aperçu du débruitage", 20, top + h - 9);
-    } else if (this.fmodels && this.fmodels.length) {
+    if (this.fmodels && this.fmodels.length) {
       const label = this.fmodels.length > 1
         ? `${this.fmodels.length} modèles 3D — double-clic pour les voir`
         : "modèle 3D — double-clic pour le faire tourner";
@@ -917,6 +965,13 @@
         node.size[0] = Math.max(node.size[0], min[0], contentWidth(node));
         node.size[1] = Math.max(node.size[1] || 0, min[1],
           node.fspec.step === "analyze" ? 170 : 0);
+        // Débruitage d'un workflow enregistré avant l'aperçu dans ce nœud : agrandi pour
+        // qu'il reste lisible (unstack() fait descendre les nœuds recouverts).
+        if (isDenoiseNode(node.fspec)) {
+          const dmin = denoiseMinSize(node);
+          node.size[0] = Math.max(node.size[0], dmin[0]);
+          node.size[1] = Math.max(node.size[1], dmin[1]);
+        }
       }
     }
   }

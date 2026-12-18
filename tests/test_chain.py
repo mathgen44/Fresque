@@ -149,14 +149,14 @@ def test_deux_generations_en_references_d_un_troisieme_debruitage():
     assert "pa" not in outputs and "pb" not in outputs
 
 
-def run_on_fake_worker(tmp_path, wf):
+def run_on_fake_worker(tmp_path, wf, engine=None):
     app = create_app(Coordinator(), workflows_dir=tmp_path / "wf",
                      inputs_dir=tmp_path / "inputs", outputs_dir=tmp_path / "out")
     client = TestClient(app)
     client.__enter__()
     reg = WorkerRegistration(name="pc", roles=list(StepKind), model=nodes.DEFAULT_MODEL,
                              models=[OTHER_MODEL], loras=["style.safetensors"])
-    engine = RefEngine()
+    engine = engine or RefEngine()
     engine.models = []
     lora = tmp_path / "style.safetensors"
     lora.write_bytes(b"")
@@ -203,6 +203,40 @@ def test_assemblage_execute_avec_apercus(tmp_path, images):
         assert OTHER_MODEL in engine.models  # changement de modèle entre les étapes
         # Seule l'image finale est enregistrée.
         assert all(not j["file"] for j in jobs if j["request"]["prefix"] != "assemblage")
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_apercu_du_debruitage_dans_chaque_debruitage_de_la_chaine(tmp_path):
+    """Pendant l'assemblage, l'aperçu en direct s'affiche dans le Débruitage qui
+    travaille (a4, b4 puis c4), jamais dans « Enregistrer l'image » ni les aperçus."""
+    seen = []
+
+    class PreviewEngine(RefEngine):
+        def denoise(self, embeds, *, progress=None, **kw):
+            progress(0.5, b"\xff\xd8preview")
+            view = client.get(f"/v1/runs/{run['id']}").json()["nodes"]
+            urls = [st["preview"] for st in view.values() if st["preview"]]
+            seen.append((view, [client.get(u).content for u in urls]))
+            return super().denoise(embeds, **kw)
+
+    client, worker, engine, run = run_on_fake_worker(tmp_path, assembled(),
+                                                     PreviewEngine())
+    try:
+        while worker.run_once():
+            pass
+        shown = []
+        for view, contents in seen:
+            with_preview = [k for k, st in view.items() if st["preview"]]
+            assert len(with_preview) == 1, view
+            (node,) = with_preview
+            assert view[node]["state"] == "running"
+            assert contents == [b"\xff\xd8preview"]
+            shown.append(node)
+        assert sorted(shown) == ["a4", "b4", "c4"] and shown[-1] == "c4"
+        after = client.get(f"/v1/runs/{run['id']}").json()["nodes"]
+        assert not any(st["preview"] for st in after.values())
+        assert after["save"]["images"] and after["pa"]["images"]
     finally:
         client.__exit__(None, None, None)
 

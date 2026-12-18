@@ -211,13 +211,14 @@ def test_apercu_transmis_puis_efface():
     asyncio.run(scenario())
 
 
-def test_apercu_dans_le_noeud_terminal_via_http(tmp_path):
+def test_apercu_dans_le_noeud_debruitage_via_http(tmp_path):
     class PreviewEngine(FakeEngine):
         def denoise(self, embeds, *, progress=None, **kw):
-            # Le suivi pendant le débruitage voit l'aperçu dans « Enregistrer l'image ».
+            # Le suivi pendant le débruitage voit l'aperçu dans le nœud Débruitage ;
+            # « Enregistrer l'image » n'affiche que l'image enregistrée.
             progress(0.5, b"\xff\xd8preview")
             view = client.get(f"/v1/runs/{run['id']}").json()
-            seen.append((view, client.get(view["nodes"]["5"]["preview"]).content))
+            seen.append((view, client.get(view["nodes"]["3"]["preview"]).content))
             return super().denoise(embeds, **kw)
 
     seen = []
@@ -228,9 +229,10 @@ def test_apercu_dans_le_noeud_terminal_via_http(tmp_path):
             assert w.run_once()
         view, preview = seen[0]
         assert view["nodes"]["3"]["state"] == "running" and view["nodes"]["3"]["progress"] == 0.5
-        assert preview == b"\xff\xd8preview"
-        after = client.get(f"/v1/runs/{run['id']}").json()["nodes"]["5"]
-        assert after["preview"] is None and after["images"]
+        assert preview == b"\xff\xd8preview" and view["nodes"]["5"]["preview"] is None
+        after = client.get(f"/v1/runs/{run['id']}").json()["nodes"]
+        assert after["3"]["preview"] is None
+        assert after["5"]["preview"] is None and after["5"]["images"]
 
 
 def test_apercu_des_latents():

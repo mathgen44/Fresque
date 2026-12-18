@@ -16,7 +16,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 ## Fonctionnalités
 
 - **Éditeur de nœuds** dans le navigateur (LiteGraph). Chaque nœud affiche son état, la machine qui l'exécute et sa progression. L'éditeur a aussi des onglets, annuler / rétablir, des workflows enregistrés en JSON dans `workflows/`, et le glisser-déposer ou le collage d'images.
-- **Aperçu en direct** de l'image pendant le débruitage.
+- **Aperçu en direct** de l'image pendant le débruitage, dans le nœud **Débruitage** qui la produit : avec des débruitages en chaîne, chacun montre le sien.
 - **Édition d'images et références** : modifier une image selon une consigne (« la même scène en hiver »), ou combiner jusqu'à 4 images dans un prompt.
 - **Traitement par lot** : mettre une série de photos dans un nœud *Lot d'images*, elles sont toutes modifiées de la même façon, l'une après l'autre.
 - **Charge des machines en direct** : CPU, RAM, GPU et VRAM de chaque machine, avec un court historique, mis à jour pendant la génération.
@@ -254,7 +254,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Composition multi-sujets | 1 à 4 sujets + description de la scène |
 | Essayage virtuel | Personne + 1 ou 2 vêtements, en image ou seulement décrits, + consignes |
 | Format d'image | Largeur et hauteur prêtes pour Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, horizontal ou vertical ; ~1, ~0,5 ou ~2 Mpx) |
-| Débruitage | Taille (réglée ou reliée à un Format d'image), étapes, guidage, graine, jusqu'à 4 références |
+| Débruitage | Taille (réglée ou reliée à un Format d'image), étapes, guidage, graine, jusqu'à 4 références ; affiche l'aperçu en direct de son image (le dernier reste jusqu'au lancement suivant) |
 | Décodage VAE | Latents → image |
 | Identité du visage (FLUX.2) | Visage d'une photo repris pendant le débruitage (gros plan + guidage), force réglable |
 | Détail du visage (FLUX.2) | Visage régénéré en gros plan, avec un visage de référence facultatif |
@@ -262,7 +262,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | Supprimer l'arrière-plan | Image générée ou chargée → PNG transparent |
 | Analyse des visages | Nombre de visages, ressemblance avec une référence |
 | Aperçu de l'image | Affiche l'image d'une étape sans l'enregistrer, et la laisse passer vers la suite |
-| Enregistrer l'image | Écrit le PNG, affiche le résultat et l'aperçu en direct |
+| Enregistrer l'image | Écrit le PNG et affiche l'image enregistrée |
 
 **Essayage virtuel ou Débruitage avec références ?** Les deux envoient les mêmes images au modèle. L'essayage rédige en plus le prompt à votre place : il numérote les images (« la personne de l'image 1 porte la veste de l'image 2 ») et demande de garder le visage, la pose et le décor. Un vêtement peut venir d'une image, reproduite à l'identique, ou de sa seule description si aucune image n'est reliée ; seule la personne est obligatoire. Avec un simple Débruitage, c'est à vous d'écrire ce prompt.
 

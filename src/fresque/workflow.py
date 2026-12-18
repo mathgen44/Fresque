@@ -152,7 +152,7 @@ class NodeStatus(BaseModel):
     images: list[str] = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)  # images enregistrées sur disque
     error: str | None = None
-    preview: str | None = None  # aperçu de l'image en cours de débruitage
+    preview: str | None = None  # aperçu de l'image en cours (nœud Débruitage)
     analyses: list[dict] = Field(default_factory=list)  # analyses des visages terminées
     models: list[str] = Field(default_factory=list)  # modèles 3D terminés (GLB)
 
@@ -604,10 +604,15 @@ class Runs:
                                 1.0 if task.state == State.DONE else task.progress)
                     if kind == StepKind.ANALYZE and job.analysis is not None:
                         st.analyses.append(job.analysis)
-            # Aperçu du débruitage en cours, affiché dans le nœud terminal.
+            # Aperçu du débruitage en cours, affiché dans le nœud Débruitage qui le
+            # produit (chaque Débruitage d'une chaîne montre le sien).
+            denoise_node = out.step_nodes.get(StepKind.DENOISE)
             preview = next((t for job in jobs for t in job.tasks
                             if t.kind == StepKind.DENOISE and t.state == State.RUNNING
                             and t.preview is not None), None)
+            if denoise_node is not None and preview is not None:
+                statuses.setdefault(denoise_node, NodeStatus()).preview = (
+                    f"{API_PREFIX}/tasks/{preview.id}/preview?n={preview.preview_n}")
             if out.batch_node:  # lot d'images : combien sont traitées
                 bst = statuses.setdefault(out.batch_node, NodeStatus())
                 for job in jobs:
@@ -628,8 +633,6 @@ class Runs:
             st = statuses.setdefault(terminal, NodeStatus())
             if waiting:
                 st.state = st.state or State.QUEUED
-            if preview is not None:
-                st.preview = f"{API_PREFIX}/tasks/{preview.id}/preview?n={preview.preview_n}"
             for _ in range(later):
                 _accumulate(st, State.QUEUED, None, None)
             for job in jobs:
@@ -672,12 +675,6 @@ class Runs:
                     st.images.append(f"{API_PREFIX}/jobs/{job.id}/image{step}")
                 elif task.state == State.FAILED or job.state == State.FAILED:
                     st.error = job.error
-                running = next((t for t in job.tasks if t.kind == StepKind.DENOISE
-                                and t.state == State.RUNNING and t.preview is not None),
-                               None)
-                if running is not None:
-                    st.preview = (f"{API_PREFIX}/tasks/{running.id}/preview"
-                                  f"?n={running.preview_n}")
         for st in statuses.values():
             _finish(st)
         states = {j.state for j in all_jobs}

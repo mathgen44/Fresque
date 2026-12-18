@@ -19,7 +19,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 ## Features
 
 - **Node editor** in the browser (LiteGraph). Each node shows its status, the machine running it and its progress. Fresque also has tabs, undo/redo, workflows saved as JSON in `workflows/`, and drag-and-drop or paste of images.
-- **Live preview** of the image while it is being denoised.
+- **Live preview** of the image while it is being denoised, shown in the **Débruitage** (denoise) node that produces it: with chained denoises, each one shows its own.
 - **Image editing and references**: edit an image from an instruction (“the same scene in winter”), or combine up to 4 images in one prompt.
 - **Batch processing**: put a series of photos in an *image batch* node and they are all edited the same way, one after another.
 - **Live machine load**: CPU, RAM, GPU and VRAM of each machine, with a short history, updated while you generate.
@@ -257,7 +257,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Composition multi-sujets | Multi-subject composition | 1–4 subjects + scene description |
 | Essayage virtuel | Virtual try-on | Person + 1–2 garments, as images or only described, + instructions |
 | Format d'image | Image format | Width and height ready for Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, landscape or portrait; ~1, ~0.5 or ~2 MP) |
-| Débruitage | Denoise | Size (set, or connected to an image format), steps, guidance, seed, up to 4 references |
+| Débruitage | Denoise | Size (set, or connected to an image format), steps, guidance, seed, up to 4 references; shows the live preview of its image (the last one stays until the next run) |
 | Décodage VAE | Decode | Latents → image |
 | Identité du visage (FLUX.2) | Face identity | Face of a photo kept during denoising (close-up + guidance), adjustable strength |
 | Détail du visage (FLUX.2) | Face detail | Face regenerated as a close-up, optional reference face |
@@ -265,7 +265,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | Supprimer l'arrière-plan | Remove background | Generated or loaded image → transparent PNG |
 | Analyse des visages | Face analysis | Face count and similarity to a reference |
 | Aperçu de l'image | Preview image | Shows the image of a step without saving it, and passes it on |
-| Enregistrer l'image | Save image | Writes the PNG, shows the result and the live preview |
+| Enregistrer l'image | Save image | Writes the PNG and shows the saved image |
 
 **Virtual try-on or Denoise with references?** Both send the same images to the model. The try-on node also writes the prompt for you: it numbers the images (“the person from image 1 wearing the jacket from image 2”) and asks to keep the face, pose and background. A garment can come from an image, copied exactly, or only from its description when no image is connected; only the person is required. With a plain Débruitage node, you write that prompt yourself.
 
