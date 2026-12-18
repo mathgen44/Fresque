@@ -39,7 +39,7 @@ SUBDIRS = {
     "text_encoder": ("text_encoders", "clip"),
     "vae": ("vae",),
 }
-EXTENSIONS = (".safetensors", ".sft")
+EXTENSIONS = (".safetensors", ".sft", ".gguf")  # GGUF : encodeurs de texte seulement
 # Suffixes des métadonnées de quantification de ComfyUI : ignorés au chargement.
 QUANT_SUFFIXES = (".weight_scale", ".weight_scale_2", ".input_scale", ".comfy_quant",
                   ".scale_weight", ".scale_input", ".comfy_attention.config")
@@ -48,6 +48,10 @@ BYTES_PER_PARAM = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "F8_E5M2": 1, "U
 
 
 def read_header(path: Path) -> dict:
+    if Path(path).suffix.lower() == ".gguf":  # llama.cpp : noms traduits (voir gguf.py)
+        from fresque import gguf
+
+        return gguf.header(path)
     with open(path, "rb") as f:
         (length,) = struct.unpack("<Q", f.read(8))
         header = json.loads(f.read(length))
@@ -180,14 +184,15 @@ def compatible_text_encoders(tr: ModelFile, encoders: list[ModelFile]) -> list[M
 
     Dimension : couches empilées × taille de l'encodeur = dimension d'entrée du texte.
     FLUX 3 a été entraîné avec Qwen3-VL ; FLUX.2 avec Qwen3 texte (Qwen3-VL n'y sert
-    qu'en dernier recours). Ensuite, encodeur non quantifié (plus fidèle), puis par nom."""
+    qu'en dernier recours). Ensuite, encodeur non quantifié (plus fidèle), puis hors GGUF
+    (souvent une version modifiée du modèle : seulement si on la choisit), puis par nom."""
     needed = tr.config["joint_attention_dim"]
     stacked = STACKED_LAYERS[tr.family]
     vision = tr.family == "flux3"
     found = [te for te in encoders if stacked * te.config["hidden_size"] == needed
              and (te.config.get("vision") or not vision)]
     return sorted(found, key=lambda f: (f.config.get("vision", False) != vision, f.fp8,
-                                        f.name))
+                                        f.path.suffix.lower() == ".gguf", f.name))
 
 
 def _detect_flux3(h: dict) -> dict | None:
@@ -271,6 +276,9 @@ def _detect_vae(h: dict) -> tuple[str, dict] | None:
 
 def inspect_file(path: Path, kind: str) -> ModelFile | str:
     """Reconnaît un fichier ; renvoie la raison s'il n'est pas pris en charge."""
+    is_gguf = path.suffix.lower() == ".gguf"
+    if is_gguf and kind != "text_encoder":
+        return "GGUF : pris en charge pour les encodeurs de texte seulement"
     try:
         h = read_header(path)
     except (OSError, ValueError, struct.error) as exc:
@@ -282,10 +290,12 @@ def inspect_file(path: Path, kind: str) -> ModelFile | str:
         out, packed = tensors[k]["shape"]
         tensors[k] = {**tensors[k], "dtype": "NVFP4", "shape": [out, packed * 2]}
     bf16 = sum(_numel(v["shape"]) * 2 for v in tensors.values()
-               if v["dtype"] in ("BF16", "F16", "F32", "F8_E4M3", "F8_E5M2", "NVFP4", "I8"))
-    # FP8, NVFP4 ou INT8 (ComfyUI, ex. `int8_convrot`) : décompressés au chargement.
+               if v["dtype"] in ("BF16", "F16", "F32", "F8_E4M3", "F8_E5M2", "NVFP4", "I8")
+               or v["dtype"].startswith("GGUF_"))
+    # FP8, NVFP4 ou INT8 (ComfyUI, ex. `int8_convrot`), GGUF quantifié (Q4_0, Q8_0, Q4_K…) :
+    # décompressés au chargement.
     fp8 = bool(nvfp4) or any(v["dtype"].startswith("F8") or v["dtype"] == "I8"
-                             for v in h.values())
+                             or (v["dtype"].startswith("GGUF_Q")) for v in h.values())
     if kind == "transformer":
         flux3 = _detect_flux3(tensors)
         if flux3 is not None:
@@ -299,6 +309,14 @@ def inspect_file(path: Path, kind: str) -> ModelFile | str:
         cfg = _detect_qwen3(tensors)
         if cfg is None:
             return "encodeur non pris en charge (Qwen3 attendu ; Mistral de FLUX.2 dev : à venir)"
+        if is_gguf:
+            from fresque import gguf
+
+            if missing := gguf.unsupported(path):
+                return (f"GGUF de type {', '.join(missing)} non pris en charge (Q4_0, Q4_1, "
+                        f"Q5_0, Q5_1, Q8_0, Q4_K, Q5_K, Q6_K, F16, BF16 ou F32 attendus)")
+            # Qwen3-VL en GGUF : la tour de vision est dans un fichier à part (mmproj).
+            cfg["vision"] = gguf.architecture(path) in gguf.VISION_ARCHS
         return ModelFile(path, kind, "qwen3", "hf", cfg, bf16 // 2**20, fp8)
     found = _detect_vae(tensors)
     if found is None:

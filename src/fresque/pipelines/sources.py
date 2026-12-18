@@ -214,6 +214,10 @@ def read_state_dict(path: Path, keep=lambda k: True, rename=lambda k: k) -> dict
     import torch
     from safetensors import safe_open
 
+    if Path(path).suffix.lower() == ".gguf":  # encodeur de texte de llama.cpp
+        from fresque import gguf
+
+        return gguf.read_state_dict(Path(path), keep=keep, rename=rename)
     out = {}
     with safe_open(str(path), framework="pt") as f:
         keys = set(f.keys())
