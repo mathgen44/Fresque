@@ -297,6 +297,7 @@ class Flux2Klein:
             for name, fmt in quantized.items()
         } if quant_cache_dir else {}
         self.from_cache = [n for n, p in cache_files.items() if p.is_file()]
+        self.quant_cache_dir = quant_cache_dir  # aussi pour un changement d'encodeur
         sizes = source.sizes_mib()
         self.quantize_s = 0.0
         loaded = {}
@@ -403,6 +404,80 @@ class Flux2Klein:
         """Renvoie les modèles en RAM : ils reviennent sur le GPU à la tâche suivante."""
         if self.residency:
             self.residency.release_all()
+
+    @property
+    def text_encoder_name(self) -> str | None:
+        """Fichier de l'encodeur de texte utilisé (métadonnées, journal)."""
+        return getattr(self.source, "text_encoder_name", None)
+
+    def set_text_encoder(self, name: str | None) -> bool:
+        """Remplace l'encodeur de texte (None : choix automatique du catalogue) sans
+        recharger le transformer ni le VAE ; même format (BF16, quantifié, CPU) que
+        l'encodeur remplacé : même architecture, donc même taille. Renvoie True si un
+        autre encodeur a été chargé. Lève `catalog.TextEncoderError` s'il est absent
+        ou incompatible, NotImplementedError si seul un rechargement complet le peut."""
+        import logging
+
+        import torch
+
+        from fresque import quant_cache
+        from fresque.quantize import quantize_module
+
+        source = self.source.with_text_encoder(name)
+        ids = source.ids("text_encoder")
+        if ids == self.source.ids("text_encoder"):
+            self.source = source
+            return False
+        if "text_encoder" in self.components:
+            if self.strategy == "sequential":
+                raise NotImplementedError("stratégie « sequential » : rechargement complet")
+            t0 = time.perf_counter()
+            # L'ancien encodeur est libéré sans repasser par la RAM.
+            if self.residency:
+                self.residency.resident.pop("text_encoder", None)
+            self.pipe.text_encoder = None
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            fmt = self.formats.get("text_encoder", "bf16")
+            quantized = fmt not in ("bf16", "cpu")
+            cache_file = quant_cache.cache_path(self.quant_cache_dir, *ids, "text_encoder", fmt) \
+                if quantized and self.quant_cache_dir else None
+            size = source.sizes_mib()["text_encoder"]
+            if quantized:
+                before = torch.cuda.memory_allocated()
+                if cache_file is not None and cache_file.is_file():
+                    module = source.empty("text_encoder")
+                    quant_cache.load_into(module, cache_file, fmt)
+                    module.to("cuda")
+                else:
+                    module = source.load("text_encoder")
+                    quantize_module(module, fmt, "cuda")
+                    if cache_file is not None:
+                        quant_cache.save(module, cache_file)
+                size = (torch.cuda.memory_allocated() - before) // metrics.MIB
+                if self.strategy == "offload":
+                    module.to("cpu")
+                    torch.cuda.empty_cache()
+            else:
+                module = source.load("text_encoder")
+                if self.text_encoder_on_cpu:
+                    module.to(self.cpu_dtype)
+            gc.collect()
+            self.pipe.text_encoder = module
+            if self.residency and not self.text_encoder_on_cpu:
+                self.residency.modules["text_encoder"] = module
+                self.residency.sizes["text_encoder"] = size
+                self.sizes_mib["text_encoder"] = size
+                if self.strategy == "gpu":
+                    self.residency.ensure("text_encoder")
+            logging.getLogger("fresque.engine").info(
+                "encodeur de texte : %s → %s (%.1f s)", self.source.text_encoder_name,
+                source.text_encoder_name, time.perf_counter() - t0)
+        self.source = source
+        # Embeddings mis en cache par encodeur : clé de cet encodeur.
+        self._model_tag["model"], self._model_tag["revision"] = ids
+        return True
 
     def _fit_references(self, images, width: int, height: int):
         """Réduit les références si le débruitage risque de dépasser la VRAM libre

@@ -226,6 +226,10 @@ def _image_params(required_prompt: bool) -> dict:
                   "default FLUX.2 Klein 4B. FLUX 3 Image Klein 'base' models need about "
                   "50 steps and guidance 3.5 (distilled ones: 16 steps, guidance 1). "
                   "A LoRA must match the model family (FLUX.2 or FLUX 3)."},
+        "text_encoder": {"type": "string", "description": "Text encoder file to use with "
+                         "the model (see text_encoders in fresque_status: only those "
+                         "listed for the model fit). Omit for the automatic choice (the "
+                         "most faithful compatible one, e.g. BF16 rather than FP8)."},
         "references": {"type": "array", "items": {"type": "string"}, "maxItems": 4,
                        "description": "Up to 4 reference images (local file paths): "
                        "edit an image, keep a character or a style. The prompt then says "
@@ -361,8 +365,8 @@ TOOLS: list[dict] = [
      "inputSchema": _schema(required=["id"], id={"type": "string"})},
     {"name": "fresque_status",
      "title": "Fresque status",
-     "description": "Machines connected to Fresque, available models, LoRA and upscalers, "
-     "and the run queue.",
+     "description": "Machines connected to Fresque, available models (with the text "
+     "encoders that fit each one), LoRA and upscalers, and the run queue.",
      "inputSchema": _schema()},
 ]
 
@@ -387,7 +391,7 @@ class Tools:
 
     def _image_request(self, a: dict, prefix: str) -> dict:
         req: dict[str, Any] = {"prompt": a.get("prompt", ""), "prefix": prefix}
-        for key in ("width", "height", "steps", "guidance", "model"):
+        for key in ("width", "height", "steps", "guidance", "model", "text_encoder"):
             if a.get(key) is not None:
                 req[key] = a[key]
         req["seed"] = a["seed"] if a.get("seed") is not None else random.randint(0, SEED_MAX)
@@ -595,10 +599,21 @@ class Tools:
                           "busy": bool(w.get("busy_with")), "roles": w["roles"]}
                          for w in workers],
             "models": models,
+            # Encodeurs de texte au choix pour chaque modèle (le premier : automatique).
+            "text_encoders": _text_encoders(workers),
             "loras": sorted({x for w in workers for x in w.get("loras") or []}),
             "upscalers": sorted({x for w in workers for x in w.get("upscalers") or []}),
             "queue": {"running": len(queue["running"]), "queued": len(queue["queued"])},
         }, []
+
+
+def _text_encoders(workers: list[dict]) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for w in workers:
+        for model, names in (w.get("text_encoders") or {}).items():
+            known = found.setdefault(model, [])
+            known += [n for n in names if n not in known]
+    return found
 
 
 def preview(path: Path) -> list[dict]:

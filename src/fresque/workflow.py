@@ -242,10 +242,13 @@ class Runs:
 
     def submit(self, wf: Workflow) -> Run:
         token = nodes.UPLOADS.set(self.uploads)
+        encoders = getattr(self.coord, "text_encoders", None)
+        token_encoders = nodes.TEXT_ENCODERS.set(encoders() if encoders else None)
         try:
             terminals = compile_workflow(wf)
             outputs, followers, upstream, mirrors = self._stages(terminals)
         finally:
+            nodes.TEXT_ENCODERS.reset(token_encoders)
             nodes.UPLOADS.reset(token)
         aliases = self._shared(outputs, followers)
         mirrors = self._unalias(mirrors, aliases, outputs)

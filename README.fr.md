@@ -38,7 +38,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Galerie** :
   - toutes les images, avec leur prompt, graine, modèle, références et LoRA ;
   - recherche ;
-  - « Réutiliser les paramètres » remplit le graphe et redonne la même image ;
+  - « Réutiliser les paramètres » remplit le graphe (modèle, encodeur de texte, LoRA…) et redonne la même image ;
   - « Retoucher » fait de l'image une référence.
 - **Adaptation automatique au matériel** :
   - choisit BF16, INT8, FP8 natif ou NF4 pour chaque composant ;
@@ -138,6 +138,8 @@ Fresque reconnaît chaque fichier à son contenu :
 - fichiers FP8 / NVFP4 / INT8 (dont `int8_convrot`) de ComfyUI, décompressés puis quantifiés à nouveau selon votre GPU.
 
 Il associe aussi au modèle un encodeur de texte compatible : de préférence un Qwen3 texte (ex. `qwen_3_8b_fp8mixed`), non quantifié s'il y en a un. Les encodeurs Qwen3-VL (ex. `qwen3vl_8b_int8_convrot`, prévus pour d'autres modèles dans ComfyUI) ne servent qu'en dernier recours, sans leur partie vision, car FLUX.2 Klein a été entraîné avec Qwen3 texte. FLUX 3 Image Klein, lui, ne prend qu'un encodeur Qwen3-VL.
+
+Quand plusieurs encodeurs conviennent (ex. le même Qwen3 en BF16 et en FP8), `fresque models` les liste tous (« au choix aussi : … ») et le nœud « Modèle » de l'éditeur propose un choix **encodeur de texte** : « automatique » (défaut, le plus fidèle) ou l'un des encodeurs compatibles avec le modèle choisi — la liste suit le modèle, d'après la dimension du texte et la famille (Qwen3 pour FLUX.2, Qwen3-VL pour FLUX 3). Changer d'encodeur ne recharge que l'encodeur, pas le transformer ; un encodeur incompatible est refusé sur le nœud, avec la liste de ceux qui conviennent. Les anciens workflows restent en mode automatique. En ligne de commande : `--text-encoder <nom>` ; par l'API : champ `text_encoder` de la demande.
 
 Pour réutiliser les modèles d'une installation ComfyUI sans les copier, ajouter son dossier dans `config.local.yaml` :
 
@@ -582,13 +584,13 @@ Ou dans la configuration JSON d'un autre client :
 
 | Outil | Rôle |
 |---|---|
-| `generate_image` | image(s) depuis un prompt : taille, graine, variantes, jusqu'à 4 images de référence (retouche, personnages cohérents), LoRA, `transparent` (PNG avec transparence, pour les sprites et icônes), agrandissement |
+| `generate_image` | image(s) depuis un prompt : taille, graine, variantes, jusqu'à 4 images de référence (retouche, personnages cohérents), LoRA, encodeur de texte (`text_encoder`, automatique par défaut), `transparent` (PNG avec transparence, pour les sprites et icônes), agrandissement |
 | `process_image` | détourage et/ou agrandissement d'une image existante |
 | `image_to_3d` | GLB texturé depuis une image, avec jusqu'à 3 autres vues |
 | `text_to_3d` | l'image d'un objet depuis un prompt, puis son GLB |
 | `list_workflows`, `describe_workflow`, `run_workflow` | lancer un workflow enregistré dans l'éditeur, en changeant certains réglages (`{"2.prompt": "une potion rouge", "graine": 7}` ; un réglage d'image prend un chemin de fichier) |
 | `get_result`, `cancel` | suivre une demande longue (`wait: false`, ou au-delà de `timeout`), l'arrêter |
-| `fresque_status` | machines, modèles, LoRA, réseaux d'agrandissement, file |
+| `fresque_status` | machines, modèles (et encodeurs de texte au choix pour chacun), LoRA, réseaux d'agrandissement, file |
 
 Chaque outil copie son résultat vers `destination` : un fichier (`assets/props/coffre.glb` ; `text_to_3d` écrit alors aussi `coffre.png`) ou un dossier. Donner un chemin absolu, ou lancer le serveur avec `--dir <dossier du jeu>` : les chemins relatifs partent de ce dossier. Sans `destination`, l'outil renvoie le fichier que Fresque a enregistré dans `outputs/`. Les images reviennent aussi en petit aperçu, pour que l'agent puisse les vérifier. Autres options : `--coordinator http://pc:8420` pour une application lancée sur une autre machine ; `--max-wait 100` pour un client qui coupe les appels longs (Claudio abandonne après 120 s) : passé ce délai, l'outil rend l'identifiant de la demande et l'agent récupère les fichiers avec `get_result`, car un modèle 3D prend plusieurs minutes.
 

@@ -16,6 +16,10 @@ couches sont empilées (dimension d'entrée du texte = 3 × taille de l'encodeur
 FLUX 3, un Qwen3-VL dont 8 couches sont empilées (8 × taille). Sans VAE compatible,
 celui de FLUX.2 (commun aux deux familles) est utilisé.
 
+Quand plusieurs encodeurs conviennent (ex. BF16 et FP8 du même Qwen3), le plus fidèle
+est choisi automatiquement ; un autre peut être demandé (`ModelEntry.with_text_encoder`,
+nœud « Modèle » de l'éditeur).
+
 Les dépôts au format diffusers (téléchargés depuis Hugging Face dans
 `models/huggingface/`, ou copiés dans `models/diffusers/<nom>/`) sont aussi listés.
 
@@ -27,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 SUBDIRS = {
@@ -94,6 +98,8 @@ class ModelEntry:
     text_encoder: ModelFile | None = None
     vae: ModelFile | None = None  # None : VAE de FLUX.2 par défaut
     distilled: bool = True
+    # Encodeurs compatibles, du préféré (choix automatique) au moins fidèle.
+    text_encoders: list[ModelFile] = field(default_factory=list)
 
     @property
     def family(self) -> str:
@@ -104,7 +110,30 @@ class ModelEntry:
         if self.source == "diffusers":
             return f"{self.name} (dépôt diffusers)"
         vae = self.vae.name if self.vae else "VAE FLUX.2 par défaut"
-        return f"{self.name} — encodeur {self.text_encoder.name}, {vae}"
+        others = [te.name for te in self.text_encoders if te.name != self.text_encoder.name]
+        also = f" (au choix aussi : {', '.join(others)})" if others else ""
+        return f"{self.name} — encodeur {self.text_encoder.name}{also}, {vae}"
+
+    def text_encoder_names(self) -> list[str]:
+        """Encodeurs au choix pour ce modèle ; le premier est le choix automatique."""
+        return [te.name for te in self.text_encoders]
+
+    def with_text_encoder(self, name: str | None) -> ModelEntry:
+        """Ce modèle avec l'encodeur `name` (None : choix automatique).
+        Lève TextEncoderError si l'encodeur est absent ou incompatible."""
+        if not name or name == AUTO_TEXT_ENCODER:
+            return self
+        if self.source == "diffusers":
+            raise TextEncoderError(
+                f"{self.name} : dépôt diffusers, son encodeur de texte est intégré "
+                f"(« {name} » ne peut pas le remplacer)")
+        te = next((f for f in self.text_encoders if f.name == name), None)
+        if te is None:
+            choices = ", ".join(self.text_encoder_names()) or "aucun"
+            raise TextEncoderError(
+                f"encodeur de texte « {name} » incompatible avec {self.name} ou absent "
+                f"({text_encoder_wanted(self.transformer)} attendu ; au choix : {choices})")
+        return replace(self, text_encoder=te)
 
 
 @dataclass
@@ -120,6 +149,13 @@ class Catalog:
         return self.entries.get(name)
 
 
+AUTO_TEXT_ENCODER = "automatique"  # encodeur choisi par le catalogue
+
+
+class TextEncoderError(ValueError):
+    """Encodeur de texte demandé absent ou incompatible avec le modèle."""
+
+
 # --- Reconnaissance des fichiers ------------------------------------------------------
 
 
@@ -130,6 +166,28 @@ def _layers(header: dict, prefix: str) -> int:
 
 # Encodeur de FLUX 3 : 8 couches de Qwen3-VL empilées ; de FLUX.2 : 3 couches de Qwen3.
 STACKED_LAYERS = {"flux2": 3, "flux3": 8}
+
+
+def text_encoder_wanted(tr: ModelFile) -> str:
+    """Encodeur attendu par un modèle de débruitage, en clair."""
+    stacked = STACKED_LAYERS[tr.family]
+    kind = "Qwen3-VL" if tr.family == "flux3" else "Qwen3"
+    return f"{kind} de taille {tr.config['joint_attention_dim'] // stacked}"
+
+
+def compatible_text_encoders(tr: ModelFile, encoders: list[ModelFile]) -> list[ModelFile]:
+    """Encodeurs utilisables avec `tr`, du préféré au moins fidèle.
+
+    Dimension : couches empilées × taille de l'encodeur = dimension d'entrée du texte.
+    FLUX 3 a été entraîné avec Qwen3-VL ; FLUX.2 avec Qwen3 texte (Qwen3-VL n'y sert
+    qu'en dernier recours). Ensuite, encodeur non quantifié (plus fidèle), puis par nom."""
+    needed = tr.config["joint_attention_dim"]
+    stacked = STACKED_LAYERS[tr.family]
+    vision = tr.family == "flux3"
+    found = [te for te in encoders if stacked * te.config["hidden_size"] == needed
+             and (te.config.get("vision") or not vision)]
+    return sorted(found, key=lambda f: (f.config.get("vision", False) != vision, f.fp8,
+                                        f.name))
 
 
 def _detect_flux3(h: dict) -> dict | None:
@@ -302,32 +360,20 @@ def scan(roots: list[Path]) -> Catalog:
                         catalog.files.append(result)
 
     for tr in by_kind["transformer"]:
-        needed = tr.config["joint_attention_dim"]
-        stacked = STACKED_LAYERS[tr.family]
-        encoders = [te for te in by_kind["text_encoder"]
-                    if stacked * te.config["hidden_size"] == needed]
-        # FLUX 3 a été entraîné avec Qwen3-VL ; FLUX.2 avec Qwen3 texte (Qwen3-VL n'y
-        # sert qu'en dernier recours).
-        vision = tr.family == "flux3"
-        if vision:
-            encoders = [te for te in encoders if te.config.get("vision")]
+        encoders = compatible_text_encoders(tr, by_kind["text_encoder"])
         if not encoders:
-            wanted = "Qwen3-VL" if vision else "Qwen3"
-            catalog.ignored.append((tr.path, f"aucun encodeur compatible ({wanted} de taille "
-                                             f"{needed // stacked} attendu dans "
+            catalog.ignored.append((tr.path, f"aucun encodeur compatible "
+                                             f"({text_encoder_wanted(tr)} attendu dans "
                                              f"text_encoders/)"))
             continue
-        # Préférence : l'encodeur de la famille (Qwen3 texte pour FLUX.2), puis encodeur
-        # non quantifié (plus fidèle), puis le premier par nom.
-        te = sorted(encoders, key=lambda f: (f.config.get("vision", False) != vision, f.fp8,
-                                             f.name))[0]
+        te = encoders[0]  # choix automatique
         vae = next((v for v in by_kind["vae"]
                     if v.config["bn_channels"] == tr.config["in_channels"]), None)
         name = tr.name
         if name in catalog.entries:
             name = f"{name} ({tr.path.parent.name})"
         catalog.entries[name] = ModelEntry(
-            name, "files", transformer=tr, text_encoder=te, vae=vae,
+            name, "files", transformer=tr, text_encoder=te, vae=vae, text_encoders=encoders,
             # Les variantes « base » de Klein ne sont pas distillées (≈ 50 étapes) ; FLUX 3
             # distillé se reconnaît à ses poids (« flow map »).
             distilled=tr.config["flow_map"] if tr.family == "flux3"

@@ -41,7 +41,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Gallery**:
   - every image with its prompt, seed, model, references and LoRAs;
   - search;
-  - “reuse parameters” rebuilds the graph and gives the same image again;
+  - “reuse parameters” rebuilds the graph (model, text encoder, LoRA…) and gives the same image again;
   - “retouch” makes the image a reference.
 - **Automatic hardware planning**:
   - picks BF16, INT8, native FP8 or NF4 for each component;
@@ -141,6 +141,8 @@ Fresque recognizes each file by its content:
 - ComfyUI FP8 / NVFP4 / INT8 checkpoints (including `int8_convrot`), which are decompressed and quantized again to suit your GPU.
 
 It also pairs the model with a compatible text encoder: preferably a text-only Qwen3 (e.g. `qwen_3_8b_fp8mixed`), unquantized if one is available. Qwen3-VL encoders (e.g. `qwen3vl_8b_int8_convrot`, meant for other models in ComfyUI) are only a last resort, loaded without their vision part, because FLUX.2 Klein was trained with text-only Qwen3. FLUX 3 Image Klein, on the contrary, only takes a Qwen3-VL encoder.
+
+When several encoders fit (e.g. the same Qwen3 in BF16 and FP8), `fresque models` lists them all ("au choix aussi : …") and the editor's "Modèle" node offers a **text encoder** choice: "automatique" (default, the most faithful one) or any encoder compatible with the chosen model — the list follows the model, based on the text dimension and the family (Qwen3 for FLUX.2, Qwen3-VL for FLUX 3). Switching encoders only reloads the encoder, not the transformer; an incompatible encoder is refused on the node, with the list of those that fit. Older workflows stay in automatic mode. On the command line: `--text-encoder <name>`; through the API: the request's `text_encoder` field.
 
 To use the models of an existing ComfyUI install without copying them, add their folder to `config.local.yaml`:
 
@@ -585,13 +587,13 @@ Or in the JSON configuration of another client:
 
 | Tool | What it does |
 |---|---|
-| `generate_image` | image(s) from a prompt: size, seed, variants, up to 4 reference images (editing, consistent characters), LoRA, `transparent` (PNG with alpha, for sprites and icons), upscaling |
+| `generate_image` | image(s) from a prompt: size, seed, variants, up to 4 reference images (editing, consistent characters), LoRA, text encoder (`text_encoder`, automatic by default), `transparent` (PNG with alpha, for sprites and icons), upscaling |
 | `process_image` | background removal and/or upscaling of an existing image |
 | `image_to_3d` | textured GLB from an image, with up to 3 extra views |
 | `text_to_3d` | an image of an object from a prompt, then its GLB |
 | `list_workflows`, `describe_workflow`, `run_workflow` | run a workflow saved in the editor, with some settings changed (`{"2.prompt": "a red potion", "graine": 7}`; an image setting takes a file path) |
 | `get_result`, `cancel` | follow up on a long request (`wait: false`, or past `timeout`), stop it |
-| `fresque_status` | machines, models, LoRA, upscalers, queue |
+| `fresque_status` | machines, models (with the text encoders that fit each one), LoRA, upscalers, queue |
 
 Each tool copies its result to `destination`: a file (`assets/props/chest.glb`; `text_to_3d` then also writes `chest.png`) or a folder. Give an absolute path, or start the server with `--dir <game folder>`: relative paths are resolved against it. Without `destination`, the tool returns the file Fresque saved in `outputs/`. Images also come back as a small preview, so the agent can check them. Other options: `--coordinator http://pc:8420` for an app on another machine; `--max-wait 100` for a client that cuts off long calls (Claudio stops after 120 s): past that delay, a tool returns the request id and the agent fetches the files with `get_result`, since a 3D model takes several minutes.
 

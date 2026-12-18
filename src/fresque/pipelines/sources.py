@@ -10,8 +10,10 @@ ou vide (paramètres sur `meta`) pour le remplir depuis le cache des poids quant
 
 from __future__ import annotations
 
+import copy
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 from fresque import catalog as cat
@@ -51,6 +53,18 @@ class DiffusersSource:
         self.name = name or self.directory.parent.parent.name
         index = json.loads((self.directory / "model_index.json").read_text(encoding="utf-8"))
         self.distilled = bool(index.get("is_distilled", True))
+
+    @property
+    def text_encoder_name(self) -> str:
+        return f"{self.name} (intégré)"
+
+    def with_text_encoder(self, name: str | None):
+        """Encodeur intégré au dépôt : seul le choix automatique est possible."""
+        if not name or name == cat.AUTO_TEXT_ENCODER:
+            return self
+        raise cat.TextEncoderError(
+            f"{self.name} : dépôt diffusers, son encodeur de texte est intégré "
+            f"(« {name} » ne peut pas le remplacer)")
 
     def ids(self, component: str) -> tuple[str, str]:
         """(modèle, révision) : clés des caches (embeddings, poids quantifiés)."""
@@ -274,10 +288,13 @@ def flux2_transformer_config(cfg: dict) -> dict:
 
 
 class FilesSource:
-    def __init__(self, entry: cat.ModelEntry, base_dir: Path):
+    def __init__(self, entry: cat.ModelEntry, base_dir: Path, roots: list[Path] | None = None):
+        """`roots` : dossiers de modèles, relus si un encodeur demandé n'était pas encore
+        présent au chargement du modèle."""
         from fresque.pipelines import flux2_klein, flux3_klein
 
         self.entry = entry
+        self.roots = list(roots or [])
         self.name = entry.name
         self.base = Path(base_dir)
         self.distilled = entry.distilled
@@ -285,6 +302,29 @@ class FilesSource:
         # Couches de l'encodeur gardées : jusqu'à la dernière dont l'état caché sert.
         self.keep_layers = (flux3_klein.TEXT_ENCODER_KEEP_LAYERS if self.family == "flux3"
                             else flux2_klein.TEXT_ENCODER_KEEP_LAYERS)
+
+    @property
+    def text_encoder_name(self) -> str:
+        return self.entry.text_encoder.name
+
+    def with_text_encoder(self, name: str | None) -> FilesSource:
+        """Même modèle avec l'encodeur `name` (None ou « automatique » : celui que le
+        catalogue préfère). Lève cat.TextEncoderError s'il est absent ou incompatible."""
+        entry = self.entry
+        if name and name != cat.AUTO_TEXT_ENCODER and name not in entry.text_encoder_names() \
+                and self.roots:  # déposé depuis le chargement du modèle ?
+            fresh = cat.scan(self.roots).find(self.name)
+            if fresh is not None and fresh.transformer is not None \
+                    and fresh.transformer.path == entry.transformer.path:
+                entry = fresh
+        if not name or name == cat.AUTO_TEXT_ENCODER:
+            entry = replace(entry, text_encoder=entry.text_encoders[0]) \
+                if entry.text_encoders else entry
+        else:
+            entry = entry.with_text_encoder(name)
+        source = copy.copy(self)
+        source.entry = entry
+        return source
 
     def _te_key(self, key: str) -> str:
         """Nom d'un tenseur de l'encodeur dans Qwen3ForCausalLM (`model.layers.…`)."""
@@ -431,16 +471,19 @@ def _load(model, state: dict, path: Path) -> None:
             f"en trop : {result.unexpected_keys[:4]})")
 
 
-def resolve(model: str, roots: list[Path], models_dir: Path):
-    """Source pour un nom du catalogue ou un identifiant Hugging Face."""
+def resolve(model: str, roots: list[Path], models_dir: Path, text_encoder: str | None = None):
+    """Source pour un nom du catalogue ou un identifiant Hugging Face, avec l'encodeur
+    de texte `text_encoder` (None : choix automatique du catalogue)."""
     from fresque.pipelines.flux2_klein import ensure_downloaded
 
     catalog = cat.scan(roots)
     entry = catalog.find(model)
     if entry is not None and entry.source == "files":
-        return FilesSource(entry, base_assets(models_dir))
-    if entry is not None:
-        return DiffusersSource(entry.directory, name=model)
-    if "/" in model:  # identifiant Hugging Face pas encore téléchargé
-        return DiffusersSource(ensure_downloaded(model, Path(models_dir)), name=model)
-    raise ValueError(f"modèle introuvable : {model} (voir `fresque models`)")
+        source = FilesSource(entry, base_assets(models_dir), roots)
+    elif entry is not None:
+        source = DiffusersSource(entry.directory, name=model)
+    elif "/" in model:  # identifiant Hugging Face pas encore téléchargé
+        source = DiffusersSource(ensure_downloaded(model, Path(models_dir)), name=model)
+    else:
+        raise ValueError(f"modèle introuvable : {model} (voir `fresque models`)")
+    return source.with_text_encoder(text_encoder)

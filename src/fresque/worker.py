@@ -19,6 +19,7 @@ import time
 from collections import OrderedDict
 from typing import Protocol
 
+from fresque.catalog import TextEncoderError
 from fresque.protocol import (
     API_PREFIX,
     META_HEADER,
@@ -29,9 +30,13 @@ from fresque.protocol import (
     WorkerRegistration,
     output_blob_id,
     runs_model,
+    uses_text_encoder,
 )
 
 log = logging.getLogger("fresque.worker")
+
+# Étape qui n'encode aucun prompt : l'encodeur de texte chargé convient, quel qu'il soit.
+KEEP_ENCODER = object()
 
 MEMORY_EVERY_S = 5.0  # détail de la mémoire (parcours des poids du modèle)
 
@@ -151,6 +156,7 @@ class EngineGate:
     def __init__(self, engine, model: str):
         self.engine = engine
         self.model = model
+        self.text_encoder: str | None = None  # encodeur demandé (None : automatique)
         self.gpu = threading.Lock()
         self._cond = threading.Condition()
         self._users = 0
@@ -251,8 +257,10 @@ class Worker:
         que le coordinateur répartisse correctement dès la première tâche.
 
         `engine_factory(modèle)` : charge un autre modèle à la demande (sinon le worker ne
-        sert que le modèle de `engine`). `models_provider()` : modèles présents sur la
-        machine, relu régulièrement (un fichier déposé apparaît sans redémarrage).
+        sert que le modèle de `engine`) ; `engine_factory(modèle, text_encoder=nom)`
+        avec un encodeur de texte choisi. `models_provider()` : modèles présents sur la
+        machine, relu régulièrement (un fichier déposé apparaît sans redémarrage) ; liste
+        de noms, ou {modèle: encodeurs de texte au choix, le premier automatique}.
 
         `gate`, `leader` : voie secondaire d'une machine (voir `encoder_lane`), qui
         partage le moteur et suit la pause du worker principal.
@@ -372,9 +380,14 @@ class Worker:
         changed = False
         if self.models_provider is not None:
             try:
-                models = sorted(set(self.models_provider()))
-                changed = models != sorted(self.reg.models)
+                found = self.models_provider()
+                encoders = {m: list(e) for m, e in found.items()} \
+                    if isinstance(found, dict) else {}
+                models = sorted(set(found))
+                changed = models != sorted(self.reg.models) or \
+                    encoders != self.reg.text_encoders
                 self.reg.models = models
+                self.reg.text_encoders = encoders
             except Exception as exc:
                 log.warning("modèles illisibles : %s", exc)
         if self.upscalers_provider is not None:
@@ -448,6 +461,7 @@ class Worker:
             estimates=self.estimates,
             model=self.reg.model,
             models=self.reg.models if models_changed else None,
+            text_encoders=self.reg.text_encoders if models_changed else None,
             loras=self.reg.loras if models_changed else None,
             flux3_loras=self.reg.flux3_loras if models_changed else None,
             upscalers=self.reg.upscalers if models_changed else None,
@@ -564,30 +578,58 @@ class Worker:
         if self.leader is not None:
             self.reg.switch_s = self.leader.reg.switch_s
 
-    def _switch_model(self, model: str) -> None:
-        """Décharge le modèle courant et charge `model` (toutes voies arrêtées)."""
-        if self.engine_factory is None:
-            raise RuntimeError(f"ce worker ne sert que {self.reg.model}")
+    def _needs_switch(self, model: str, text_encoder) -> bool:
+        """Faut-il changer de modèle ou d'encodeur ? `text_encoder` : KEEP_ENCODER si
+        l'étape n'encode aucun prompt (l'encodeur chargé convient alors)."""
+        return self.gate.model != model or (
+            text_encoder is not KEEP_ENCODER and self.gate.text_encoder != text_encoder)
+
+    def _switch_model(self, model: str, text_encoder=KEEP_ENCODER) -> None:
+        """Charge `model` avec l'encodeur de texte `text_encoder` (None : automatique ;
+        KEEP_ENCODER : peu importe), toutes voies arrêtées. Un autre encodeur pour le
+        même modèle ne recharge que l'encodeur, si le moteur le permet."""
         owner = self.leader or self
         with self.gate.exclusive():
-            if self.gate.model != model:  # pas déjà fait par une autre voie
-                log.info("changement de modèle : %s → %s", self.gate.model, model)
-                t0 = time.perf_counter()
-                self.engine = None
-                gc.collect()
+            if not self._needs_switch(model, text_encoder):  # fait par une autre voie
+                pass
+            elif self.gate.model == model and hasattr(self.engine, "set_text_encoder"):
                 try:
-                    import torch
-
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                except ImportError:
-                    pass
-                self.engine = self.engine_factory(model)
-                self.gate.model = model
-                elapsed = time.perf_counter() - t0
-                owner.reg.switch_s = round(0.5 * owner.reg.switch_s + 0.5 * elapsed, 1)
-                log.info("%s chargé en %.1f s", model, elapsed)
+                    self.engine.set_text_encoder(text_encoder)
+                    self.gate.text_encoder = text_encoder
+                except NotImplementedError:
+                    self._reload(model, text_encoder, owner)
+            else:
+                self._reload(model, text_encoder, owner)
         self._sync_model()
+
+    def _reload(self, model: str, text_encoder, owner) -> None:
+        """Décharge le moteur et charge `model` (avec `text_encoder`) ; sous exclusive()."""
+        if self.engine_factory is None:
+            if self.gate.model != model:
+                raise RuntimeError(f"ce worker ne sert que {self.reg.model}")
+            raise TextEncoderError(f"ce worker ne peut pas changer d'encodeur de texte "
+                                   f"(demandé : {text_encoder})")
+        encoder = None if text_encoder is KEEP_ENCODER else text_encoder
+        log.info("changement de modèle : %s → %s%s", self.gate.model, model,
+                 f" (encodeur {encoder})" if encoder else "")
+        t0 = time.perf_counter()
+        self.engine = None
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
+        # Les fabriques sans encodeur au choix (tests, anciens appels) gardent leur forme.
+        self.engine = self.engine_factory(model, text_encoder=encoder) if encoder \
+            else self.engine_factory(model)
+        self.gate.model = model
+        self.gate.text_encoder = encoder
+        elapsed = time.perf_counter() - t0
+        owner.reg.switch_s = round(0.5 * owner.reg.switch_s + 0.5 * elapsed, 1)
+        log.info("%s chargé en %.1f s", model, elapsed)
 
     def _run_task(self, task: TaskAssignment) -> bytes:
         """Exécute une tâche avec le bon modèle ; sur le GPU, une étape à la fois."""
@@ -597,11 +639,13 @@ class Worker:
         if not runs_model(task.request, task.kind):  # analyse : sans modèle ni GPU
             return self.execute(task)
         model = task.request.model
+        encoder = task.request.text_encoder if uses_text_encoder(task.request, task.kind) \
+            else KEEP_ENCODER
         while True:
-            if self.gate.model != model:
-                self._switch_model(model)
+            if self._needs_switch(model, encoder):
+                self._switch_model(model, encoder)
             with self.gate.use():
-                if self.gate.model != model:  # changé entre-temps par une autre voie
+                if self._needs_switch(model, encoder):  # changé entre-temps par une autre voie
                     continue
                 self._sync_model()
                 on_cpu = task.kind == StepKind.ENCODE and encodes_on_cpu(self.engine)
@@ -1016,6 +1060,11 @@ class Worker:
 
         meta = PngInfo()
         info = task.request.model_dump() | {"job": task.job_id, "decoded_by": self.reg.name}
+        # Fichier de l'encodeur de texte (utile en mode automatique) : celui du moteur, s'il
+        # est bien celui de la demande.
+        used = getattr(self.engine, "text_encoder_name", None)
+        if isinstance(used, str) and self.gate.text_encoder == task.request.text_encoder:
+            info["text_encoder_file"] = used
         meta.add_text("fresque", json.dumps(info, ensure_ascii=False))
         buf = io.BytesIO()
         image.save(buf, format="PNG", pnginfo=meta)
@@ -1067,7 +1116,8 @@ class Worker:
             # Un LoRA incompatible le sera aussi ailleurs, comme un nœud propre à FLUX.2
             # avec FLUX 3 : inutile de réessayer.
             failure = TaskFailure(error=f"{type(exc).__name__}: {exc}",
-                                  retryable=not isinstance(exc, (LoraError, Flux2OnlyError)))
+                                  retryable=not isinstance(
+                                      exc, (LoraError, Flux2OnlyError, TextEncoderError)))
             self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
                            params={"worker": self.reg.name}, json=failure.model_dump())
             return True

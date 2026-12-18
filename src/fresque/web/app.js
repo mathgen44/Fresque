@@ -94,6 +94,7 @@
         for (const port of spec.inputs) this.addInput(port.name, port.type, { label: port.label });
         for (const port of spec.outputs) this.addOutput(port.name, port.type, { label: port.label });
         for (const w of spec.widgets) this.fwidgets[w.name] = addWidget(this, w);
+        syncChoices(this, false);
         const colors = CATEGORY_COLORS[spec.category];
         if (colors) { this.color = colors[0]; this.bgcolor = colors[1]; }
         this.size = this.computeSize();
@@ -142,6 +143,31 @@
     return Math.min(480, width);
   }
 
+  /** Valeurs d'une liste qui dépend d'un autre widget (`options_by`) : par exemple les
+   *  encodeurs de texte compatibles avec le modèle choisi, précédés de « automatique ». */
+  function choicesFor(node, w) {
+    const byValue = ((schema && schema.choices) || {})[w.choices] || {};
+    const other = node.fwidgets[w.options_by];
+    return [w.default, ...(byValue[other ? other.value : ""] || [])];
+  }
+
+  /** Met à jour ces listes. `reset` (l'autre widget vient de changer) : une valeur qui ne
+   *  convient plus revient au défaut ; sinon (workflow ouvert, machine pas encore là),
+   *  elle reste affichée et le lancement dira si elle ne convient pas. */
+  function syncChoices(node, reset) {
+    if (!node.fspec) return;
+    for (const w of node.fspec.widgets) {
+      const widget = node.fwidgets[w.name];
+      if (!w.options_by || !widget) continue;
+      const values = choicesFor(node, w);
+      if (!values.includes(widget.value)) {
+        if (reset || widget.value == null || widget.value === "") widget.value = w.default;
+        else values.push(widget.value);
+      }
+      widget.options.values = values;
+    }
+  }
+
   function addWidget(node, w) {
     const changed = () => setDirty(true);
     switch (w.kind) {
@@ -167,7 +193,11 @@
           node.addWidget("button", "Envoyer une image…", null, () => pickFile(node));
           return widget;
         }
-        const widget = node.addWidget("combo", w.name, w.default, changed, { values: w.options });
+        // Une liste peut dépendre de ce choix (encodeurs compatibles avec le modèle).
+        const widget = node.addWidget("combo", w.name, w.default, () => {
+          syncChoices(node, true);
+          changed();
+        }, { values: w.options });
         widget.label = w.label;
         return widget;
       }
@@ -842,6 +872,7 @@
       // Les valeurs restaurées par LiteGraph sont dans node.widgets : on resynchronise.
       if (node.fspec && node.widgets) {
         node.fspec.widgets.forEach((w, i) => { if (node.widgets[i]) node.fwidgets[w.name] = node.widgets[i]; });
+        syncChoices(node, false);  // ex. encodeurs du modèle enregistré
         // Ancienne case « graine aléatoire » (oui/non) devenue une liste de modes.
         for (const w of node.fspec.widgets) {
           const widget = node.fwidgets[w.name];
@@ -1536,7 +1567,10 @@
     detail.appendChild(img);
     const dl = document.createElement("dl");
     const rows = [
-      ["Prompt", p.prompt], ["Modèle", p.model], ["Graine", p.seed],
+      ["Prompt", p.prompt], ["Modèle", p.model],
+      ["Encodeur", p.text_encoder || (p.text_encoder_file
+        ? `automatique (${p.text_encoder_file})` : null)],
+      ["Graine", p.seed],
       ["Taille", p.width && `${p.width} × ${p.height}`], ["Étapes", p.steps],
       ["Guidage", p.guidance], ["Références", p.images && p.images.length ? p.images.length : null],
       ["LoRA", p.loras && p.loras.length
@@ -1587,7 +1621,11 @@
   /** Remplit le graphe avec les paramètres d'une image produite. */
   async function reuseParams(p) {
     if (!findNode("Denoise") || !findNode("EncodePrompt")) defaultGraph();
-    setWidget(findNode("LoadModel"), "modele", p.model);
+    const model = findNode("LoadModel");
+    setWidget(model, "modele", p.model);
+    // Images d'avant le choix de l'encodeur : automatique, comme alors.
+    setWidget(model, "encodeur", p.text_encoder || "automatique");
+    syncChoices(model, false);
     setWidget(findNode("EncodePrompt"), "prompt", p.prompt);
     const denoise = findNode("Denoise");
     setWidget(denoise, "largeur", p.width);
@@ -1905,6 +1943,7 @@
   }
 
   function applySchema(fresh) {
+    schema.choices = fresh.choices || {};
     for (const spec of fresh.nodes) {
       const old = schema.nodes.find((s) => s.type === spec.type);
       if (!old) continue;
@@ -1919,10 +1958,11 @@
       if (!node.fspec) continue;
       for (const w of node.fspec.widgets) {
         const widget = node.fwidgets[w.name];
-        if (w.kind !== "combo" || w.upload || !widget) continue;
+        if (w.kind !== "combo" || w.upload || !widget || w.options_by) continue;
         widget.options.values = w.options;
         if (!widget.value && w.default) widget.value = w.default;  // ex. LoRA pas encore choisi
       }
+      syncChoices(node, false);
       node.size[0] = Math.max(node.size[0], contentWidth(node));
     }
     canvas.setDirty(true, true);

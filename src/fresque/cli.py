@@ -87,8 +87,10 @@ def model_roots(cfg) -> list[Path]:
     return [cfg.models_path, *cfg.models_extra_paths]
 
 
-def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: str | None = None):
-    """Profil matériel → plan → moteur chargé, pour les composants demandés."""
+def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: str | None = None,
+                 text_encoder: str | None = None):
+    """Profil matériel → plan → moteur chargé, pour les composants demandés, avec
+    l'encodeur de texte `text_encoder` (None : choix automatique du catalogue)."""
     from fresque.pipelines import flux2_klein
     from fresque.pipelines.sources import resolve
 
@@ -97,9 +99,11 @@ def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: s
     for w in profile.warnings:
         print(f"[!] {w}", file=sys.stderr)
 
-    model = model or args.model
-    source = resolve(model, model_roots(cfg), cfg.models_path)
-    print(f"Modèle : {model}")
+    if model is None:  # modèle de la ligne de commande : son encodeur aussi
+        model, text_encoder = args.model, text_encoder or getattr(args, "text_encoder", None)
+    source = resolve(model, model_roots(cfg), cfg.models_path, text_encoder)
+    encoder = getattr(source, "text_encoder_name", None)
+    print(f"Modèle : {model}" + (f" (encodeur {encoder})" if encoder else ""))
     sizes = {c: s for c, s in source.sizes_mib().items() if c in components}
     quantizable = tuple(c for c in flux2_klein.QUANTIZABLE if c in components)
 
@@ -158,7 +162,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     params = {
-        "prompt": args.prompt, "model": args.model, "steps": args.steps,
+        "prompt": args.prompt, "model": args.model, "text_encoder": args.text_encoder,
+        "steps": args.steps,
         "guidance": args.guidance, "width": args.width, "height": args.height,
         "strategy": plan.strategy, "formats": plan.formats, "vae_tile": plan.vae_tile,
     }
@@ -306,15 +311,20 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     )
     from fresque import catalog, lora
 
-    def available_models() -> list[str]:
-        return [*catalog.scan(model_roots(cfg)).names(), args.model]
+    def available_models() -> dict[str, list[str]]:
+        """Modèles présents et, pour chacun, les encodeurs de texte au choix."""
+        found = {name: entry.text_encoder_names()
+                 for name, entry in catalog.scan(model_roots(cfg)).entries.items()}
+        found.setdefault(args.model, [])
+        return found
 
     worker = Worker(
         coordinator_url, reg, engine, monitor=GpuMonitor(),
         # Durées mesurées par modèle, conservées d'un démarrage à l'autre.
         estimates_file=cfg.cache_path / "workers" / f"{reg.name}.json",
         # Un autre modèle demandé : chargé à la demande, avec son propre plan.
-        engine_factory=lambda model: build_engine(args, components, model=model)[3],
+        engine_factory=lambda model, text_encoder=None: build_engine(
+            args, components, model=model, text_encoder=text_encoder)[3],
         models_provider=available_models,
         analyzer_factory=lambda: _face_analyzer(cfg),
         remover_factory=lambda: _background_remover(cfg),
@@ -324,6 +334,7 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         loras_provider=lambda: {n: f for n, f in lora.scan(model_roots(cfg)).items()
                                 if f.problem is None},
     )
+    worker.gate.text_encoder = getattr(args, "text_encoder", None)  # celui du moteur
     print(f"Worker {reg.name} → {worker.base} (rôles : {args.roles}"
           f"{', poste partagé' if args.shared else ''})")
     workers = [worker]
@@ -457,7 +468,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
         ids = []
         for i in range(args.count):
             req = GenerateRequest(
-                prompt=prompts[i % len(prompts)], model=args.model, width=args.width,
+                prompt=prompts[i % len(prompts)], model=args.model,
+                text_encoder=args.text_encoder, width=args.width,
                 height=args.height, steps=args.steps, guidance=args.guidance,
                 seed=args.seed + i,
             )
@@ -512,6 +524,9 @@ def _add_generation_args(p: argparse.ArgumentParser) -> None:
     from fresque.pipelines.flux2_klein import DEFAULT_GUIDANCE, DEFAULT_STEPS, MODEL_4B
 
     p.add_argument("--model", default=MODEL_4B)
+    p.add_argument("--text-encoder", default=None,
+                   help="encodeur de texte (nom d'un fichier de text_encoders/ compatible "
+                   "avec le modèle, voir `fresque models`) ; défaut : choix automatique")
     p.add_argument("--width", type=int, default=1024)
     p.add_argument("--height", type=int, default=1024)
     p.add_argument("--steps", type=int, default=DEFAULT_STEPS)

@@ -50,6 +50,7 @@ from fresque.protocol import (
     output_blob_id,
     runs_model,
     uses_loras,
+    uses_text_encoder,
 )
 
 METRICS_HISTORY = 80  # ~2 minutes à une mesure toutes les 1,5 s
@@ -123,6 +124,14 @@ class WorkerState:
         """Modèles que ce worker peut servir : présents sur sa machine, ou chargé."""
         return {*self.reg.models, self.reg.model}
 
+    def has_text_encoder(self, model: str, name: str | None) -> bool:
+        """Ce worker a-t-il l'encodeur `name` pour `model` ? (None : automatique, toujours.)
+        Un worker qui n'annonce pas ses encodeurs (ancienne version) est cru capable :
+        il refusera lui-même un encodeur qu'il n'a pas."""
+        if name is None or model not in self.reg.text_encoders:
+            return True
+        return name in self.reg.text_encoders[model]
+
     def estimate(self, kind: StepKind) -> float:
         return self.reg.estimates.get(kind, DEFAULT_ESTIMATES[kind])
 
@@ -177,7 +186,32 @@ class Coordinator:
 
     # --- Jobs -------------------------------------------------------------------
 
+    def text_encoders(self) -> dict[str, list[str]]:
+        """Encodeurs de texte au choix pour chaque modèle, réunis sur les workers joignables
+        (le premier : choix automatique de la première machine qui l'annonce)."""
+        found: dict[str, list[str]] = {}
+        for w in self.workers.values():
+            if not self.alive(w):
+                continue
+            for model, names in w.reg.text_encoders.items():
+                known = found.setdefault(model, [])
+                known += [n for n in names if n not in known]
+        return found
+
+    def check_text_encoder(self, request: GenerateRequest) -> None:
+        """Refuse un encodeur de texte qu'aucune machine n'a pour ce modèle (quand les
+        machines qui servent le modèle annoncent leurs encodeurs)."""
+        if request.text_encoder is None:
+            return
+        known = self.text_encoders()
+        if request.model in known and request.text_encoder not in known[request.model]:
+            choices = ", ".join(known[request.model]) or "aucun"
+            raise CoordinatorError(
+                422, f"encodeur de texte « {request.text_encoder} » incompatible avec "
+                     f"{request.model} ou absent (au choix : automatique, {choices})")
+
     def submit(self, request: GenerateRequest) -> Job:
+        self.check_text_encoder(request)
         job_id = uuid.uuid4().hex[:12]
         tasks = [Task(f"{job_id}-{k.value}", job_id, k) for k in job_steps(request)]
         job = Job(job_id, request, tasks, created_at=self.clock())
@@ -292,6 +326,8 @@ class Coordinator:
             w.reg.model = hb.model
         if hb.models is not None:
             w.reg.models = hb.models
+        if hb.text_encoders is not None:
+            w.reg.text_encoders = hb.text_encoders
         if hb.loras is not None:
             w.reg.loras = hb.loras
         if hb.flux3_loras is not None:
@@ -646,6 +682,9 @@ class Coordinator:
                 and (not uses_model or wanted in self.workers[n].models)
                 # Les étapes qui appliquent les LoRA en demandent les fichiers.
                 and (not uses_loras(req, task.kind) or loras <= set(self.workers[n].reg.loras))
+                # Les étapes qui encodent un prompt demandent l'encodeur choisi.
+                and (not uses_text_encoder(req, task.kind)
+                     or self.workers[n].has_text_encoder(wanted, req.text_encoder))
             ]
             # Une tâche ratée va de préférence à un autre worker capable.
             capable = [n for n in capable if n not in task.failed_on] or capable
@@ -985,11 +1024,15 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
                        for x in w.reg.flux3_loras}
         upscalers = sorted({x for w in coord.workers.values() if coord.alive(w)
                             for x in w.reg.upscalers})
+        encoders = coord.text_encoders()
         return nodes.schema({"models": served or [nodes.DEFAULT_MODEL],
+                             "text_encoders": sorted({n for names in encoders.values()
+                                                      for n in names}),
                              "loras": [x for x in served_loras if x not in flux3_loras],
                              "loras_flux3": [x for x in served_loras if x in flux3_loras],
                              "inputs": [u["id"] for u in uploads.list()],
-                             "upscalers": [nodes.AUTO_UPSCALER, *upscalers]})
+                             "upscalers": [nodes.AUTO_UPSCALER, *upscalers]},
+                            {"text_encoders": encoders})
 
     @app.post(f"{API_PREFIX}/runs", response_model=RunView, status_code=201, tags=["éditeur"],
               summary="Lancer un workflow (format d'exécution)")

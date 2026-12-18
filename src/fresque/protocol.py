@@ -11,6 +11,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, model_validator
 
+from fresque.catalog import AUTO_TEXT_ENCODER
+
 API_PREFIX = "/v1"
 META_HEADER = "X-Fresque-Meta"  # métadonnées JSON accompagnant un résultat binaire
 
@@ -60,6 +62,16 @@ def runs_model(request: GenerateRequest, kind: StepKind) -> bool:
     if kind == StepKind.UPSCALE:
         return request.upscale is not None and request.upscale.refine > 0
     return kind in MODEL_STEPS
+
+
+def uses_text_encoder(request: GenerateRequest, kind: StepKind) -> bool:
+    """L'étape encode-t-elle un prompt (il lui faut alors l'encodeur de texte demandé) ?
+    Encodage, retouche du visage, raffinage de l'agrandissement, ébauche de la
+    morphologie (pendant le débruitage)."""
+    if kind == StepKind.DENOISE:
+        return request.morphology is not None
+    return kind in (StepKind.ENCODE, StepKind.FACE) or (
+        kind == StepKind.UPSCALE and runs_model(request, kind))
 
 
 def uses_loras(request: GenerateRequest, kind: StepKind) -> bool:
@@ -165,6 +177,9 @@ class Mesh3DSpec(BaseModel):
 class GenerateRequest(BaseModel):
     prompt: str = ""  # obligatoire, sauf pour traiter une image existante
     model: str = "black-forest-labs/FLUX.2-klein-4B"
+    # Encodeur de texte (fichier de text_encoders/) ; None : choix automatique, le plus
+    # fidèle des encodeurs compatibles avec le modèle.
+    text_encoder: str | None = Field(None, min_length=1, max_length=200)
     width: int = Field(1024, ge=256, le=2048, multiple_of=16)
     height: int = Field(1024, ge=256, le=2048, multiple_of=16)
     steps: int = Field(4, ge=1, le=100)
@@ -209,6 +224,8 @@ class GenerateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _prompt_needed(self):
+        if self.text_encoder == AUTO_TEXT_ENCODER:
+            self.text_encoder = None
         if not self.source_image and not self.prompt:
             raise ValueError("le prompt est vide")
         if self.mesh3d and self.analyze_faces:
@@ -249,6 +266,8 @@ class WorkerRegistration(BaseModel):
     model: str  # modèle actuellement chargé
     # Modèles présents sur la machine (catalogue) : chargés à la demande.
     models: list[str] = Field(default_factory=list)
+    # Encodeurs de texte au choix pour chaque modèle (le premier : choix automatique).
+    text_encoders: dict[str, list[str]] = Field(default_factory=dict)
     loras: list[str] = Field(default_factory=list)  # LoRA présents sur la machine
     flux3_loras: list[str] = Field(default_factory=list)  # ceux d'entre eux pour FLUX 3
     # Réseaux de super-résolution présents (nœud « Agrandissement »).
@@ -269,6 +288,7 @@ class Heartbeat(BaseModel):
     estimates: dict[StepKind, float] = Field(default_factory=dict)
     model: str | None = None  # modèle chargé (après un changement)
     models: list[str] | None = None  # modèles présents (si la liste a changé)
+    text_encoders: dict[str, list[str]] | None = None  # encodeurs au choix, par modèle
     loras: list[str] | None = None  # LoRA présents (si la liste a changé)
     flux3_loras: list[str] | None = None  # ceux d'entre eux pour FLUX 3
     upscalers: list[str] | None = None  # réseaux de super-résolution (si la liste a changé)

@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from fresque.catalog import AUTO_TEXT_ENCODER
 from fresque.protocol import GenerateRequest, StepKind
 
 # --- Types des connexions ---------------------------------------------------------
@@ -46,6 +47,9 @@ def accepted_types(port_type: str) -> tuple[str, ...]:
 
 # Images envoyées, consultées pendant la compilation (dimensions, existence).
 UPLOADS: ContextVar = ContextVar("fresque_uploads", default=None)
+# Encodeurs de texte au choix par modèle, annoncés par les workers ({modèle: [noms]}),
+# consultés pendant la compilation pour refuser un encodeur incompatible.
+TEXT_ENCODERS: ContextVar = ContextVar("fresque_text_encoders", default=None)
 
 
 # --- Widgets ------------------------------------------------------------------------
@@ -68,6 +72,9 @@ class Widget:
     # reste affichée, donc reproductible.
     randomizes: str | None = None
     upload: bool = False  # liste d'images : l'éditeur ajoute un bouton d'envoi
+    # Liste qui dépend de la valeur d'un autre widget du nœud (ex. encodeurs compatibles
+    # avec le modèle choisi) : l'éditeur la filtre avec `choices` du schéma.
+    options_by: str | None = None
 
     def coerce(self, value: Any) -> Any:
         """Valide et convertit une valeur venue de l'éditeur."""
@@ -119,9 +126,10 @@ def Images(name, label):  # noqa: N802
 
 
 def Combo(name, label, default, options=(), dynamic_options=None, upload=False,  # noqa: N802
-          randomizes=None):
+          randomizes=None, options_by=None):
     return Widget(name, "combo", label, default, options=tuple(options),
-                  dynamic_options=dynamic_options, upload=upload, randomizes=randomizes)
+                  dynamic_options=dynamic_options, upload=upload, randomizes=randomizes,
+                  options_by=options_by)
 
 
 # Graine à chaque lancement (comme « control after generate » de ComfyUI) :
@@ -175,6 +183,8 @@ class NodeSpec:
                 "default": list(default) if w.kind == "images" else default,
                 "min": w.min, "max": w.max, "step": w.step, "options": options,
                 "multiline": w.multiline, "randomizes": w.randomizes, "upload": w.upload,
+                "options_by": w.options_by, "choices": w.dynamic_options if w.options_by
+                else None,
             }
 
         return {
@@ -218,10 +228,14 @@ def node(type_: str, *, title: str, category: str, description: str = "",
     return register
 
 
-def schema(dynamic: dict[str, list[str]] | None = None) -> dict:
+def schema(dynamic: dict[str, list[str]] | None = None,
+           choices: dict[str, dict[str, list[str]]] | None = None) -> dict:
+    """`choices` : pour une liste qui dépend d'un autre widget (`options_by`), ses
+    valeurs selon la valeur de cet autre widget, ex. {"text_encoders": {modèle: [...]}}."""
     dynamic = dynamic or {}
     return {
         "types": TYPE_COLORS,
+        "choices": choices or {},
         "nodes": [spec.schema(dynamic) for spec in REGISTRY.values()],
         "formats": {f"{name}|{size}": list(image_format(name, size))
                     for name in FORMATS for size in FORMAT_SIZES},
@@ -235,6 +249,7 @@ def schema(dynamic: dict[str, list[str]] | None = None) -> dict:
 class Model:
     name: str
     loras: tuple[tuple[str, float], ...] = ()  # (fichier, force), dans l'ordre
+    text_encoder: str | None = None  # None : choix automatique
 
 
 @dataclass(frozen=True)
@@ -411,11 +426,21 @@ MAX_REFERENCES = 4
                   "(4B, 9B) ou FLUX 3 Image Klein. Les nœuds marqués (FLUX.2) ne "
                   "fonctionnent qu'avec FLUX.2. FLUX 3 « base » : ~50 étapes, guidage "
                   "3,5 ; FLUX 3 distillé : 16 étapes, guidage 1 (édition d'une image : 4 "
-                  "étapes suffisent).",
+                  "étapes suffisent). Encodeur de texte : « automatique » prend le plus "
+                  "fidèle des encodeurs compatibles (BF16 plutôt que FP8) ; la liste ne "
+                  "montre que ceux qui conviennent au modèle choisi.",
       outputs={"modele": (MODEL, "modèle")},
-      widgets=[Combo("modele", "modèle", DEFAULT_MODEL, dynamic_options="models")])
-def load_model(_id, modele):
-    return {"modele": Model(modele)}
+      widgets=[Combo("modele", "modèle", DEFAULT_MODEL, dynamic_options="models"),
+               Combo("encodeur", "encodeur de texte", AUTO_TEXT_ENCODER,
+                     dynamic_options="text_encoders", options_by="modele")])
+def load_model(_id, modele, encodeur=AUTO_TEXT_ENCODER):
+    encoder = None if encodeur in ("", AUTO_TEXT_ENCODER) else encodeur
+    known = TEXT_ENCODERS.get()
+    if encoder and known is not None and modele in known and encoder not in known[modele]:
+        choices = ", ".join(known[modele]) or "aucun"
+        raise ValueError(f"encodeur « {encoder} » incompatible avec {modele} ou absent "
+                         f"(au choix : {AUTO_TEXT_ENCODER}, {choices})")
+    return {"modele": Model(modele, text_encoder=encoder)}
 
 
 MAX_LORAS = 8
@@ -450,7 +475,7 @@ def _add_lora(modele: Model, lora, force):
         return {"modele": modele}  # désactivé sans débrancher
     if len(modele.loras) >= MAX_LORAS:
         raise ValueError(f"au plus {MAX_LORAS} LoRA")
-    return {"modele": Model(modele.name, (*modele.loras, (lora, force)))}
+    return {"modele": replace(modele, loras=(*modele.loras, (lora, force)))}
 
 
 @node("LoadImage", title="Charger une image", category="Entrées",
@@ -1051,7 +1076,8 @@ def image_output(image: Image, prefixe: str) -> Output:
                     "reference": pick(ident.reference).image_id,
                     "strength": ident.strength, "close_up": ident.close_up},
                 morphology=morph_spec,
-                model=cond.model.name, width=width, height=height,
+                model=cond.model.name, text_encoder=cond.model.text_encoder,
+                width=width, height=height,
                 steps=lat.steps, guidance=lat.guidance, seed=lat.seed + i,
                 prefix=prefixe.strip() or "fresque", images=[r.image_id for r in refs],
                 loras=[{"name": n, "strength": f} for n, f in cond.model.loras],
