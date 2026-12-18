@@ -188,6 +188,30 @@ Essais sur une RTX 5070 Ti (transformer en FP8) :
 
 Le workflow d'exemple *FLUX 3 portrait agrandi* (version distillée) enchaîne le portrait et l'agrandissement.
 
+#### Modifier une image avec FLUX 3 (pose, cheveux, tenue…)
+
+Brancher l'image sur une entrée **référence** du **Débruitage** (une seule référence) et décrire la modification. Réglages conseillés avec le modèle distillé :
+
+- **4 étapes, guidage 1** (défaut du Débruitage). 16 étapes, le réglage de BFL pour le texte vers image, n'apportent presque rien à l'édition, pour un temps 3,5 fois plus long.
+- **taille de la référence** cochée : l'image produite reprend le cadrage de l'image de départ, sous 1 Mpx. Pour garder sa résolution (jusqu'à ~4 Mpx), décocher et saisir sa taille : Fresque encode alors la référence exactement à cette taille. Une photo de 1440 × 1792 se modifie en ~21 s (4 étapes).
+- **prompt** : une consigne à l'impératif qui nomme ce qui change et en quoi, puis ce qui reste. Par exemple : *« Change her hair color to bright red. Keep her face, identity, expression, the background, the lighting and the framing exactly unchanged. »*. Une consigne plus détaillée (50 à 150 mots, à la manière du « prompt upsampler » de BFL : la pose exacte, les plis du vêtement…) fait mieux suivre les changements de pose.
+- **à éviter** : partir de l'image elle-même (débruitage partiel, img2img). Même à 0,95, la modification n'est plus faite : la pose et les cheveux restent ceux de l'original.
+
+Mesures sur des personnes synthétiques (6 modifications × 2 graines : cheveux, pose, tenue). L'identité est la ressemblance SFace avec le visage de départ. Le décor est le SSIM du cadre de l'image (18 % de chaque bord).
+
+| Réglage | Identité | Décor | Temps |
+|---|---|---|---|
+| 4 étapes | 0,881 | 0,921 | 7,3 s |
+| 8 étapes | 0,876 | 0,907 | 13,7 s |
+| 16 étapes | 0,893 | 0,905 | 25,8 s |
+| 16 étapes, avec « Keep … exactly unchanged » | 0,895 | 0,913 | 23,6 s |
+| Sortie 1440 × 1792 / 1600 × 1600 : référence réduite à 1 Mpx (avant) | 0,809 | 0,735 | 12,4 s |
+| Idem, référence à la taille de la sortie (maintenant) | 0,851 | 0,896 | 20,9 s |
+
+Avant cette correction, la référence était réduite à 1 Mpx alors que la sortie demandée était plus grande. Ses jetons ne tombaient plus sur ceux de l'image produite, et la personne sortait zoomée et décalée de 4 px en moyenne (0,5 px maintenant). Les éditions sous 1 Mpx ne changent pas, au bit près.
+
+Vitesse : le FP8 dynamique (choisi d'office) est un peu plus rapide que l'INT8 poids seuls (6,6 s contre 7,0 s de débruitage), pour une qualité égale. Le BF16 ne tient pas dans 16 Go avec une référence. torch.compile demande Triton, absent sous Windows. Le NVFP4 demande un autre fichier de poids. Les gains annoncés par NVIDIA (Cache-DiT, attention FP8, CUDA Graphs) passent par TensorRT-LLM, que Fresque n'utilise pas.
+
 ## Utiliser l'éditeur
 
 Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. Relâcher un lien dans le vide (tiré d'une sortie ou d'une entrée) ouvre la liste des nœuds compatibles : celui qu'on choisit est créé à cet endroit et relié. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Double-cliquer sur une image l'ouvre en grand.

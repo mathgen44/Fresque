@@ -191,6 +191,30 @@ Tests on an RTX 5070 Ti (transformer in FP8):
 
 The example workflow *FLUX 3 portrait agrandi* (distilled version) chains the portrait and the upscale.
 
+#### Editing an image with FLUX 3 (pose, hair, outfit…)
+
+Connect the image to a **référence** input of the **Débruitage** (denoise) node, a single reference, and describe the change. Recommended settings with the distilled model:
+
+- **4 steps, guidance 1** (the Débruitage default). 16 steps, BFL's setting for text to image, adds almost nothing to an edit and takes 3.5 times longer.
+- **taille de la référence** (reference size) ticked: the output keeps the framing of the starting image, under 1 MP. To keep its resolution (up to ~4 MP), untick it and enter its size: Fresque then encodes the reference at exactly that size. A 1440 × 1792 photo is edited in ~21 s (4 steps).
+- **prompt**: an imperative instruction that names what changes and into what, then what stays. For example: *"Change her hair color to bright red. Keep her face, identity, expression, the background, the lighting and the framing exactly unchanged."* A more detailed instruction (50 to 150 words, like BFL's prompt upsampler writes: the exact pose, how the clothes fold…) makes pose changes follow the request more closely.
+- **avoid**: starting from the image itself (partial denoise, img2img). Even at 0.95 the edit is no longer made: the pose and hair stay as in the original.
+
+Measured on synthetic people (6 edits × 2 seeds: hair, pose, outfit). Identity is the SFace similarity to the starting face. Background is the SSIM of the image frame (18% of each edge).
+
+| Setting | Identity | Background | Time |
+|---|---|---|---|
+| 4 steps | 0.881 | 0.921 | 7.3 s |
+| 8 steps | 0.876 | 0.907 | 13.7 s |
+| 16 steps | 0.893 | 0.905 | 25.8 s |
+| 16 steps, with "Keep … exactly unchanged" | 0.895 | 0.913 | 23.6 s |
+| Output 1440 × 1792 / 1600 × 1600: reference reduced to 1 MP (before) | 0.809 | 0.735 | 12.4 s |
+| Same, reference at the output size (now) | 0.851 | 0.896 | 20.9 s |
+
+Before this fix, the reference was reduced to 1 MP even when a larger output was requested. Its tokens no longer lined up with those of the output, and the person came out zoomed and shifted by 4 px on average (0.5 px now). Edits under 1 MP are unchanged, bit for bit.
+
+Speed: dynamic FP8 (chosen by default) is a little faster than INT8 weight-only (6.6 s against 7.0 s of denoising), at the same quality. BF16 does not fit in 16 GB with a reference. torch.compile needs Triton, which is missing on Windows. NVFP4 needs another weight file. The gains NVIDIA reports (Cache-DiT, FP8 attention, CUDA Graphs) go through TensorRT-LLM, which Fresque does not use.
+
 ## Using the editor
 
 Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. Releasing a link on empty space (dragged from an output or an input) opens the list of compatible nodes: the one you pick is created there and connected. **▶ Lancer** (Ctrl+Enter) runs the workflow. Double-click an image to open it full size.

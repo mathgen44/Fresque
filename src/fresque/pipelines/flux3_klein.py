@@ -95,6 +95,38 @@ def patchify(latents):
     return latents.reshape(b, c * 4, h // 2, w // 2)
 
 
+def edit_framing(size: tuple[int, int], width: int, height: int) -> str | None:
+    """Une référence unique a-t-elle le cadrage de l'image produite (même proportions, à
+    un jeton ou 3 % près) ? « crop » : elle la dépasse de moins d'un jeton et il suffit de
+    la recadrer au centre ; « resize » : elle doit être mise à l'échelle puis recadrée ;
+    None : autre cadrage, la référence garde son prétraitement ordinaire.
+
+    Le modèle recopie une référence position par position (RoPE) : quand ses jetons
+    n'ont pas l'échelle de ceux de l'image produite, la personne et le décor sortent
+    zoomés et décalés (essais, sortie de 2,6 Mpx : SSIM du décor 0,73 au lieu de 0,89)."""
+    rw, rh = size
+    scale = max(width / rw, height / rh)  # couvrir l'image produite
+    cw, ch = rw * scale, rh * scale  # avant le recadrage
+    if cw - width > max(16, 0.03 * width) or ch - height > max(16, 0.03 * height):
+        return None
+    if width <= rw < width + 16 and height <= rh < height + 16:
+        return "crop"
+    return "resize"
+
+
+def fit_to_output(image, width: int, height: int):
+    """Référence au cadrage de l'image produite, mise exactement à sa taille."""
+    from PIL import Image
+
+    if edit_framing(image.size, width, height) == "resize":
+        scale = max(width / image.width, height / image.height)
+        image = image.resize((max(width, round(image.width * scale)),
+                              max(height, round(image.height * scale))),
+                             Image.Resampling.LANCZOS)
+    left, top = (image.width - width) // 2, (image.height - height) // 2
+    return image.crop((left, top, left + width, top + height))
+
+
 def unpatchify(latents):
     b, c, h, w = latents.shape
     latents = latents.reshape(b, c // 4, 2, 2, h, w).permute(0, 1, 4, 2, 5, 3)
@@ -214,15 +246,26 @@ class Flux3Klein(Flux2Klein):
         latents = (latents - mean) / std
         return latents, latents.flatten(2).transpose(1, 2)
 
-    def _references(self, images):
+    def _references(self, images, width: int | None = None, height: int | None = None):
         """Références : chacune ramenée sous 1 Mpx (grille de 16 px), encodée, placée sur
-        l'axe l (−1, −2…)."""
+        l'axe l (−1, −2…). Une référence unique au cadrage de l'image produite (édition)
+        est encodée exactement à sa taille, même au-delà de 1 Mpx, pour que ses jetons
+        tombent sur ceux de l'image produite (voir `edit_framing`)."""
         import torch
+        from diffusers.image_processor import VaeImageProcessor
 
+        aligned = (width is not None and len(images) == 1
+                   and edit_framing(images[0].size, width, height) is not None)
         tokens, ids = [], []
         for index, image in enumerate(images):
-            pixels, _ = self.pipe.image_processor.preprocess(image.convert("RGB"),
-                                                             resize_mode="crop")
+            if aligned:
+                pixels = VaeImageProcessor.preprocess(
+                    self.pipe.image_processor,
+                    fit_to_output(image.convert("RGB"), width, height),
+                    height=height, width=width)
+            else:
+                pixels, _ = self.pipe.image_processor.preprocess(image.convert("RGB"),
+                                                                 resize_mode="crop")
             latents, packed = self._vae_tokens(pixels)
             tokens.append(packed)
             ids.append(image_ids(*latents.shape[-2:], l_coord=-(1 + index)))
@@ -246,7 +289,11 @@ class Flux3Klein(Flux2Klein):
         self._apply_loras(loras)
         if images or init_image is not None:
             self._ensure("vae")
-        if images:
+        if images and len(images) == 1 and edit_framing(images[0].size, width, height):
+            # Référence d'édition : mise à la taille de l'image produite, jamais réduite
+            # (réduite, elle ne tombe plus sur sa grille : sortie zoomée et décalée).
+            images = [fit_to_output(images[0].convert("RGB"), width, height)]
+        elif images:
             images = self._fit_references(images, width, height)
         self._check_vram(width, height, images)
         transformer = self.pipe.transformer
@@ -261,7 +308,7 @@ class Flux3Klein(Flux2Klein):
 
         extra = {"img_ids": image_ids(h, w).to(self.device)}
         if images:
-            cond, cond_ids = self._references(images)
+            cond, cond_ids = self._references(images, width, height)
             extra |= {"image_cond_hidden_states": cond.to(self.device),
                       "image_cond_ids": cond_ids}
         txt = text_ids(embeds.shape[1]).to(self.device)

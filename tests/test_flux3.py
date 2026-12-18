@@ -116,6 +116,62 @@ def test_empaquetage_aller_retour():
     assert torch.equal(flux3_klein.unpatchify(flux3_klein.patchify(x)), x)
 
 
+def test_cadrage_d_edition():
+    framing = flux3_klein.edit_framing
+    assert framing((896, 1152), 896, 1152) == "crop"
+    assert framing((1000, 750), 992, 736) == "crop"  # taille de la référence, au jeton près
+    assert framing((1440, 1792), 912, 1136) == "resize"  # photo plus grande que la sortie
+    assert framing((1440, 1792), 1440, 1792) == "crop"  # sortie à la taille de la photo
+    assert framing((512, 512), 1024, 1024) == "resize"
+    assert framing((1024, 1024), 896, 1152) is None  # autre cadrage (Format d'image)
+    assert framing((1920, 1080), 1024, 1024) is None
+
+
+def test_reference_d_edition_mise_a_la_taille_de_la_sortie():
+    from PIL import Image
+
+    image = Image.new("RGB", (1500, 1000))
+    image.paste((255, 0, 0), (0, 0, 750, 1000))  # moitié gauche rouge
+    out = flux3_klein.fit_to_output(image, 1488, 992)
+    assert out.size == (1488, 992)
+    assert out.getpixel((740, 500))[0] > 200 and out.getpixel((750, 500))[0] < 50
+    assert flux3_klein.fit_to_output(image, 768, 512).size == (768, 512)
+
+
+def _engine_sans_poids():
+    from diffusers.modular_pipelines.flux3.image_processor import Flux3ImageProcessor
+
+    engine = flux3_klein.Flux3Klein.__new__(flux3_klein.Flux3Klein)
+    engine.device = torch.device("cpu")
+    engine.pipe = type("P", (), {"image_processor": Flux3ImageProcessor()})()
+    sizes = []
+
+    def vae_tokens(pixels):  # VAE factice : une grille de 16 px par jeton
+        sizes.append(tuple(pixels.shape[-2:]))
+        latents = torch.zeros(1, 128, pixels.shape[-2] // 16, pixels.shape[-1] // 16)
+        return latents, latents.flatten(2).transpose(1, 2)
+
+    engine._vae_tokens = vae_tokens
+    return engine, sizes
+
+
+def test_reference_d_edition_sur_la_grille_de_la_sortie():
+    """Une référence unique au cadrage de la sortie est encodée à sa taille, même au-delà
+    de 1 Mpx ; plusieurs références restent ramenées sous 1 Mpx."""
+    from PIL import Image
+
+    engine, sizes = _engine_sans_poids()
+    photo = Image.new("RGB", (1440, 1792))
+    _, ids = engine._references([photo], 1440, 1792)
+    assert sizes == [(1792, 1440)] and ids.shape[0] == (1440 // 16) * (1792 // 16)
+    sizes.clear()
+    engine._references([photo], 912, 1136)
+    assert sizes == [(1136, 912)]
+    sizes.clear()
+    engine._references([photo, photo], 1440, 1792)
+    assert all(h * w <= 1024 * 1024 for h, w in sizes)
+
+
 def test_noms_des_tenseurs_de_l_encodeur(models):
     _flux3(models / "diffusion_models" / "f3.safetensors")
     _qwen(models / "text_encoders" / "vl.safetensors", hidden=32)

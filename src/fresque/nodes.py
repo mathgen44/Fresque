@@ -410,7 +410,8 @@ MAX_REFERENCES = 4
       description="Choisit le modèle utilisé par les étapes connectées : FLUX.2 Klein "
                   "(4B, 9B) ou FLUX 3 Image Klein. Les nœuds marqués (FLUX.2) ne "
                   "fonctionnent qu'avec FLUX.2. FLUX 3 « base » : ~50 étapes, guidage "
-                  "3,5 ; FLUX 3 distillé : 16 étapes, guidage 1.",
+                  "3,5 ; FLUX 3 distillé : 16 étapes, guidage 1 (édition d'une image : 4 "
+                  "étapes suffisent).",
       outputs={"modele": (MODEL, "modèle")},
       widgets=[Combo("modele", "modèle", DEFAULT_MODEL, dynamic_options="models")])
 def load_model(_id, modele):
