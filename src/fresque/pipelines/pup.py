@@ -121,6 +121,36 @@ def messages(prompt: str, images: int, width: int | None = None,
     return [system, {"role": "user", "content": content}]
 
 
+# Description d'une image pour l'entraînement d'un LoRA (invite de Fresque, au style
+# des légendes du pup : FLUX 3 a été entraîné sur ce genre de légendes).
+CAPTION_SYSTEM = (
+    "You write the training captions of a text-to-image model. Look at the image and write "
+    "ONE detailed, self-contained caption: the exact text that would make the image model "
+    "recreate this picture. Output only the caption, with no greetings, explanations, "
+    "Markdown, lists, headings or quotes around it.\n\n"
+    "Open with the medium convention (\"Full-color outdoor photograph, ...\", \"Full-color "
+    "indoor photograph, ...\", \"Studio photograph, ...\", \"Close-up photograph, ...\", "
+    "\"Digital illustration, ...\", \"3D render, ...\", \"Watercolor painting, ...\"). Then "
+    "describe the main subject with its exact attributes (shape, materials, colors, "
+    "patterns, pose, clothing, expression), then the other objects, the setting and the "
+    "background, the lighting, the composition and framing, the camera viewpoint, and the "
+    "overall style and color palette. If readable text is actually visible, quote it "
+    "verbatim; never invent text, labels or names that are not in the picture.\n\n"
+    "Describe only what is visible; never guess names, identities, brands or ages that are "
+    "not shown, and add no opinions or quality words (no \"beautiful\", \"masterpiece\"). "
+    "Write plain English prose, 80 to 200 words.")
+CAPTION_REQUEST = "Write the caption for this image."
+CAPTION_TRIGGER = (" The main subject is called \"{trigger}\": name it with exactly this word "
+                   "where it first appears.")
+CAPTION_MAX_TOKENS = 512
+
+
+def caption_messages(trigger: str = "") -> list[dict]:
+    text = CAPTION_REQUEST + (CAPTION_TRIGGER.format(trigger=trigger) if trigger else "")
+    return [{"role": "system", "content": CAPTION_SYSTEM},
+            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": text}]}]
+
+
 def reference_size(width: int, height: int, count: int) -> tuple[int, int]:
     """Taille d'une référence pour le pup (reference_size de BFL)."""
     if max(width, height) / min(width, height) > MAX_ASPECT_RATIO:
@@ -522,8 +552,9 @@ class PromptUpsampler:
         return processor(images=images, return_tensors="pt")
 
     def inputs(self, prompt: str, images: list | None = None, width: int | None = None,
-               height: int | None = None) -> dict:
-        """Entrées du modèle (jetons, images) pour un prompt, sans le GPU."""
+               height: int | None = None, conversation: list[dict] | None = None) -> dict:
+        """Entrées du modèle (jetons, images) pour un prompt, sans le GPU.
+        `conversation` : remplace la conversation de BFL (description d'une image)."""
         import torch
 
         images = list(images or [])
@@ -533,7 +564,7 @@ class PromptUpsampler:
             raise ValueError("enrichissement d'une édition : la vision du pup (mmproj-…gguf) "
                              "manque à côté du modèle")
         text = self.tokenizer.apply_chat_template(
-            messages(prompt, len(images), width, height), tokenize=False,
+            conversation or messages(prompt, len(images), width, height), tokenize=False,
             add_generation_prompt=True, enable_thinking=False)
         extra = {}
         if images:
@@ -556,14 +587,25 @@ class PromptUpsampler:
                 torch.int32)
         return out
 
+    def describe(self, image, trigger: str = "",
+                 max_new_tokens: int = CAPTION_MAX_TOKENS) -> str:
+        """Légende détaillée d'une image (en anglais), pour entraîner un LoRA ; le mot
+        déclencheur `trigger`, s'il est donné, y nomme le sujet principal."""
+        if not self.vision:
+            raise ValueError("description d'image : la vision du pup (mmproj-…gguf) manque "
+                             "à côté du modèle")
+        return self.__call__("", [image], max_new_tokens=max_new_tokens,
+                             conversation=caption_messages(trigger))
+
     def __call__(self, prompt: str, images: list | None = None, *, width: int | None = None,
-                 height: int | None = None, max_new_tokens: int = MAX_NEW_TOKENS) -> str:
+                 height: int | None = None, max_new_tokens: int = MAX_NEW_TOKENS,
+                 conversation: list[dict] | None = None) -> str:
         """Prompt réécrit (légende détaillée, en anglais) ; mode choisi selon `images`."""
         import torch
         from transformers import LogitsProcessorList
 
         mode = mode_for(images)
-        inputs = self.inputs(prompt, images, width, height)
+        inputs = self.inputs(prompt, images, width, height, conversation)
         self.to_device()
         dev = {k: v.to(self.device) for k, v in inputs.items()}
         if "pixel_values" in dev:

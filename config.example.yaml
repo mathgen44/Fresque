@@ -23,6 +23,11 @@ inputs:
   # Images envoyées depuis l'éditeur (références pour l'édition d'images).
   path: ./inputs
 
+training:
+  # Projets d'entraînement de LoRA (descriptions, cache des latents, échantillons,
+  # sauvegardes). Les LoRA terminés vont dans models/loras/.
+  path: ./training
+
 workflows:
   # Graphes de l'éditeur, enregistrés en JSON (un fichier par workflow).
   path: ./workflows

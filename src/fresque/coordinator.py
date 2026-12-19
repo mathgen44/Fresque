@@ -194,6 +194,24 @@ class Coordinator:
         self._reaped_at: float | None = None
         # Appelés à la fin réussie d'un job (passes successives d'un workflow).
         self.job_done_hooks: list = []
+        # GPU réservé (entraînement d'un LoRA…) : (raison, échéance). Les workers se
+        # mettent en pause ; la réservation tombe d'elle-même si elle n'est pas renouvelée.
+        self._hold: tuple[str, float] | None = None
+
+    # --- Réservation du GPU -----------------------------------------------------
+
+    def set_hold(self, reason: str, seconds: float) -> None:
+        self._hold = (reason, self.clock() + seconds)
+
+    def clear_hold(self) -> None:
+        self._hold = None
+        self._dispatch()
+
+    def hold_reason(self) -> str | None:
+        if self._hold and self.clock() < self._hold[1]:
+            return self._hold[0]
+        self._hold = None
+        return None
 
     # --- Jobs -------------------------------------------------------------------
 
@@ -355,7 +373,7 @@ class Coordinator:
             w.reg.estimates.update(hb.estimates)
         self._dispatch()
         return HeartbeatReply(rescan=self.rescan_epoch if w.rescanned < self.rescan_epoch
-                              else None)
+                              else None, hold=self.hold_reason())
 
     def metrics(self, name: str, m: Metrics) -> None:
         w = self._worker(name)
@@ -621,8 +639,9 @@ class Coordinator:
     def _dispatch(self) -> None:
         now = self.clock()
         available_at: dict[str, float] = {}
+        held = self.hold_reason() is not None
         for name, w in self.workers.items():
-            if not self.alive(w) or w.paused or name in self.disabled:
+            if held or not self.alive(w) or w.paused or name in self.disabled:
                 continue
             if w.waiting:
                 available_at[name] = now
@@ -792,7 +811,8 @@ class Coordinator:
 
 
 def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outputs_dir=None,
-               inputs_dir=None, settings_file=None, update_root=None):
+               inputs_dir=None, settings_file=None, update_root=None, training_dir=None,
+               config_path=None):
     """Application HTTP : API du coordinateur, de l'éditeur, et page web de l'éditeur.
     `workflows_dir` : dossier des workflows enregistrés (défaut : ./workflows).
     `outputs_dir` : dossier où les images sont enregistrées (défaut : aucun).
@@ -942,7 +962,32 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
 
     _add_editor_routes(app, coord, workflows_dir, inputs_dir)
     _add_update_routes(app, update_root)
+    _add_hold_routes(app, coord)
+    if training_dir is not None:
+        from fresque.training.api import add_training_routes
+
+        add_training_routes(app, coord, Path(training_dir), config_path)
     return app
+
+
+def _add_hold_routes(app, coord: Coordinator):
+    from fastapi import Body
+
+    @app.post(f"{API_PREFIX}/gpu/hold", tags=["application"],
+              summary="Réserver le GPU (les workers se mettent en pause et rendent la VRAM)")
+    def hold(reason: str = Body("GPU réservé", embed=True),
+             seconds: float = Body(60.0, embed=True, ge=5, le=3600)):
+        """À renouveler avant l'échéance ; renvoie l'état des workers (en pause ou non)."""
+        coord.set_hold(reason, seconds)
+        return {"hold": reason, "workers": [
+            {"name": w.name, "alive": w.alive, "paused": w.paused,
+             "busy": w.busy_with is not None}
+            for w in coord.worker_views()]}
+
+    @app.delete(f"{API_PREFIX}/gpu/hold", status_code=204, tags=["application"],
+                summary="Lever la réservation du GPU")
+    def release():
+        coord.clear_hold()
 
 
 def _add_update_routes(app, root, exit_after_s: float = 1.0, exit=None):
@@ -1170,7 +1215,7 @@ def _add_editor_routes(app, coord: Coordinator, workflows_dir, inputs_dir=None):
         from fastapi.responses import HTMLResponse
 
         html = (web / "index.html").read_text(encoding="utf-8")
-        for asset in ("app.css", "app.js", "viewer3d.js"):
+        for asset in ("app.css", "app.js", "viewer3d.js", "training.js"):
             stamp = int((web / asset).stat().st_mtime)
             html = html.replace(f"/ui/{asset}\"", f"/ui/{asset}?v={stamp}\"")
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

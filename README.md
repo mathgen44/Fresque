@@ -28,6 +28,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Prompt enhancement** (FLUX 3 prompt upsampler): a short request, in French or English, is first rewritten into the detailed English caption FLUX 3 was trained on; for an edit, it looks at the reference images. Runs from llama.cpp GGUF files, quantized in NF4 (~7 GB of VRAM, freed before denoising).
 - **Image format**: sizes ready for FLUX.2 and FLUX 3 Klein (square, landscape, portrait; 1:1 to 21:9), to connect to the Denoise node.
 - **Multi-subject composition** and **virtual try-on**: ready-made nodes that number your images in the prompt for you.
+- **FLUX 3 LoRA training**: pick an image folder, have the FLUX 3 prompt upsampler caption the images, tick the ones to keep, then train on your own GPU (transformer frozen in INT8, 8-bit AdamW); the LoRA lands in the LoRA (FLUX 3) node. Also from the command line (`fresque train-lora`).
 - **LoRA** support:
   - drop `.safetensors` files into `models/loras/`;
   - chain several with a strength from −4 to 4;
@@ -505,6 +506,60 @@ The LoRA is applied on the fly, without changing the model weights:
 
 A LoRA made for another base model (4B vs 9B, FLUX.2 vs FLUX 3) is rejected with a clear error.
 
+### Training a LoRA (FLUX 3 Image Klein)
+
+The **Entraîner un LoRA** (Train a LoRA) button in the toolbar trains a FLUX 3 LoRA on your own pictures, on your own GPU, with nothing else to install.
+
+1. **New project**: give it a name (the LoRA's name) and pick the image folder with **Parcourir…** (Browse; subfolders included). A caption already next to an image (`photo.txt`, as for kohya and ai-toolkit) is kept.
+2. **Describe the images**: the FLUX 3 prompt upsampler (pup, the model used for prompt enhancement, with its `mmproj-…gguf` vision tower) writes a detailed English caption for each image, in the style of the captions FLUX 3 was trained on (~12 s per image). Captions appear as they are written and can be edited by hand.
+3. **Tick** the images to keep: a click on a thumbnail ticks or unticks it, a double-click opens it full size. A size shown in orange flags an image smaller than the chosen resolution.
+4. **Trigger word** (optional, e.g. `zorblin`): put at the start of every caption; write it in your prompts to call the LoRA.
+5. Pick a **preset**, then **Lancer l'entraînement** (Start training; images without a caption are described first).
+
+| Preset | Resolution | Steps | Rank | Time on an RTX 5070 Ti |
+|---|---|---|---|---|
+| Rapide (fast) | 512 px | 1000 | 16 | ~13 min |
+| **Équilibré** (balanced, default) | 768 px | 1500 | 32 | ~43 min |
+| Qualité (quality) | 1024 px | 2000 | 32 | ~1 h 30 |
+
+**Advanced settings** give the resolution, number of steps, rank, learning rate (1e-4), how often to make samples and checkpoints, the seed and the sample prompts.
+
+While training, the page shows the loss, speed, time left, peak VRAM and **samples** (before training, then every 250 steps). Generation is suspended: the workers pause and give back their VRAM, then resume at the end. **Arrêter** (Stop) stops cleanly, with a resume checkpoint and the LoRA as it stands; starting again resumes where it stopped (unless "repartir de zéro", start over, is ticked).
+
+The finished LoRA is saved as `models/loras/<name>.safetensors` in the ai-toolkit format (BFL layer names), readable by Fresque and ComfyUI. It shows up at once in the **LoRA (FLUX 3)** node and works with both FLUX 3 versions, distilled and base.
+
+What you need:
+
+- the FLUX 3 Image Klein **base** model (not distilled: BFL recommends it for LoRA training), for example `flux3-image-klein-base-int8-convrot.safetensors` from [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy), in `models/diffusion_models/`;
+- the FLUX 3 pup and its vision tower, for the captions (see *Prompt enhancement*);
+- 10 to 30 varied images of one subject or one style.
+
+How it fits in 16 GB:
+
+- images are resized and center-cropped into **aspect-ratio buckets** (1:2.5 portrait to 2.5:1 landscape, sides multiple of 16, area close to the chosen resolution squared);
+- images (VAE) and captions (Qwen3-VL encoder) are encoded **once** and cached in `training/<name>/cache/`; the encoder and the VAE then leave VRAM;
+- the transformer is frozen in **INT8** (gradients flow through it; native FP8 has no derivative in PyTorch); the LoRA is kept in FP32 and computed in BF16, with **gradient checkpointing** and **8-bit AdamW** (bitsandbytes);
+- the model's flow-matching objective, with its noise-schedule shift (6.93); 5% of the steps without a caption, to keep classifier-free guidance working.
+
+Measured on an RTX 5070 Ti (16 GB), 15 images, 768 px, rank 32:
+
+- captions: 16 images in 3 min (pup in NF4);
+- training: 1500 steps in 43 min in all, i.e. 1.47 s per step (cache preparation, loading and 7 rounds of samples included);
+- peak VRAM: 7.1 GB allocated by PyTorch (~10.4 GB used on the card), peak RAM: 18 GB;
+- at 512 px: 0.63 s per step (6.7 GB); at 1024 px: 2.55 s per step (8.0 GB).
+
+![Without and with the test LoRA, distilled model](docs/images/lora-flux3-comparaison.jpg)
+
+Test on 15 synthetic images of an invented plush toy ("zorblin"), distilled model, 16 steps, same seed: without the LoRA, FLUX 3 does not know the name; with it, it draws the creature (teal fur, yellow zigzag, orange antlers) in scenes it has never seen. Small identity details (a single eye) are not always kept: for a precise subject, more varied images or more steps help.
+
+The same steps from the command line:
+
+```powershell
+fresque.bat train-lora D:\images\my_mascot --nom my_mascot --declencheur zorblin
+```
+
+Options: `--preset rapide|equilibre|qualite`, `--pas` (steps), `--rang` (rank), `--resolution 512|768|1024`, `--lr`, `--echantillons N` (samples every N steps), `--action caption|train` (describe only, or train only), `--redecrire` (describe again), `--recommencer` (start over). Running the same command again resumes an interrupted training. If the application is running, its workers pause meanwhile; the **Entraîner un LoRA** page also follows a training started this way.
+
 ## Image to 3D
 
 In the editor, the **Image vers 3D** (image to 3D) node turns an image into a textured 3D model, and **Enregistrer le modèle 3D** (save 3D model) launches it and shows the result:
@@ -620,6 +675,7 @@ fresque.bat generate "a lighthouse in a storm, mural painting" --runs 3
 fresque.bat image3d photo.png  # textured 3D model (GLB)
 fresque.bat submit --count 4 "a lighthouse in a storm"
 fresque.bat upsample "a cat on a roof"      # rewritten prompt only (FLUX 3 prompt upsampler)
+fresque.bat train-lora D:\images\cat --nom my_cat --declencheur mycat  # FLUX 3 LoRA
 fresque.bat mcp                # MCP server for an AI agent (see below)
 ```
 

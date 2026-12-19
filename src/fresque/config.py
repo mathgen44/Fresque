@@ -37,6 +37,7 @@ class Config:
     cache_path: Path = Path("./cache")
     workflows_path: Path = Path("./workflows")
     inputs_path: Path = Path("./inputs")  # images envoyées (références)
+    training_path: Path = Path("./training")  # projets d'entraînement de LoRA
     workers: list[WorkerEntry] = field(default_factory=list)
     update_check: bool = True  # chercher une nouvelle version sur GitHub
 
@@ -79,6 +80,7 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
     raw["cache"] = {"path": "./cache", **(raw.get("cache") or {})}
     raw["workflows"] = {"path": "./workflows", **(raw.get("workflows") or {})}
     raw["inputs"] = {"path": "./inputs", **(raw.get("inputs") or {})}
+    raw["training"] = {"path": "./training", **(raw.get("training") or {})}
     raw["update"] = {"check": True, **(raw.get("update") or {})}
     _apply_env(raw, environ)
 
@@ -90,6 +92,7 @@ def load_config(path: str | Path | None = None, environ: dict[str, str] | None =
         cache_path=Path(raw["cache"]["path"]),
         workflows_path=Path(raw["workflows"]["path"]),
         inputs_path=Path(raw["inputs"]["path"]),
+        training_path=Path(raw["training"]["path"]),
         workers=[WorkerEntry(**w) for w in raw.get("workers") or []],
         update_check=bool(raw["update"]["check"]),
     )

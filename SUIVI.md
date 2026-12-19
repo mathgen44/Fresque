@@ -17,7 +17,7 @@ Proposer une alternative légère à ComfyUI pour la génération d'images local
 
 ### Hors périmètre (pour l'instant)
 - Génération vidéo
-- Entraînement ou fine-tuning (LoRA, etc.)
+- Fine-tuning complet d'un modèle (l'entraînement de LoRA FLUX 3 est pris en charge depuis décembre 2026 : `fresque train-lora` et page « Entraîner un LoRA »)
 - Exposition sur Internet (usage prévu : réseau local ou VPN)
 
 ---

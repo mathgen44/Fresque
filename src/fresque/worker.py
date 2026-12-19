@@ -361,6 +361,7 @@ class Worker:
         self._blobs_lock = leader._blobs_lock if leader else threading.Lock()
         self.executing = False
         self.paused = False
+        self._held: str | None = None  # GPU réservé par le coordinateur (raison)
         self._last_exec_end = 0.0
         self._release_pending = False
         self._exec_lock = self.gate.gpu  # étape sur le GPU ↔ libération de la VRAM
@@ -462,8 +463,11 @@ class Worker:
         if self._release_pending and self._exec_lock.acquire(blocking=False):
             try:
                 if self._release_pending and self.paused:
-                    self.engine.release_vram()
-                    log.info("VRAM libérée pour l'autre application")
+                    if self.engine is not None:
+                        self.engine.release_vram()
+                    if self._held:
+                        self._free_for_hold()
+                    log.info("VRAM libérée pour %s", self._held or "l'autre application")
                 self._release_pending = False
             finally:
                 self._exec_lock.release()
@@ -486,7 +490,9 @@ class Worker:
                 elif was and not self.paused:
                     log.info("GPU de nouveau libre : reprise")
                     self._release_pending = False
-            self._release_if_pending()
+        if self._held:
+            self.paused = True
+        self._release_if_pending()
         if self.leader is None:
             self._drop_idle_trellis()
             self._drop_idle_upsampler()
@@ -495,7 +501,8 @@ class Worker:
             models_changed = True  # listes envoyées même inchangées : réponse à la demande
         hb = Heartbeat(
             paused=self.paused,
-            pause_reason="GPU occupé par une autre application" if self.paused else None,
+            pause_reason=(self._held or "GPU occupé par une autre application")
+            if self.paused else None,
             estimates=self.estimates,
             model=self.reg.model,
             models=self.reg.models if models_changed else None,
@@ -515,6 +522,8 @@ class Worker:
         r.raise_for_status()
         # Ancien coordinateur : 204 sans contenu.
         reply = r.json() if r.status_code == 200 and r.content else {}
+        if isinstance(reply, dict):
+            self._set_hold(reply.get("hold"))
         epoch = reply.get("rescan") if isinstance(reply, dict) else None
         if epoch is not None and rescanned is None:
             log.info("relecture des modèles et LoRA demandée depuis l'éditeur")
@@ -1197,6 +1206,30 @@ class Worker:
                 ), encoding="utf-8")
             except OSError as exc:
                 log.warning("estimations non enregistrées : %s", exc)
+
+    def _set_hold(self, reason: str | None) -> None:
+        """Réservation du GPU demandée (ou levée) par le coordinateur."""
+        if reason and not self._held:
+            log.info("GPU réservé : %s (pause)", reason)
+            self._held, self.paused, self._release_pending = reason, True, True
+            self._release_if_pending()
+        elif not reason and self._held:
+            log.info("réservation du GPU levée : reprise")
+            self._held, self.paused, self._release_pending = None, False, False
+
+    def _free_for_hold(self) -> None:
+        """GPU réservé : pup et TRELLIS.2 quittent aussi la mémoire (rechargés au besoin)."""
+        with self._shared_lock:
+            self._upsampler = None
+            self._trellis = None
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
 
     def run_once(self) -> bool:
         """Une demande de travail ; renvoie True si une tâche a été exécutée."""

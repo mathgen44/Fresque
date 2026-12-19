@@ -25,6 +25,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Enrichissement du prompt** (« prompt upsampler » de FLUX 3) : une demande courte, en français ou en anglais, est d'abord réécrite en la légende détaillée, en anglais, sur laquelle FLUX 3 a été entraîné ; pour une édition, il regarde les images de référence. Il tourne à partir des fichiers GGUF de llama.cpp, quantifié en NF4 (~7 Go de VRAM, rendus avant le débruitage).
 - **Format d'image** : des dimensions prêtes pour FLUX.2 et FLUX 3 Klein (carré, horizontal, vertical ; 1:1 à 21:9), à relier au Débruitage.
 - **Composition multi-sujets** et **essayage virtuel** : des nœuds prêts à l'emploi qui numérotent vos images dans le prompt à votre place.
+- **Entraînement de LoRA FLUX 3** : choisir un dossier d'images, les faire décrire par le pup de FLUX 3, cocher celles à garder, puis entraîner sur votre carte (transformer gelé en INT8, AdamW 8 bits) ; le LoRA arrive dans le nœud LoRA (FLUX 3). Aussi en ligne de commande (`fresque train-lora`).
 - **LoRA** :
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
   - en enchaîner plusieurs, chacun avec une force de −4 à 4 ;
@@ -502,6 +503,60 @@ Le LoRA est appliqué à la volée, sans modifier les poids du modèle :
 
 Un LoRA prévu pour un autre modèle de base (4B ou 9B, FLUX.2 ou FLUX 3) est refusé avec un message clair.
 
+### Entraîner un LoRA (FLUX 3 Image Klein)
+
+Bouton **Entraîner un LoRA** dans la barre d'outils : Fresque entraîne un LoRA FLUX 3 sur vos propres images, sur votre carte graphique, sans autre logiciel à installer.
+
+1. **Nouveau projet** : donner un nom (ce sera celui du LoRA) et choisir le dossier des images avec **Parcourir…** (sous-dossiers compris). Une description déjà présente à côté d'une image (`photo.txt`, comme pour kohya et ai-toolkit) est reprise.
+2. **Décrire les images** : le pup de FLUX 3 (le même modèle que pour l'enrichissement du prompt, avec sa vision `mmproj-…gguf`) rédige pour chaque image une description détaillée en anglais, dans le style des légendes sur lesquelles FLUX 3 a été entraîné (~12 s par image). Les descriptions s'affichent au fur et à mesure et restent modifiables à la main.
+3. **Cocher** les images à garder : un clic sur la vignette coche ou décoche, un double-clic l'ouvre en grand. Une taille en orange signale une image plus petite que la résolution choisie.
+4. **Mot déclencheur** (facultatif, ex. `zorblin`) : mis en tête de chaque description ; l'écrire dans vos prompts pour appeler le LoRA.
+5. **Préréglage**, puis **Lancer l'entraînement** (les images sans description sont d'abord décrites).
+
+| Préréglage | Résolution | Pas | Rang | Durée sur une RTX 5070 Ti |
+|---|---|---|---|---|
+| Rapide | 512 px | 1000 | 16 | ~13 min |
+| **Équilibré** (défaut) | 768 px | 1500 | 32 | ~43 min |
+| Qualité | 1024 px | 2000 | 32 | ~1 h 30 |
+
+Les **réglages avancés** donnent la résolution, le nombre de pas, le rang, le taux d'apprentissage (1e-4), la fréquence des échantillons et des sauvegardes, la graine et les prompts des échantillons.
+
+Pendant l'entraînement, la page montre la perte, la vitesse, le temps restant, le pic de VRAM et des **échantillons** (avant l'entraînement, puis tous les 250 pas). Les générations sont suspendues : les workers se mettent en pause et rendent leur VRAM, puis reprennent à la fin. **Arrêter** fait un arrêt propre : sauvegarde de reprise et LoRA du moment ; **Lancer l'entraînement** reprend ensuite là où il s'était arrêté (sauf avec « repartir de zéro »).
+
+Le LoRA terminé est enregistré dans `models/loras/<nom>.safetensors`, au format d'ai-toolkit (noms de couches de BFL), lisible par Fresque et par ComfyUI. Il apparaît aussitôt dans le nœud **LoRA (FLUX 3)** et sert avec les deux versions de FLUX 3, distillée et base.
+
+Ce qu'il faut :
+
+- le modèle FLUX 3 Image Klein **base** (non distillé : BFL le recommande pour l'entraînement de LoRA), par exemple `flux3-image-klein-base-int8-convrot.safetensors` du dépôt [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy), dans `models/diffusion_models/` ;
+- le pup de FLUX 3 et sa vision, pour les descriptions (voir *Enrichir le prompt*) ;
+- 10 à 30 images variées d'un même sujet ou d'un même style.
+
+Comment c'est fait, pour une carte de 16 Go :
+
+- les images sont redimensionnées et rognées au centre dans des **seaux de rapport d'aspect** (du portrait 1:2,5 au paysage 2,5:1, côtés multiples de 16, surface proche de la résolution choisie au carré) ;
+- les images (VAE) et les descriptions (encodeur Qwen3-VL) sont encodées **une seule fois** et mises en cache dans `training/<nom>/cache/` ; l'encodeur et le VAE quittent ensuite la VRAM ;
+- le transformer est gelé en **INT8** (le gradient le traverse ; le FP8 natif n'a pas de dérivée dans PyTorch) ; LoRA en FP32 calculé en BF16, **points de contrôle du gradient**, **AdamW 8 bits** (bitsandbytes) ;
+- objectif de « flow matching » du modèle, avec le décalage de son calendrier de bruit (6,93) ; 5 % des pas sans description, pour garder le guidage sans classifieur.
+
+Mesures sur une RTX 5070 Ti (16 Go), 15 images, 768 px, rang 32 :
+
+- descriptions : 16 images en 3 min (pup en NF4) ;
+- entraînement : 1500 pas en 43 min au total, soit 1,47 s par pas (préparation du cache, chargement et 7 séries d'échantillons compris) ;
+- pic de VRAM : 7,1 Go alloués par PyTorch (~10,4 Go occupés sur la carte), pic de RAM : 18 Go ;
+- à 512 px : 0,63 s par pas (6,7 Go) ; à 1024 px : 2,55 s par pas (8,0 Go).
+
+![Sans et avec le LoRA d'essai, modèle distillé](docs/images/lora-flux3-comparaison.jpg)
+
+Essai sur 15 images synthétiques d'une peluche inventée (« zorblin »), modèle distillé, 16 étapes, même graine : sans le LoRA, FLUX 3 ne connaît pas ce nom ; avec lui, il reprend la créature (fourrure turquoise, zigzag jaune, bois orange) dans des scènes qu'il n'a jamais vues. Les petits détails d'identité (un œil unique) ne sont pas toujours repris : pour un sujet précis, plus d'images variées ou plus de pas aident.
+
+En ligne de commande, les mêmes étapes :
+
+```powershell
+fresque.bat train-lora D:\images\ma_mascotte --nom ma_mascotte --declencheur zorblin
+```
+
+Options : `--preset rapide|equilibre|qualite`, `--pas`, `--rang`, `--resolution 512|768|1024`, `--lr`, `--echantillons N`, `--action caption|train` (seulement décrire, ou seulement entraîner), `--redecrire`, `--recommencer`. Relancer la même commande reprend un entraînement interrompu. Si l'application tourne, ses workers se mettent en pause pendant ce temps ; la page **Entraîner un LoRA** suit aussi un entraînement lancé ainsi.
+
 ## Image vers 3D
 
 Dans l'éditeur, le nœud **Image vers 3D** transforme une image en modèle 3D texturé ; **Enregistrer le modèle 3D** lance le calcul et affiche le résultat :
@@ -617,6 +672,7 @@ fresque.bat generate "un phare sous l'orage, fresque murale" --runs 3
 fresque.bat image3d photo.png  # modèle 3D texturé (GLB)
 fresque.bat submit --count 4 "un phare sous l'orage"
 fresque.bat upsample "un chat sur un toit"  # prompt réécrit seulement (prompt upsampler FLUX 3)
+fresque.bat train-lora D:\images\chat --nom mon_chat --declencheur moncat  # LoRA FLUX 3
 fresque.bat mcp                # serveur MCP pour un agent IA (voir plus bas)
 ```
 

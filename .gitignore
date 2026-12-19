@@ -9,6 +9,7 @@ config.local.yaml
 /models/
 outputs/
 inputs/
+/training/
 cache/
 *.safetensors
 *.gguf

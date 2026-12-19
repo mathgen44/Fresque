@@ -294,7 +294,8 @@ def _cmd_coordinator(args: argparse.Namespace) -> int:
     uvicorn.run(create_app(workflows_dir=cfg.workflows_path, outputs_dir=cfg.outputs_path,
                            inputs_dir=cfg.inputs_path,
                            settings_file=cfg.cache_path / "settings.json",
-                           update_root=Path.cwd() if cfg.update_check else None),
+                           update_root=Path.cwd() if cfg.update_check else None,
+                           training_dir=cfg.training_path, config_path=args.config),
                 host=host, port=port, log_level="warning",
                 # Plus long que l'intervalle des battements de cœur : sinon le serveur
                 # ferme la connexion au moment où le worker la réutilise (WinError 10053).
@@ -500,7 +501,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     uvicorn.run(create_app(workflows_dir=cfg.workflows_path, outputs_dir=cfg.outputs_path,
                            inputs_dir=cfg.inputs_path,
                            settings_file=cfg.cache_path / "settings.json",
-                           update_root=Path.cwd() if cfg.update_check else None),
+                           update_root=Path.cwd() if cfg.update_check else None,
+                           training_dir=cfg.training_path, config_path=args.config),
                 host=host, port=port, log_level="warning",
                 # Plus long que l'intervalle des battements de cœur : sinon le serveur
                 # ferme la connexion au moment où le worker la réutilise (WinError 10053).
@@ -713,6 +715,35 @@ def build_parser() -> argparse.ArgumentParser:
                     help="ne pas utiliser le cache des poids quantifiés")
     up.set_defaults(func=_cmd_upsample)
 
+    tl = sub.add_parser("train-lora", help="entraîne un LoRA FLUX 3 Image Klein sur un "
+                        "dossier d'images (descriptions par le pup, puis entraînement)")
+    tl.add_argument("dossier", nargs="?", help="dossier des images (nouveau projet, ou "
+                    "nouveau dossier d'un projet existant)")
+    tl.add_argument("--nom", required=True, help="nom du projet et du LoRA produit "
+                    "(models/loras/<nom>.safetensors)")
+    tl.add_argument("--declencheur", help="mot déclencheur mis en tête des descriptions")
+    tl.add_argument("--preset", choices=["rapide", "equilibre", "qualite"],
+                    help="préréglage : rapide (512 px, 1000 pas, rang 16), equilibre "
+                         "(768 px, 1500 pas, rang 32, défaut), qualite (1024 px, 2000 pas)")
+    tl.add_argument("--pas", type=int, help="nombre de pas d'entraînement")
+    tl.add_argument("--rang", type=int, help="rang du LoRA")
+    tl.add_argument("--resolution", type=int, choices=[512, 768, 1024],
+                    help="résolution des seaux d'images")
+    tl.add_argument("--lr", type=float, help="taux d'apprentissage (défaut 1e-4)")
+    tl.add_argument("--echantillons", type=int, metavar="N",
+                    help="échantillons tous les N pas (0 : aucun)")
+    tl.add_argument("--action", choices=["all", "caption", "train"], default="all",
+                    help="all : décrire les images sans description puis entraîner "
+                         "(défaut) ; caption : décrire seulement ; train : entraîner seulement")
+    tl.add_argument("--redecrire", action="store_true",
+                    help="décrire à nouveau toutes les images cochées")
+    tl.add_argument("--recommencer", action="store_true",
+                    help="repartir de zéro au lieu de reprendre la dernière sauvegarde")
+    tl.add_argument("--serveur", help="URL de l'application Fresque à mettre en pause "
+                    "pendant le travail (défaut : http://127.0.0.1:<port configuré> ; "
+                    "« aucun » pour ne pas la contacter)")
+    tl.set_defaults(func=_cmd_train_lora)
+
     mc = sub.add_parser("mcp", help="serveur MCP (stdio) : les outils de Fresque pour un "
                                     "agent (Claude Code, Claude Desktop…)")
     mc.add_argument("--coordinator", help="URL de l'application Fresque "
@@ -726,6 +757,54 @@ def build_parser() -> argparse.ArgumentParser:
                          "les appels longs, comme Claudio : 100)")
     mc.set_defaults(func=_cmd_mcp)
     return parser
+
+
+def _cmd_train_lora(args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from fresque.training.dataset import PRESETS, Settings, open_project
+    from fresque.training.trainer import Trainer, read_status
+
+    _setup_logging()
+    cfg = load_config(args.config)
+    try:
+        directory, project = open_project(cfg.training_path, args.nom, args.dossier)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    settings = asdict(project.settings)
+    if args.preset:
+        settings |= PRESETS[args.preset]
+    for key, value in (("steps", args.pas), ("rank", args.rang),
+                       ("resolution", args.resolution), ("learning_rate", args.lr),
+                       ("sample_every", args.echantillons)):
+        if value is not None:
+            settings[key] = value
+    project.settings = Settings.from_dict(settings)
+    if args.declencheur is not None:
+        project.trigger = args.declencheur.strip()
+    project.save(directory)
+    selected = project.selected()
+    print(f"Projet {project.name} : {len(selected)} image(s) cochée(s) sur "
+          f"{len(project.images)} dans {project.folder}")
+    s = project.settings
+    print(f"Réglages : {s.resolution} px, {s.steps} pas, rang {s.rank}, "
+          f"taux {s.learning_rate:g}" + (f", déclencheur « {project.trigger} »"
+                                         if project.trigger else ""))
+    server = args.serveur or f"http://127.0.0.1:{cfg.coordinator.port}"
+    trainer = Trainer(directory, models_dir=cfg.models_path, roots=model_roots(cfg),
+                      cache_dir=cfg.cache_path,
+                      server=None if server.lower() in ("aucun", "none") else server)
+    code = trainer.run(args.action, only_missing=not args.redecrire,
+                       resume=not args.recommencer)
+    status = read_status(directory) or {}
+    if status.get("state") == "done" and args.action != "caption":
+        print(f"LoRA prêt : {trainer.lora_path} ({status.get('s_per_step', 0):.2f} s/pas, "
+              f"pic de VRAM {status.get('vram_peak_mib')} Mio)")
+    elif status.get("state") == "error":
+        print(f"Échec : {status.get('message')}", file=sys.stderr)
+    elif status.get("state") == "stopped":
+        print("Arrêté : relancer la même commande pour reprendre.")
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -309,6 +309,9 @@ class HeartbeatReply(BaseModel):
     # Relecture des modèles et LoRA demandée depuis l'éditeur (numéro de la demande) :
     # le worker relit ses dossiers et renvoie aussitôt un battement de cœur.
     rescan: int | None = None
+    # GPU réservé par un autre travail de Fresque (entraînement d'un LoRA…) : le worker
+    # se met en pause et rend sa VRAM tant que ce champ est présent (raison affichée).
+    hold: str | None = None
 
 
 class MemoryItem(BaseModel):
