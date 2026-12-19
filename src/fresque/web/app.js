@@ -1864,6 +1864,7 @@
         <label class="switch" title="Activer ou désactiver cette machine">
           <input type="checkbox"><span class="slider"></span></label>
       </div>
+      <div class="machine-info"></div>
       <div class="gauges"></div>
       <canvas class="spark" height="34"></canvas>
       <details class="memory" hidden>
@@ -2113,7 +2114,59 @@
           + `${escapeHtml(text)} · ${w.roles.join(", ")} · ${w.completed} tâche(s)</div>`;
       }).join("");
     }
+    refreshMachineInfo();
   }
+
+  /** Carte graphique, état (libre / génère / entraîne) et modèles d'entraînement de
+   *  chaque machine (/v1/machines) ; copie des modèles manquants depuis cette machine. */
+  let machineInfoBusy = false;
+  async function refreshMachineInfo() {
+    if (machineInfoBusy) return;
+    machineInfoBusy = true;
+    let machines = [];
+    try { machines = await api("/machines"); } catch (_) { return; } finally { machineInfoBusy = false; }
+    for (const m of machines) {
+      const li = machineEls.get(m.host);
+      if (!li) continue;
+      const box = li.querySelector(".machine-info");
+      const state = m.training ? `entraîne ${m.training.project}` : m.state;
+      let html = `<div class="m-line"><span class="m-gpu">${escapeHtml(m.gpu || "GPU inconnu")}</span>`
+        + `<span class="m-state ${m.training || m.state === "entraîne" ? "train" : m.state === "génère" ? "busy" : ""}">`
+        + `${escapeHtml(state)}</span></div>`;
+      const req = m.requirements;
+      const copy = m.copy;
+      if (copy && copy.state === "copie") {
+        html += `<div class="m-note">Copie des modèles : ${gb(copy.done / 2 ** 20)} / ${gb(copy.total / 2 ** 20)} Go`
+          + `${copy.file ? ` (${escapeHtml(copy.file.split("/").pop())})` : ""}</div>`;
+      } else if (req && !req.ready) {
+        const missing = (req.items || []).filter((i) => !i.present).map((i) => i.label);
+        html += `<div class="m-note warn">Entraînement de LoRA impossible ici : il manque `
+          + `${escapeHtml(missing.join(", ") || req.error || "des modèles")}.`
+          + (m.local ? "" : ` <button type="button" class="m-copy" data-host="${escapeHtml(m.host)}">Copier depuis cette machine</button>`)
+          + `</div>`;
+        if (copy && copy.state === "échec") html += `<div class="m-note warn">Copie échouée : ${escapeHtml(copy.error || "")}</div>`;
+      } else if (!m.local && !m.agent) {
+        html += '<div class="m-note">Pilotage à distance indisponible (Fresque à mettre à jour sur cette machine)</div>';
+      }
+      if (box.innerHTML !== html) box.innerHTML = html;
+    }
+  }
+
+  document.addEventListener("click", async (e) => {
+    const btn = e.target.closest && e.target.closest(".m-copy");
+    if (!btn) return;
+    const host = btn.dataset.host;
+    if (!window.confirm(`Copier sur ${host} les modèles d'entraînement qui lui manquent ? `
+      + "Plusieurs gigaoctets passent par le réseau local.")) return;
+    btn.disabled = true;
+    try {
+      const r = await api(`/machines/${encodeURIComponent(host)}/copy-models`, { method: "POST" });
+      toast(`Copie vers ${host} : ${r.files.length} fichier(s)` + (r.absent_here.length ? ` (absents ici : ${r.absent_here.join(", ")})` : ""));
+    } catch (err) {
+      toast(`Copie impossible : ${err.message}`, true);
+      btn.disabled = false;
+    }
+  });
 
   // --- Mise à jour depuis GitHub ------------------------------------------------------------
 

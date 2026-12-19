@@ -442,11 +442,21 @@ def _setup_logging() -> None:
 
 
 def _cmd_worker(args: argparse.Namespace) -> int:
+    import threading
+
+    from fresque.machines import MachineAgent
+
     _setup_logging()
-    workers = _make_worker(args, _coordinator_url(args))
+    url = _coordinator_url(args)
+    workers = _make_worker(args, url)
+    # Agent : l'application peut piloter cette machine (entraîner un LoRA ici, choisir
+    # un dossier d'images, copier des modèles), toujours en mode pull.
+    agent = MachineAgent(url, load_config(args.config), args.config)
+    threading.Thread(target=agent.run, name="agent", daemon=True).start()
     try:
         _run_workers(workers)
     except KeyboardInterrupt:
+        agent.stop()
         for w in workers:
             w.stop()
     return 0
@@ -746,6 +756,8 @@ def build_parser() -> argparse.ArgumentParser:
     tl.add_argument("--serveur", help="URL de l'application Fresque à mettre en pause "
                     "pendant le travail (défaut : http://127.0.0.1:<port configuré> ; "
                     "« aucun » pour ne pas la contacter)")
+    tl.add_argument("--racine", help="dossier des projets (défaut : training.path)")
+    tl.add_argument("--sortie", help="dossier du LoRA produit (défaut : models/loras)")
     tl.set_defaults(func=_cmd_train_lora)
 
     mc = sub.add_parser("mcp", help="serveur MCP (stdio) : les outils de Fresque pour un "
@@ -772,7 +784,8 @@ def _cmd_train_lora(args: argparse.Namespace) -> int:
     _setup_logging()
     cfg = load_config(args.config)
     try:
-        directory, project = open_project(cfg.training_path, args.nom, args.dossier)
+        directory, project = open_project(Path(args.racine) if args.racine
+                                          else cfg.training_path, args.nom, args.dossier)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     settings = asdict(project.settings)
@@ -798,7 +811,7 @@ def _cmd_train_lora(args: argparse.Namespace) -> int:
                                          if project.trigger else ""))
     server = args.serveur or f"http://127.0.0.1:{cfg.coordinator.port}"
     trainer = Trainer(directory, models_dir=cfg.models_path, roots=model_roots(cfg),
-                      cache_dir=cfg.cache_path,
+                      cache_dir=cfg.cache_path, lora_dir=args.sortie,
                       server=None if server.lower() in ("aucun", "none") else server)
     code = trainer.run(args.action, only_missing=not args.redecrire,
                        resume=not args.recommencer)

@@ -28,7 +28,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Prompt enhancement** (FLUX 3 prompt upsampler): a short request, in French or English, is first rewritten into the detailed English caption FLUX 3 was trained on; for an edit, it looks at the reference images. Runs from llama.cpp GGUF files, quantized in NF4 (~7 GB of VRAM, freed before denoising).
 - **Image format**: sizes ready for FLUX.2 and FLUX 3 Klein (square, landscape, portrait; 1:1 to 21:9), to connect to the Denoise node.
 - **Multi-subject composition** and **virtual try-on**: ready-made nodes that number your images in the prompt for you.
-- **FLUX 3 LoRA training**: pick an image folder, have the FLUX 3 prompt upsampler caption the images, tick the ones to keep, then train on your own GPU (transformer frozen in INT8, 8-bit AdamW); the LoRA lands in the LoRA (FLUX 3) node. Also from the command line (`fresque train-lora`).
+- **FLUX 3 LoRA training**: pick an image folder, have the FLUX 3 prompt upsampler caption the images, tick the ones to keep, then train on your own GPU (transformer frozen in INT8, 8-bit AdamW); the LoRA lands in the LoRA (FLUX 3) node. On this PC or on another machine that joined the app, while the others keep generating; the LoRA comes back here. Also from the command line (`fresque train-lora`).
 - **LoRA** support:
   - drop `.safetensors` files into `models/loras/`;
   - chain several with a strength from −4 to 4;
@@ -553,7 +553,9 @@ Measured on an RTX 5070 Ti (16 GB), 15 images, 768 px, rank 32:
 - peak VRAM: 7.1 GB allocated by PyTorch (~10.4 GB used on the card), peak RAM: 18 GB;
 - at 512 px: 0.63 s per step (6.7 GB); at 1024 px: 2.55 s per step (8.0 GB).
 
-On an 8 GB card (RTX 3070, Linux): at 512 px, 4.6 s per step, 7.0 GB peak on the card ("rapide" preset: ~1 h 15); 768 px barely fits (7.9 GB out of 8), with no margin. To train on another machine than the one showing the editor, open its page through an SSH tunnel (`ssh -L 8421:localhost:8420 machine`, then `http://localhost:8421`): choosing the folder, which is restricted to the machine itself, then works.
+On an 8 GB card (RTX 3070, Linux): at 512 px, 4.6 s per step, 7.0 GB peak on the card ("rapide" preset: ~1 h 15); 768 px barely fits (7.9 GB out of 8), with no margin.
+
+**Training on another machine.** A machine that joined the app (`fresque worker --coordinator …`, see [Several machines](#several-machines)) shows up in the **Entraîner sur** (train on) list of the page. The images, picked on this PC or in a folder of the other machine (**Dossier des images, sur** in the new-project form; that folder is copied into the project for thumbnails and captions, and the training there uses the originals), are sent to it; it runs the same `fresque train-lora`, and progress, loss, captions and samples show here as for a local training. The finished LoRA comes back by itself into `models/loras/` of this PC. Only the workers of the training machine pause: the other machines keep generating. A training started on the PC itself likewise only pauses the PC's workers. If the other machine lacks a model needed for training (FLUX 3 "base", Qwen3-VL encoder, pup and its vision), the page and the Machines panel say so and offer to copy it from this PC.
 
 ![Without and with the test LoRA, distilled model](docs/images/lora-flux3-comparaison.jpg)
 
@@ -565,7 +567,7 @@ The same steps from the command line:
 fresque.bat train-lora D:\images\my_mascot --nom my_mascot --declencheur zorblin
 ```
 
-Options: `--descriptions sujet|detail` (subject mode or complete captions), `--preset rapide|equilibre|qualite`, `--pas` (steps), `--rang` (rank), `--resolution 512|768|1024`, `--lr`, `--echantillons N` (samples every N steps), `--action caption|train` (describe only, or train only), `--redecrire` (describe again), `--recommencer` (start over). Running the same command again resumes an interrupted training. If the application is running, its workers pause meanwhile; the **Entraîner un LoRA** page also follows a training started this way.
+Options: `--descriptions sujet|detail` (subject mode or complete captions), `--preset rapide|equilibre|qualite`, `--pas` (steps), `--rang` (rank), `--resolution 512|768|1024`, `--lr`, `--echantillons N` (samples every N steps), `--action caption|train` (describe only, or train only), `--redecrire` (describe again), `--recommencer` (start over), `--racine` (projects folder), `--sortie` (LoRA folder). Running the same command again resumes an interrupted training. If the application is running, the workers of this machine pause meanwhile (the other machines keep generating); the **Entraîner un LoRA** page also follows a training started this way.
 
 ## Image to 3D
 
@@ -654,6 +656,8 @@ When the last image did not fit in the free VRAM, a **warning** shows under the 
 
 The switch next to a machine's name turns it on or off. A machine that is switched off finishes its current task, then gets no new work; the setting is kept when the app restarts. If every machine is off, runs wait until one is turned back on.
 
+Under each machine's name: its graphics card and what it is doing (**libre** idle, **génère** generating, **entraîne** training a LoRA). A warning appears when it lacks a model needed to train a LoRA, with a button to copy it from this machine over the local network.
+
 The **⟳ Modèles et LoRA** button asks every machine to read its model and LoRA folders again, then updates the lists in the nodes. It takes a few seconds. Without it, the folders are read again every 30 seconds.
 
 ## Several machines
@@ -670,7 +674,18 @@ Each request is split into steps: encode, denoise, decode and optionally analyze
 - If a worker disappears, another one takes over its tasks.
 - `--roles encode,denoise,decode,analyze` limits what a worker accepts; only the models it needs are loaded.
 
-**There is no authentication yet:** use it only on a local network or a VPN.
+A machine that joined this way can also be **driven from the main PC**: train a LoRA there, browse its folders, receive a copy of models (see [Training a LoRA](#training-a-lora-flux-3-image-klein)). Its process fetches these orders from the main PC like its tasks (pull mode): nothing listens on it. Files go through **transfer tokens**: a random token, created by the app for one job (images of a project, samples, the finished LoRA, a model copy), opens one folder or a list of files of the main PC, read or write, until the job ends. The routes that start these jobs (choosing a folder, copying models, creating a project from another machine's folder) only answer the main PC itself (127.0.0.1).
+
+To start a Linux machine as a worker at boot (systemd, under the current user):
+
+```bash
+scripts/linux/install-service.sh http://<main-pc>:8420   # joins the main PC's app
+scripts/linux/install-service.sh                         # full app on this machine instead
+```
+
+The mode is in `~/.config/fresque/service.env`; logs: `journalctl -u fresque -f`.
+
+**There is no authentication yet:** use it only on a local network or a VPN. Any machine on the network can join the app as a worker.
 
 ## Command line
 

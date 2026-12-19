@@ -50,6 +50,7 @@
   const PRESET_LABELS = { rapide: "Rapide", equilibre: "Équilibré", qualite: "Qualité" };
 
   let project = null; // projet affiché (réponse complète de l'API)
+  let machines = []; // machines où entraîner : celle-ci et celles qui ont rejoint l'application
   let pollTimer = null;
   let filter = "all";
 
@@ -96,7 +97,35 @@
 
   async function open() {
     $("#train-modal").hidden = false;
+    await refreshMachines();
     await refreshProjects();
+  }
+
+  async function refreshMachines() {
+    try {
+      machines = (await fetch("/v1/machines").then((r) => (r.ok ? r.json() : [])))
+        .filter((m) => m.local || m.agent);
+    } catch (_) { machines = []; }
+  }
+
+  const localHost = () => (machines.find((m) => m.local) || {}).host || "";
+  const machineName = (host) => {
+    const m = machines.find((x) => x.host === host);
+    return m ? (m.local ? `${m.name} (cette machine)` : m.name) : host;
+  };
+
+  /** Liste de choix des machines ; `value` : hôte choisi (vide : cette machine). */
+  function machineSelect(value, label, onchange) {
+    const sel = el("select", { "aria-label": label, onchange });
+    for (const m of machines) {
+      const state = m.training ? `entraîne ${m.training.project}` : m.state;
+      const ready = !m.requirements || m.requirements.ready;
+      sel.append(el("option", { value: m.host,
+        text: `${machineName(m.host)}${m.gpu ? ` · ${m.gpu}` : ""} · ${state}${ready ? "" : " · modèles manquants"}` }));
+    }
+    if (!machines.length) sel.append(el("option", { value: "", text: "cette machine" }));
+    sel.value = value || localHost();
+    return sel;
   }
 
   function close() {
@@ -131,13 +160,19 @@
                                "aria-label": "Nom du projet" });
     const folder = el("input", { type: "text", placeholder: "C:\\Images\\mon_dossier",
                                  "aria-label": "Dossier des images", class: "grow" });
-    const create = async () => {
+    const where = machineSelect("", "Machine du dossier", () => { folder.value = ""; });
+    const create = async (e) => {
+      const btn = e && e.target;
+      if (btn) btn.disabled = true;
       try {
+        const remote = where.value && where.value !== localHost();
+        if (remote) toast(`Copie des images depuis ${machineName(where.value)}…`);
         const p = await api("/projects", { method: "POST",
-          body: JSON.stringify({ name: name.value.trim(), folder: folder.value.trim() }) });
+          body: JSON.stringify({ name: name.value.trim(), folder: folder.value.trim(),
+                                 machine: remote ? where.value : null }) });
         toast(`Projet ${p.name} : ${p.images.length} image(s) trouvée(s)`);
         await refreshProjects(p.name);
-      } catch (e) { toast(e.message, true); }
+      } catch (err) { toast(err.message, true); } finally { if (btn) btn.disabled = false; }
     };
     $("#train-main").replaceChildren(el("div", { class: "train-new" },
       el("h3", { text: "Nouveau projet" }),
@@ -145,9 +180,12 @@
         "Fresque fera décrire chaque image par le pup de FLUX 3, vous cocherez celles à " +
         "garder, puis l'entraînement produira un LoRA dans models/loras/." }),
       el("label", { text: "Nom du LoRA" }), name,
-      el("label", { text: "Dossier des images" }),
+      el("label", { text: "Dossier des images, sur" }),
+      el("div", { class: "row" }, where),
       el("div", { class: "row" }, folder,
-        el("button", { text: "Parcourir…", onclick: () => browseFolder(folder) })),
+        el("button", { text: "Parcourir…", onclick: () => browseFolder(folder, where.value) })),
+      el("p", { class: "muted", text: "Un dossier d'une autre machine est copié dans le projet " +
+        "(vignettes, descriptions) ; un entraînement sur cette machine reprend ses originaux." }),
       el("div", { class: "row" }, el("button", { class: "primary", text: "Créer le projet",
                                                  onclick: create }))));
     $("#train-side").replaceChildren(el("p", { class: "muted",
@@ -155,18 +193,20 @@
             "ou d'un même style. Les images sont redimensionnées et rognées automatiquement." }));
   }
 
-  async function browseFolder(input) {
+  async function browseFolder(input, host) {
     const box = el("div", { class: "train-browser", role: "dialog", "aria-label": "Choisir un dossier" });
     const list = el("ul");
     const where = el("div", { class: "muted where" });
     let current = "";
     const go = async (path) => {
       try {
-        const r = await fetch(`${API}/browse?path=${enc(path)}`);
+        const r = await fetch(host ? `/v1/machines/${enc(host)}/browse?path=${enc(path)}`
+          : `${API}/browse?path=${enc(path)}`);
         if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
         const d = await r.json();
         current = d.path;
-        where.textContent = d.path ? `${d.path} — ${d.images} image(s) ici` : "Lecteurs";
+        where.textContent = (host && host !== localHost() ? `${machineName(host)} : ` : "") +
+          (d.path ? `${d.path} — ${d.images} image(s) ici` : "Lecteurs");
         list.replaceChildren(
           ...(d.parent !== null ? [el("li", {}, el("button", { text: "⬑ dossier parent",
             onclick: () => go(d.parent) }))] : []),
@@ -330,6 +370,11 @@
       "aria-label": "Prompts des échantillons",
       onchange: (e) => save({ settings: { sample_prompts: e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) } }) });
     prompts.value = (s.sample_prompts || []).join("\n");
+    const target = machineSelect(project.machine, "Machine d'entraînement", async (e) => {
+      const host = e.target.value === localHost() ? "" : e.target.value;
+      if (await save({ machine: host })) renderSummary();
+    });
+    target.id = "train-machine";
     const redo = el("input", { type: "checkbox", id: "train-redo" });
     const fresh = el("input", { type: "checkbox", id: "train-fresh" });
     $("#train-side").replaceChildren(
@@ -337,6 +382,8 @@
       el("p", { class: "hint muted", text: "Mis en tête de chaque description : écrivez-le dans vos prompts pour appeler le LoRA." }),
       el("label", { class: "field" }, el("span", { text: "Descriptions" }), mode),
       el("p", { class: "hint muted", text: "Mode sujet : le pup décrit la scène mais pas l'apparence du sujet, qu'il nomme par le mot déclencheur ; le LoRA lie ainsi le sujet à ce mot (sans déclencheur : descriptions complètes). Pour un style, choisir « complètes ». Redécrire les images après un changement." }),
+      el("label", { class: "field" }, el("span", { text: "Entraîner sur" }), target),
+      el("p", { id: "train-machine-note", class: "hint muted" }),
       el("label", { class: "field" }, el("span", { text: "Préréglage" }), preset),
       el("p", { id: "train-summary", class: "hint muted" }),
       el("details", {},
@@ -366,6 +413,18 @@
   }
 
   function renderSummary() {
+    const host = project.machine || localHost();
+    const m = machines.find((x) => x.host === host);
+    const note = $("#train-machine-note");
+    if (note) {
+      const missing = m && m.requirements && !m.requirements.ready
+        ? m.requirements.items.filter((i) => !i.present).map((i) => i.label) : [];
+      note.className = missing.length ? "hint warn" : "hint muted";
+      note.textContent = missing.length
+        ? `${machineName(host)} n'a pas : ${missing.join(", ")} (copie possible depuis le panneau Machines).`
+        : m && !m.local ? `Images envoyées à ${m.name} ; avancement, échantillons et LoRA reviennent ici. ` +
+          "Seule cette machine arrête de générer pendant l'entraînement." : "";
+    }
     const s = project.settings;
     const n = project.images.filter((i) => i.include).length;
     const per = { 512: 0.65, 768: 1.5, 1024: 2.6 }[s.resolution] || 1.5; // s/pas mesurés (RTX 5070 Ti)
@@ -377,8 +436,12 @@
     const body = { action, only_missing: !$("#train-redo").checked, resume: !$("#train-fresh").checked };
     if (action === "all" && !project.trigger && !confirm("Aucun mot déclencheur : le LoRA s'appliquera sans mot-clé. Continuer ?")) return;
     try {
+      const host = project.machine || localHost();
+      body.machine = host;
+      if (host !== localHost()) toast(`Envoi du projet à ${machineName(host)}…`);
       await api(`/projects/${enc(project.name)}/run`, { method: "POST", body: JSON.stringify(body) });
-      toast(action === "caption" ? "Description des images lancée" : "Entraînement lancé : les générations sont suspendues pendant ce temps");
+      toast((action === "caption" ? "Description des images lancée" : "Entraînement lancé") +
+        ` sur ${machineName(host)} : ses générations sont suspendues, les autres machines continuent`);
       schedulePoll(300);
     } catch (e) { toast(e.message, true); }
   }
@@ -426,7 +489,8 @@
     const st = p.status || {};
     let state = p.summary && p.summary.state;
     if (p.running && st.state) state = st.state;
-    $("#train-state").textContent = state ? `● ${STATES[state] || state}` : "";
+    const on = st.machine && st.machine !== localHost() ? ` sur ${machineName(st.machine)}` : "";
+    $("#train-state").textContent = state ? `● ${STATES[state] || state}${on}` : "";
     $("#train-state").className = state === "error" ? "err" : p.running ? "ok" : "muted";
     const stopBtn = $("#train-stop");
     if (!stopBtn) return;

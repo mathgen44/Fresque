@@ -87,6 +87,10 @@ class Project:
     images: list[ImageItem] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
     created: float = field(default_factory=time.time)
+    # Machine où entraîner (vide : celle de l'application) et, pour des images venues
+    # d'un dossier d'une autre machine, ce dossier : {"host": …, "path": …}.
+    machine: str = ""
+    source: dict | None = None
 
     # --- Fichiers --------------------------------------------------------------
 
@@ -99,7 +103,8 @@ class Project:
                    caption_mode=raw.get("caption_mode", "subject"),
                    images=[ImageItem(**i) for i in raw.get("images", [])],
                    settings=Settings.from_dict(raw.get("settings")),
-                   created=raw.get("created", time.time()))
+                   created=raw.get("created", time.time()),
+                   machine=raw.get("machine", ""), source=raw.get("source"))
 
     def save(self, directory: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)

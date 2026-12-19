@@ -286,7 +286,8 @@ def test_api_projet_vignettes_et_reglages(tmp_path, monkeypatch):
         assert p["caption_mode"] == "subject"
         assert [i["include"] for i in p["images"]] == [True, False, True]
         assert p["summary"] == {"name": "essai", "folder": str(images.resolve()),
-                                "images": 3, "selected": 2, "captioned": 2, "state": None}
+                                "images": 3, "selected": 2, "captioned": 2, "state": None,
+                                    "machine": None}
         thumb = client.get("/v1/training/projects/essai/thumb",
                            params={"file": "img2.png", "size": 160})
         assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/jpeg"

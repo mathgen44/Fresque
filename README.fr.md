@@ -25,7 +25,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Enrichissement du prompt** (« prompt upsampler » de FLUX 3) : une demande courte, en français ou en anglais, est d'abord réécrite en la légende détaillée, en anglais, sur laquelle FLUX 3 a été entraîné ; pour une édition, il regarde les images de référence. Il tourne à partir des fichiers GGUF de llama.cpp, quantifié en NF4 (~7 Go de VRAM, rendus avant le débruitage).
 - **Format d'image** : des dimensions prêtes pour FLUX.2 et FLUX 3 Klein (carré, horizontal, vertical ; 1:1 à 21:9), à relier au Débruitage.
 - **Composition multi-sujets** et **essayage virtuel** : des nœuds prêts à l'emploi qui numérotent vos images dans le prompt à votre place.
-- **Entraînement de LoRA FLUX 3** : choisir un dossier d'images, les faire décrire par le pup de FLUX 3, cocher celles à garder, puis entraîner sur votre carte (transformer gelé en INT8, AdamW 8 bits) ; le LoRA arrive dans le nœud LoRA (FLUX 3). Aussi en ligne de commande (`fresque train-lora`).
+- **Entraînement de LoRA FLUX 3** : choisir un dossier d'images, les faire décrire par le pup de FLUX 3, cocher celles à garder, puis entraîner sur votre carte (transformer gelé en INT8, AdamW 8 bits) ; le LoRA arrive dans le nœud LoRA (FLUX 3). Sur ce PC ou sur une autre machine qui a rejoint l'application, pendant que les autres continuent de générer ; le LoRA revient ici. Aussi en ligne de commande (`fresque train-lora`).
 - **LoRA** :
   - déposer les fichiers `.safetensors` dans `models/loras/` ;
   - en enchaîner plusieurs, chacun avec une force de −4 à 4 ;
@@ -550,7 +550,9 @@ Mesures sur une RTX 5070 Ti (16 Go), 15 images, 768 px, rang 32 :
 - pic de VRAM : 7,1 Go alloués par PyTorch (~10,4 Go occupés sur la carte), pic de RAM : 18 Go ;
 - à 512 px : 0,63 s par pas (6,7 Go) ; à 1024 px : 2,55 s par pas (8,0 Go).
 
-Sur une carte de 8 Go (RTX 3070, Linux) : à 512 px, 4,6 s par pas, pic de 7,0 Go sur la carte (préréglage « rapide » : ~1 h 15) ; 768 px tient tout juste (7,9 Go sur 8), sans marge. Pour entraîner sur une autre machine que celle qui affiche l'éditeur, ouvrez sa page à travers un tunnel SSH (`ssh -L 8421:localhost:8420 machine`, puis `http://localhost:8421`) : le choix du dossier, réservé à la machine elle-même, fonctionne alors.
+Sur une carte de 8 Go (RTX 3070, Linux) : à 512 px, 4,6 s par pas, pic de 7,0 Go sur la carte (préréglage « rapide » : ~1 h 15) ; 768 px tient tout juste (7,9 Go sur 8), sans marge.
+
+**Entraîner sur une autre machine.** Une machine qui a rejoint l'application (`fresque worker --coordinator …`, voir [Plusieurs machines](#plusieurs-machines)) apparaît dans la liste **Entraîner sur** de la page. Les images, choisies sur ce PC ou dans un dossier de l'autre machine (**Dossier des images, sur** dans le formulaire d'un nouveau projet ; ce dossier est copié dans le projet pour les vignettes et les descriptions, et l'entraînement là-bas reprend les originaux), lui sont envoyées ; elle lance le même `fresque train-lora`, et l'avancement, la perte, les descriptions et les échantillons s'affichent ici comme pour un entraînement local. Le LoRA terminé revient tout seul dans `models/loras/` de ce PC. Seuls les workers de la machine qui entraîne se mettent en pause : les autres machines continuent de générer. Un entraînement lancé sur le PC lui-même ne met de même en pause que les workers du PC. S'il manque à l'autre machine un modèle nécessaire à l'entraînement (FLUX 3 « base », encodeur Qwen3-VL, pup et sa vision), la page et le panneau des machines le signalent et proposent de le copier depuis ce PC.
 
 ![Sans et avec le LoRA d'essai, modèle distillé](docs/images/lora-flux3-comparaison.jpg)
 
@@ -562,7 +564,7 @@ En ligne de commande, les mêmes étapes :
 fresque.bat train-lora D:\images\ma_mascotte --nom ma_mascotte --declencheur zorblin
 ```
 
-Options : `--descriptions sujet|detail`, `--preset rapide|equilibre|qualite`, `--pas`, `--rang`, `--resolution 512|768|1024`, `--lr`, `--echantillons N`, `--action caption|train` (seulement décrire, ou seulement entraîner), `--redecrire`, `--recommencer`. Relancer la même commande reprend un entraînement interrompu. Si l'application tourne, ses workers se mettent en pause pendant ce temps ; la page **Entraîner un LoRA** suit aussi un entraînement lancé ainsi.
+Options : `--descriptions sujet|detail`, `--preset rapide|equilibre|qualite`, `--pas`, `--rang`, `--resolution 512|768|1024`, `--lr`, `--echantillons N`, `--action caption|train` (seulement décrire, ou seulement entraîner), `--redecrire`, `--recommencer`, `--racine` (dossier des projets), `--sortie` (dossier du LoRA). Relancer la même commande reprend un entraînement interrompu. Si l'application tourne, les workers de cette machine se mettent en pause pendant ce temps (les autres machines continuent de générer) ; la page **Entraîner un LoRA** suit aussi un entraînement lancé ainsi.
 
 ## Image vers 3D
 
@@ -651,6 +653,8 @@ Quand la dernière image ne tenait pas dans la VRAM libre, un **avertissement** 
 
 L'interrupteur à côté du nom d'une machine l'active ou la désactive. Une machine désactivée termine sa tâche en cours, puis ne reçoit plus de travail ; le réglage est conservé au redémarrage de l'application. Si toutes les machines sont désactivées, les lancements attendent qu'une machine soit réactivée.
 
+Sous le nom de chaque machine : sa carte graphique et ce qu'elle fait (**libre**, **génère**, **entraîne** un LoRA). Un avertissement s'affiche s'il lui manque un modèle nécessaire pour entraîner un LoRA, avec un bouton pour le copier depuis cette machine par le réseau local.
+
 Le bouton **⟳ Modèles et LoRA** demande à chaque machine de relire ses dossiers de modèles et de LoRA, puis met à jour les listes des nœuds. Cela prend quelques secondes. Sans lui, les dossiers sont relus toutes les 30 secondes.
 
 ## Plusieurs machines
@@ -667,7 +671,18 @@ Chaque demande est découpée en étapes : encodage, débruitage, décodage et, 
 - Si un worker disparaît, un autre reprend ses tâches.
 - `--roles encode,denoise,decode,analyze` limite ce qu'un worker accepte ; seuls les modèles nécessaires sont chargés.
 
-**Il n'y a pas encore d'authentification :** à utiliser uniquement sur un réseau local ou un VPN.
+Une machine qui a rejoint l'application ainsi peut aussi être **pilotée depuis le PC principal** : y entraîner un LoRA, parcourir ses dossiers, lui copier des modèles (voir [Entraîner un LoRA](#entraîner-un-lora-flux-3-image-klein)). Son processus va chercher ces ordres auprès du PC principal comme ses tâches (mode pull) : rien n'écoute sur elle. Les fichiers passent par des **jetons de transfert** : un jeton aléatoire, créé par l'application pour un travail (images d'un projet, échantillons, LoRA terminé, copie de modèles), ouvre un dossier ou une liste de fichiers du PC principal, en lecture ou en écriture, jusqu'à la fin de ce travail. Les routes qui lancent ces travaux (choix d'un dossier, copie de modèles, création d'un projet depuis le dossier d'une autre machine) ne répondent qu'au PC principal lui-même (127.0.0.1).
+
+Pour démarrer une machine Linux comme worker à son démarrage (systemd, sous l'utilisateur courant) :
+
+```bash
+scripts/linux/install-service.sh http://<pc-principal>:8420   # rejoint l'application du PC
+scripts/linux/install-service.sh                              # application complète ici
+```
+
+Le mode est dans `~/.config/fresque/service.env` ; journal : `journalctl -u fresque -f`.
+
+**Il n'y a pas encore d'authentification :** à utiliser uniquement sur un réseau local ou un VPN. N'importe quelle machine du réseau peut rejoindre l'application comme worker.
 
 ## Ligne de commande
 

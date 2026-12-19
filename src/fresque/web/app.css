@@ -156,6 +156,14 @@ button.icon { padding: 0 10px; font-size: 16px; }
 .machine.disabled .gauges, .machine.disabled .spark { opacity: .45; }
 .machine-head { display: flex; align-items: center; gap: 2px; margin-bottom: 6px; }
 .machine-name { font-weight: 600; flex: 1; }
+.machine-info .m-line { display: flex; gap: 6px; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+.machine-info .m-gpu { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.machine-info .m-state { white-space: nowrap; }
+.machine-info .m-state.busy { color: var(--accent); }
+.machine-info .m-state.train { color: var(--warn); }
+.machine-info .m-note { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.machine-info .m-note.warn { color: var(--warn); }
+.machine-info .m-copy { font-size: 11px; padding: 1px 6px; margin-left: 4px; }
 .gauges { display: grid; gap: 3px; margin-bottom: 4px; }
 .gauge { display: grid; grid-template-columns: 38px 1fr auto; align-items: center; gap: 6px;
   font-size: 11px; color: var(--muted); }
@@ -394,6 +402,7 @@ button.icon { padding: 0 10px; font-size: 16px; }
 .train-side .field input, .train-side .field select { width: 150px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: #15171b; color: var(--text); font: inherit; }
 .train-side .field input[type=text] { width: 190px; }
 .train-side .hint { margin: -4px 0 0; font-size: 12px; }
+.train-side .hint.warn { color: var(--warn); }
 .train-side details { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
 .train-side details[open] > .field { margin-top: 6px; }
 .train-side summary { cursor: pointer; font-size: 13px; }

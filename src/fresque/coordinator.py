@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import platform
 import time
 import uuid
 from collections import deque
@@ -194,24 +195,36 @@ class Coordinator:
         self._reaped_at: float | None = None
         # Appelés à la fin réussie d'un job (passes successives d'un workflow).
         self.job_done_hooks: list = []
-        # GPU réservé (entraînement d'un LoRA…) : (raison, échéance). Les workers se
-        # mettent en pause ; la réservation tombe d'elle-même si elle n'est pas renouvelée.
-        self._hold: tuple[str, float] | None = None
+        # GPU réservé (entraînement d'un LoRA…) : {machine: (raison, échéance)}, None
+        # pour toutes les machines. Les workers concernés se mettent en pause ; la
+        # réservation tombe d'elle-même si elle n'est pas renouvelée.
+        self._holds: dict[str | None, tuple[str, float]] = {}
+        self.host = platform.node()  # machine du coordinateur (et de son worker local)
 
     # --- Réservation du GPU -----------------------------------------------------
 
-    def set_hold(self, reason: str, seconds: float) -> None:
-        self._hold = (reason, self.clock() + seconds)
+    def set_hold(self, reason: str, seconds: float, host: str | None = None) -> None:
+        """Réserve le GPU de la machine `host` (None : de toutes les machines)."""
+        self._holds[host or None] = (reason, self.clock() + seconds)
 
-    def clear_hold(self) -> None:
-        self._hold = None
+    def clear_hold(self, host: str | None = None) -> None:
+        self._holds.pop(host or None, None)
         self._dispatch()
 
-    def hold_reason(self) -> str | None:
-        if self._hold and self.clock() < self._hold[1]:
-            return self._hold[0]
-        self._hold = None
+    def hold_reason(self, host: str | None = None) -> str | None:
+        """Réservation qui s'applique à la machine `host` (ou réservation générale)."""
+        now = self.clock()
+        for key in [k for k, (_, end) in self._holds.items() if now >= end]:
+            del self._holds[key]
+        for key in (None, host) if host else (None,):
+            if key in self._holds:
+                return self._holds[key][0]
         return None
+
+    def held_hosts(self) -> dict[str, str]:
+        """Machines dont le GPU est réservé : {machine: raison} (hors réservation générale)."""
+        self.hold_reason()
+        return {k: r for k, (r, _) in self._holds.items() if k}
 
     # --- Jobs -------------------------------------------------------------------
 
@@ -373,7 +386,7 @@ class Coordinator:
             w.reg.estimates.update(hb.estimates)
         self._dispatch()
         return HeartbeatReply(rescan=self.rescan_epoch if w.rescanned < self.rescan_epoch
-                              else None, hold=self.hold_reason())
+                              else None, hold=self.hold_reason(w.reg.host))
 
     def metrics(self, name: str, m: Metrics) -> None:
         w = self._worker(name)
@@ -639,8 +652,8 @@ class Coordinator:
     def _dispatch(self) -> None:
         now = self.clock()
         available_at: dict[str, float] = {}
-        held = self.hold_reason() is not None
         for name, w in self.workers.items():
+            held = self.hold_reason(w.reg.host) is not None
             if held or not self.alive(w) or w.paused or name in self.disabled:
                 continue
             if w.waiting:
@@ -963,11 +976,59 @@ def create_app(coordinator: Coordinator | None = None, workflows_dir=None, outpu
     _add_editor_routes(app, coord, workflows_dir, inputs_dir)
     _add_update_routes(app, update_root)
     _add_hold_routes(app, coord)
+    _add_machine_routes(app, coord, training_dir, config_path)
+    return app
+
+
+def _add_machine_routes(app, coord: Coordinator, training_dir, config_path):
+    """Machines (vue, agents des autres machines, transferts) et entraînement de LoRA."""
+    from fresque.machines import Agents, Transfers, add_machine_routes
+
+    agents, transfers = Agents(), Transfers()
+    app.state.agents, app.state.transfers = agents, transfers
     if training_dir is not None:
         from fresque.training.api import add_training_routes
 
-        add_training_routes(app, coord, Path(training_dir), config_path)
-    return app
+        add_training_routes(app, coord, Path(training_dir), config_path, agents, transfers)
+
+    def trainings() -> dict[str, dict]:
+        jobs = getattr(app.state, "training", None)
+        if jobs is None:
+            return {}
+        out = {j.host: {"project": j.project, "action": j.action}
+               for j in jobs.remote.active()}
+        if jobs.running():
+            out[coord.host] = {"project": jobs.project, "action": jobs.action}
+        return out
+
+    cache: dict = {"at": -1e9, "value": None}
+
+    def roots() -> list[Path]:
+        from fresque.config import load_config
+
+        cfg = load_config(config_path)
+        return [cfg.models_path, *cfg.models_extra_paths]
+
+    def local_requirements() -> dict | None:
+        if training_dir is None:
+            return None
+        if time.monotonic() - cache["at"] > 30:
+            from fresque.training.trainer import requirements
+
+            try:
+                cache["value"] = requirements(roots())
+            except Exception as exc:
+                cache["value"] = {"ready": False, "items": [], "error": str(exc)}
+            cache["at"] = time.monotonic()
+        return cache["value"]
+
+    def copy_sources():
+        from fresque.training.trainer import requirement_files
+
+        return requirement_files(roots())
+
+    add_machine_routes(app, coord, agents, transfers, trainings=trainings,
+                       local_requirements=local_requirements, copy_sources=copy_sources)
 
 
 def _add_hold_routes(app, coord: Coordinator):
@@ -976,18 +1037,21 @@ def _add_hold_routes(app, coord: Coordinator):
     @app.post(f"{API_PREFIX}/gpu/hold", tags=["application"],
               summary="Réserver le GPU (les workers se mettent en pause et rendent la VRAM)")
     def hold(reason: str = Body("GPU réservé", embed=True),
-             seconds: float = Body(60.0, embed=True, ge=5, le=3600)):
-        """À renouveler avant l'échéance ; renvoie l'état des workers (en pause ou non)."""
-        coord.set_hold(reason, seconds)
-        return {"hold": reason, "workers": [
+             seconds: float = Body(60.0, embed=True, ge=5, le=3600),
+             host: str | None = Body(None, embed=True, max_length=200)):
+        """À renouveler avant l'échéance ; renvoie l'état des workers concernés (en pause
+        ou non). `host` : seulement les workers de cette machine (les autres continuent
+        de générer) ; absent : toutes les machines."""
+        coord.set_hold(reason, seconds, host)
+        return {"hold": reason, "host": host, "workers": [
             {"name": w.name, "alive": w.alive, "paused": w.paused,
              "busy": w.busy_with is not None}
-            for w in coord.worker_views()]}
+            for w in coord.worker_views() if not host or w.host == host]}
 
     @app.delete(f"{API_PREFIX}/gpu/hold", status_code=204, tags=["application"],
                 summary="Lever la réservation du GPU")
-    def release():
-        coord.clear_hold()
+    def release(host: str | None = None):
+        coord.clear_hold(host)
 
 
 def _add_update_routes(app, root, exit_after_s: float = 1.0, exit=None):

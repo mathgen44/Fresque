@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import os
+import platform
 import random
 import threading
 import time
@@ -134,12 +135,16 @@ class GpuHold:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.active = False
+        # Seuls les workers de cette machine (celle du GPU entraîné) se mettent en pause :
+        # les autres machines continuent de générer.
+        self.host = platform.node()
 
     def _post(self):
         import httpx
 
         r = httpx.post(f"{self.server}/v1/gpu/hold",
-                       json={"reason": self.reason, "seconds": 60}, timeout=5)
+                       json={"reason": self.reason, "seconds": 60, "host": self.host},
+                       timeout=5)
         r.raise_for_status()
         return r.json()
 
@@ -182,7 +187,8 @@ class GpuHold:
             import httpx
 
             try:
-                httpx.delete(f"{self.server}/v1/gpu/hold", timeout=5)
+                httpx.delete(f"{self.server}/v1/gpu/hold", params={"host": self.host},
+                             timeout=5)
                 # Nouveau LoRA : relu par les workers, listé aussitôt par le nœud LoRA.
                 httpx.post(f"{self.server}/v1/nodes/rescan", timeout=20)
             except Exception:
@@ -206,6 +212,60 @@ def base_model(roots: list[Path]):
             "black-forest-labs/flux-3-image-klein-comfy) dans models/diffusion_models")
     entries.sort(key=lambda e: ("base" not in e.name.lower(), e.name))
     return entries[0]
+
+
+REQUIREMENTS = {  # modèles qu'il faut sur une machine pour y entraîner un LoRA
+    "base": "FLUX 3 Image Klein « base »",
+    "text_encoder": "encodeur de texte Qwen3-VL",
+    "vae": "VAE de FLUX 3",
+    "pup": "pup (GGUF)",
+    "pup_vision": "vision du pup (mmproj GGUF)",
+}
+
+
+def requirement_files(roots: list[Path]) -> dict[str, tuple[Path, str]]:
+    """Modèles d'entraînement présents : {clé: (chemin, chemin relatif à son dossier de
+    modèles, ex. diffusion_models/….safetensors)}."""
+    from fresque import catalog as cat
+
+    roots = [Path(r) for r in roots]
+    c = cat.scan(roots)
+
+    def rel(path: Path) -> str:
+        path = Path(path)
+        for root in roots:
+            try:
+                return path.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                continue
+        return path.name
+
+    found: dict[str, Path] = {}
+    entries = [e for e in c.entries.values() if e.family == "flux3" and not e.distilled]
+    entries.sort(key=lambda e: ("base" not in e.name.lower(), e.name))
+    if entries:
+        e = entries[0]
+        if e.transformer is not None:
+            found["base"] = e.transformer.path
+        if e.text_encoder is not None:
+            found["text_encoder"] = e.text_encoder.path
+        if e.vae is not None:
+            found["vae"] = e.vae.path
+    if c.upsampler is not None:
+        found["pup"] = c.upsampler.path
+        if c.upsampler.vision is not None:
+            found["pup_vision"] = c.upsampler.vision
+    return {k: (Path(p), rel(p)) for k, p in found.items()}
+
+
+def requirements(roots: list[Path]) -> dict:
+    """Ce qu'il faut pour entraîner ici : {ready, items: [{key, label, present, file}]}.
+    Le VAE n'est demandé que si le modèle « base » en désigne un (sinon celui de FLUX.2)."""
+    files = requirement_files(roots)
+    keys = [k for k in REQUIREMENTS if k != "vae" or "vae" in files]
+    items = [{"key": k, "label": REQUIREMENTS[k], "present": k in files,
+              "file": files[k][1] if k in files else None} for k in keys]
+    return {"ready": all(i["present"] for i in items), "items": items}
 
 
 def text_encoder_format() -> str:
@@ -241,16 +301,18 @@ class Example:
 
 class Trainer:
     def __init__(self, directory: Path, *, models_dir: Path, roots: list[Path],
-                 cache_dir: Path, server: str | None = None):
+                 cache_dir: Path, server: str | None = None,
+                 lora_dir: Path | str | None = None):
         self.dir = Path(directory)
         self.project = Project.load(self.dir)
         self.models_dir, self.roots = Path(models_dir), list(roots)
         self.quant_cache = Path(cache_dir) / "quantized"
         self.server = server
+        self.lora_dir = Path(lora_dir) if lora_dir else self.models_dir / "loras"
 
     @property
     def lora_path(self) -> Path:
-        return self.models_dir / "loras" / f"{slug(self.project.name)}.safetensors"
+        return self.lora_dir / f"{slug(self.project.name)}.safetensors"
 
     def stop_requested(self) -> bool:
         return (self.dir / STOP_FILE).exists()
