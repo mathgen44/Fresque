@@ -247,6 +247,8 @@ Measured on an RTX 5070 Ti (16 GB), Q8_0 GGUF + F16 mmproj, NF4 text model, FLUX
 | pup VRAM (NF4 text, bf16 vision) | 6.7 GB, peak 7.1 GB |
 | Whole card peak during a generation | 10.5 GB (FLUX is released before the pup loads) |
 
+The pup's token table (~1.9 GB) stays in RAM: one lookup per token costs almost nothing there, and the pup then fits on an 8 GB card (RTX 3070: 6.4 GB peak while captioning images).
+
 | Test | Encode without / with | Generated tokens |
 |---|---|---|
 | t2i 1024², "un phare sous l'orage" (pup loading included) | 0.4 s / 47.5 s | 281 |
@@ -550,6 +552,8 @@ Measured on an RTX 5070 Ti (16 GB), 15 images, 768 px, rank 32:
 - training: 1500 steps in 43 min in all, i.e. 1.47 s per step (cache preparation, loading and 7 rounds of samples included);
 - peak VRAM: 7.1 GB allocated by PyTorch (~10.4 GB used on the card), peak RAM: 18 GB;
 - at 512 px: 0.63 s per step (6.7 GB); at 1024 px: 2.55 s per step (8.0 GB).
+
+On an 8 GB card (RTX 3070, Linux): at 512 px, 4.6 s per step, 7.0 GB peak on the card ("rapide" preset: ~1 h 15); 768 px barely fits (7.9 GB out of 8), with no margin. To train on another machine than the one showing the editor, open its page through an SSH tunnel (`ssh -L 8421:localhost:8420 machine`, then `http://localhost:8421`): choosing the folder, which is restricted to the machine itself, then works.
 
 ![Without and with the test LoRA, distilled model](docs/images/lora-flux3-comparaison.jpg)
 

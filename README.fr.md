@@ -244,6 +244,8 @@ Mesures sur une RTX 5070 Ti (16 Go), GGUF Q8_0 + mmproj F16, modèle de texte en
 | VRAM du pup (texte NF4, vision bf16) | 6,7 Go, pic 7,1 Go |
 | Pic de toute la carte pendant une génération | 10,5 Go (FLUX est libéré avant de charger le pup) |
 
+La table des jetons du pup (~1,9 Go) reste en RAM : une recherche par jeton n'y coûte presque rien, et le pup tient ainsi sur une carte de 8 Go (RTX 3070 : pic de 6,4 Go pendant les descriptions d'images).
+
 | Essai | Encodage sans / avec | Jetons produits |
 |---|---|---|
 | t2i 1024², « un phare sous l'orage » (chargement du pup compris) | 0,4 s / 47,5 s | 281 |
@@ -547,6 +549,8 @@ Mesures sur une RTX 5070 Ti (16 Go), 15 images, 768 px, rang 32 :
 - entraînement : 1500 pas en 43 min au total, soit 1,47 s par pas (préparation du cache, chargement et 7 séries d'échantillons compris) ;
 - pic de VRAM : 7,1 Go alloués par PyTorch (~10,4 Go occupés sur la carte), pic de RAM : 18 Go ;
 - à 512 px : 0,63 s par pas (6,7 Go) ; à 1024 px : 2,55 s par pas (8,0 Go).
+
+Sur une carte de 8 Go (RTX 3070, Linux) : à 512 px, 4,6 s par pas, pic de 7,0 Go sur la carte (préréglage « rapide » : ~1 h 15) ; 768 px tient tout juste (7,9 Go sur 8), sans marge. Pour entraîner sur une autre machine que celle qui affiche l'éditeur, ouvrez sa page à travers un tunnel SSH (`ssh -L 8421:localhost:8420 machine`, puis `http://localhost:8421`) : le choix du dossier, réservé à la machine elle-même, fonctionne alors.
 
 ![Sans et avec le LoRA d'essai, modèle distillé](docs/images/lora-flux3-comparaison.jpg)
 

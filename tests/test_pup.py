@@ -286,6 +286,31 @@ def test_poids_identiques_a_ceux_d_origine(tiny):
     model.float()
 
 
+def test_table_des_jetons_reste_en_ram(tiny):
+    """`model.to(...)` ne déplace ni ne convertit la table des jetons (VRAM des cartes de
+    8 Go) ; ses sorties suivent l'appareil des jetons, et le modèle répond pareil."""
+    model, text, vision = tiny
+    tok = pup.tokenizer_from_gguf(text)
+    config = pup.build_config(text, vision, tok)
+    loaded = pup.empty_model(config)
+    pup.load_weights(loaded, text, vision, config.text_config.to_dict())
+    loaded.eval()
+    ids = torch.tensor([[1, 5, 9, 33, 70]])
+    with torch.no_grad():
+        before = loaded(input_ids=ids).logits
+        loaded.to(torch.float32)
+        emb = loaded.get_input_embeddings()
+        assert emb.weight.dtype == torch.bfloat16 and emb.weight.device.type == "cpu"
+        assert loaded.lm_head.weight.dtype == torch.float32
+        loaded.to(torch.bfloat16)
+        assert torch.equal(loaded(input_ids=ids).logits, before)
+        if torch.cuda.is_available():
+            loaded.to("cuda")
+            assert emb.weight.device.type == "cpu"
+            assert emb(ids.to("cuda")).device.type == "cuda"
+            loaded.to("cpu")
+
+
 def test_poids_absents_ou_de_mauvaise_forme(tmp_path, tiny):
     model, text, vision = tiny
     tok = pup.tokenizer_from_gguf(text)

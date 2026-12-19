@@ -451,7 +451,26 @@ def empty_model(config):
     from transformers import Qwen3_5ForConditionalGeneration
 
     with init_empty_weights(include_buffers=False):
-        return Qwen3_5ForConditionalGeneration(config)
+        model = Qwen3_5ForConditionalGeneration(config)
+    keep_embeddings_on_cpu(model)
+    return model
+
+
+def keep_embeddings_on_cpu(model) -> None:
+    """La table des jetons (248 320 × 4096, ~1,9 Go en BF16) reste en RAM : une recherche
+    par jeton y coûte presque rien, et la VRAM gagnée permet au pup de tenir sur une
+    carte de 8 Go. `model.to(...)` ne la déplace pas ; ses sorties vont sur l'appareil
+    des jetons d'entrée."""
+    from torch import nn
+
+    class CpuEmbedding(nn.Embedding):
+        def _apply(self, fn, recurse=True):
+            return self  # ni déplacée ni convertie par model.to(...)
+
+        def forward(self, input_ids):
+            return super().forward(input_ids.to(self.weight.device)).to(input_ids.device)
+
+    model.get_input_embeddings().__class__ = CpuEmbedding
 
 
 def load_weights(model, text_path: Path, vision_path: Path | None, cfg: dict) -> None:
