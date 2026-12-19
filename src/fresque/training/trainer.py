@@ -288,8 +288,12 @@ class Trainer:
     def caption(self, status: Status, *, only_missing: bool = True) -> None:
         from PIL import Image
 
+        from fresque.pipelines.pup import name_subject
         from fresque.worker import default_upsampler
 
+        # Mode sujet sans déclencheur : rien pour porter l'apparence, descriptions
+        # complètes.
+        subject = self.project.caption_mode == "subject" and bool(self.project.trigger)
         todo = [i for i in self.project.selected() if not (only_missing and i.caption.strip())]
         status.update(force=True, state="captioning", done=0, total=len(todo),
                       message=f"{len(todo)} image(s) à décrire")
@@ -308,7 +312,9 @@ class Trainer:
                     im.load()
                     # Sans le déclencheur : cité dans la consigne, le pup l'écrit dans
                     # l'image (étiquette inventée). Il est ajouté en tête à l'entraînement.
-                    text = upsampler.describe(im)
+                    text = upsampler.describe(im, subject=subject)
+                if subject:
+                    text = name_subject(text, self.project.trigger)
                 # Relu juste avant d'écrire : l'éditeur a pu modifier d'autres images.
                 fresh = Project.load(self.dir)
                 for other in fresh.images:

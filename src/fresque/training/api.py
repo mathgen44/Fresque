@@ -257,6 +257,8 @@ def add_training_routes(app, coord, root: Path, config_path=None) -> None:
         directory, project = load(name)
         if "trigger" in changes:
             project.trigger = str(changes["trigger"]).strip()[:100]
+        if changes.get("caption_mode") in ds.CAPTION_MODES:
+            project.caption_mode = changes["caption_mode"]
         if "settings" in changes:
             status = tr.read_status(directory) or {}
             if busy(name) and status.get("action") != "caption":

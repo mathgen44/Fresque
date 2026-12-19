@@ -32,6 +32,7 @@ IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 GRID = 16  # côtés multiples de 16 : demandé par FLUX 3 (VAE ÷ 8, jetons 2 × 2)
 MAX_ASPECT = 2.5  # rapports plus allongés : rognés jusqu'à 2,5:1
 RESOLUTIONS = (512, 768, 1024)
+CAPTION_MODES = ("detail", "subject")
 PROJECT_FILE = "project.json"
 
 
@@ -79,6 +80,10 @@ class Project:
     name: str
     folder: str
     trigger: str = ""
+    # « subject » (défaut) : personnage ou objet, dont l'apparence n'est pas décrite mais
+    # portée par le mot déclencheur (sans déclencheur : descriptions complètes) ;
+    # « detail » : description complète (style, ambiance).
+    caption_mode: str = "subject"
     images: list[ImageItem] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
     created: float = field(default_factory=time.time)
@@ -91,6 +96,7 @@ class Project:
     @classmethod
     def from_dict(cls, raw: dict) -> Project:
         return cls(name=raw["name"], folder=raw["folder"], trigger=raw.get("trigger", ""),
+                   caption_mode=raw.get("caption_mode", "subject"),
                    images=[ImageItem(**i) for i in raw.get("images", [])],
                    settings=Settings.from_dict(raw.get("settings")),
                    created=raw.get("created", time.time()))

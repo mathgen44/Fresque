@@ -513,8 +513,11 @@ The **Entraîner un LoRA** (Train a LoRA) button in the toolbar trains a FLUX 3 
 1. **New project**: give it a name (the LoRA's name) and pick the image folder with **Parcourir…** (Browse; subfolders included). A caption already next to an image (`photo.txt`, as for kohya and ai-toolkit) is kept.
 2. **Describe the images**: the FLUX 3 prompt upsampler (pup, the model used for prompt enhancement, with its `mmproj-…gguf` vision tower) writes a detailed English caption for each image, in the style of the captions FLUX 3 was trained on (~12 s per image). Captions appear as they are written and can be edited by hand.
 3. **Tick** the images to keep: a click on a thumbnail ticks or unticks it, a double-click opens it full size. A size shown in orange flags an image smaller than the chosen resolution.
-4. **Trigger word** (optional, e.g. `zorblin`): put at the start of every caption; write it in your prompts to call the LoRA.
-5. Pick a **preset**, then **Lancer l'entraînement** (Start training; images without a caption are described first).
+4. **Trigger word** (e.g. `zorblin`): put at the start of every caption; write it in your prompts to call the LoRA.
+5. **Captions**:
+   - **mode sujet** (subject mode, default, for a character or an object): the pup describes the pose, scene, lighting and framing, but not the subject's appearance, which it names with the trigger word. The LoRA then ties the appearance to that word. Without a trigger word, captions are complete;
+   - **complètes** (complete, for a style or a mood): everything is described.
+6. Pick a **preset**, then **Lancer l'entraînement** (Start training; images without a caption are described first).
 
 | Preset | Resolution | Steps | Rank | Time on an RTX 5070 Ti |
 |---|---|---|---|---|
@@ -550,7 +553,7 @@ Measured on an RTX 5070 Ti (16 GB), 15 images, 768 px, rank 32:
 
 ![Without and with the test LoRA, distilled model](docs/images/lora-flux3-comparaison.jpg)
 
-Test on 15 synthetic images of an invented plush toy ("zorblin"), distilled model, 16 steps, same seed: without the LoRA, FLUX 3 does not know the name; with it, it draws the creature (teal fur, yellow zigzag, orange antlers) in scenes it has never seen. Small identity details (a single eye) are not always kept: for a precise subject, more varied images or more steps help.
+Test on 15 synthetic images of an invented plush toy ("zorblin"), distilled model, 16 steps, same seed: without the LoRA, FLUX 3 does not know the name; with it (subject mode), it draws the creature (single eye, orange antlers, yellow zigzag) in scenes it has never seen, even two of them at once. With complete captions, the same training only kept the general look (color, zigzag), often with two eyes: hence subject mode by default.
 
 The same steps from the command line:
 
@@ -558,7 +561,7 @@ The same steps from the command line:
 fresque.bat train-lora D:\images\my_mascot --nom my_mascot --declencheur zorblin
 ```
 
-Options: `--preset rapide|equilibre|qualite`, `--pas` (steps), `--rang` (rank), `--resolution 512|768|1024`, `--lr`, `--echantillons N` (samples every N steps), `--action caption|train` (describe only, or train only), `--redecrire` (describe again), `--recommencer` (start over). Running the same command again resumes an interrupted training. If the application is running, its workers pause meanwhile; the **Entraîner un LoRA** page also follows a training started this way.
+Options: `--descriptions sujet|detail` (subject mode or complete captions), `--preset rapide|equilibre|qualite`, `--pas` (steps), `--rang` (rank), `--resolution 512|768|1024`, `--lr`, `--echantillons N` (samples every N steps), `--action caption|train` (describe only, or train only), `--redecrire` (describe again), `--recommencer` (start over). Running the same command again resumes an interrupted training. If the application is running, its workers pause meanwhile; the **Entraîner un LoRA** page also follows a training started this way.
 
 ## Image to 3D
 

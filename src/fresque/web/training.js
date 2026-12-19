@@ -299,6 +299,11 @@
     const trigger = el("input", { type: "text", value: project.trigger, maxlength: 100,
       placeholder: "ex. zorblin (facultatif)", "aria-label": "Mot déclencheur",
       onchange: (e) => save({ trigger: e.target.value }) });
+    const mode = el("select", { "aria-label": "Descriptions",
+      onchange: (e) => save({ caption_mode: e.target.value }) },
+      el("option", { value: "subject", text: "Mode sujet (personnage, objet)" }),
+      el("option", { value: "detail", text: "Complètes (style, ambiance)" }));
+    mode.value = project.caption_mode || "subject";
     const preset = el("select", { "aria-label": "Préréglage" },
       ...Object.keys(project.presets).map((k) => el("option", { value: k, text: PRESET_LABELS[k] || k })),
       el("option", { value: "custom", text: "Personnalisé" }));
@@ -330,6 +335,8 @@
     $("#train-side").replaceChildren(
       el("label", { class: "field" }, el("span", { text: "Mot déclencheur" }), trigger),
       el("p", { class: "hint muted", text: "Mis en tête de chaque description : écrivez-le dans vos prompts pour appeler le LoRA." }),
+      el("label", { class: "field" }, el("span", { text: "Descriptions" }), mode),
+      el("p", { class: "hint muted", text: "Mode sujet : le pup décrit la scène mais pas l'apparence du sujet, qu'il nomme par le mot déclencheur ; le LoRA lie ainsi le sujet à ce mot (sans déclencheur : descriptions complètes). Pour un style, choisir « complètes ». Redécrire les images après un changement." }),
       el("label", { class: "field" }, el("span", { text: "Préréglage" }), preset),
       el("p", { id: "train-summary", class: "hint muted" }),
       el("details", {},

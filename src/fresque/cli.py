@@ -722,6 +722,10 @@ def build_parser() -> argparse.ArgumentParser:
     tl.add_argument("--nom", required=True, help="nom du projet et du LoRA produit "
                     "(models/loras/<nom>.safetensors)")
     tl.add_argument("--declencheur", help="mot déclencheur mis en tête des descriptions")
+    tl.add_argument("--descriptions", choices=["detail", "sujet"],
+                    help="sujet (défaut) : personnage ou objet, dont l'apparence n'est pas "
+                         "décrite mais portée par le mot déclencheur ; detail : description "
+                         "complète de chaque image (style)")
     tl.add_argument("--preset", choices=["rapide", "equilibre", "qualite"],
                     help="préréglage : rapide (512 px, 1000 pas, rang 16), equilibre "
                          "(768 px, 1500 pas, rang 32, défaut), qualite (1024 px, 2000 pas)")
@@ -782,6 +786,8 @@ def _cmd_train_lora(args: argparse.Namespace) -> int:
     project.settings = Settings.from_dict(settings)
     if args.declencheur is not None:
         project.trigger = args.declencheur.strip()
+    if args.descriptions:
+        project.caption_mode = "subject" if args.descriptions == "sujet" else "detail"
     project.save(directory)
     selected = project.selected()
     print(f"Projet {project.name} : {len(selected)} image(s) cochée(s) sur "

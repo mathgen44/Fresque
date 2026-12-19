@@ -510,8 +510,11 @@ Bouton **Entraîner un LoRA** dans la barre d'outils : Fresque entraîne un LoRA
 1. **Nouveau projet** : donner un nom (ce sera celui du LoRA) et choisir le dossier des images avec **Parcourir…** (sous-dossiers compris). Une description déjà présente à côté d'une image (`photo.txt`, comme pour kohya et ai-toolkit) est reprise.
 2. **Décrire les images** : le pup de FLUX 3 (le même modèle que pour l'enrichissement du prompt, avec sa vision `mmproj-…gguf`) rédige pour chaque image une description détaillée en anglais, dans le style des légendes sur lesquelles FLUX 3 a été entraîné (~12 s par image). Les descriptions s'affichent au fur et à mesure et restent modifiables à la main.
 3. **Cocher** les images à garder : un clic sur la vignette coche ou décoche, un double-clic l'ouvre en grand. Une taille en orange signale une image plus petite que la résolution choisie.
-4. **Mot déclencheur** (facultatif, ex. `zorblin`) : mis en tête de chaque description ; l'écrire dans vos prompts pour appeler le LoRA.
-5. **Préréglage**, puis **Lancer l'entraînement** (les images sans description sont d'abord décrites).
+4. **Mot déclencheur** (ex. `zorblin`) : mis en tête de chaque description ; l'écrire dans vos prompts pour appeler le LoRA.
+5. **Descriptions** :
+   - **mode sujet** (défaut, pour un personnage ou un objet) : le pup décrit la pose, la scène, la lumière et le cadrage, mais pas l'apparence du sujet, qu'il nomme par le mot déclencheur. Le LoRA lie ainsi l'apparence à ce mot. Sans mot déclencheur, les descriptions sont complètes ;
+   - **complètes** (pour un style ou une ambiance) : tout est décrit.
+6. **Préréglage**, puis **Lancer l'entraînement** (les images sans description sont d'abord décrites).
 
 | Préréglage | Résolution | Pas | Rang | Durée sur une RTX 5070 Ti |
 |---|---|---|---|---|
@@ -547,7 +550,7 @@ Mesures sur une RTX 5070 Ti (16 Go), 15 images, 768 px, rang 32 :
 
 ![Sans et avec le LoRA d'essai, modèle distillé](docs/images/lora-flux3-comparaison.jpg)
 
-Essai sur 15 images synthétiques d'une peluche inventée (« zorblin »), modèle distillé, 16 étapes, même graine : sans le LoRA, FLUX 3 ne connaît pas ce nom ; avec lui, il reprend la créature (fourrure turquoise, zigzag jaune, bois orange) dans des scènes qu'il n'a jamais vues. Les petits détails d'identité (un œil unique) ne sont pas toujours repris : pour un sujet précis, plus d'images variées ou plus de pas aident.
+Essai sur 15 images synthétiques d'une peluche inventée (« zorblin »), modèle distillé, 16 étapes, même graine : sans le LoRA, FLUX 3 ne connaît pas ce nom ; avec lui (mode sujet), il reprend la créature (œil unique, bois orange, zigzag jaune) dans des scènes qu'il n'a jamais vues, y compris à deux exemplaires. Avec des descriptions complètes, le même entraînement ne reprenait que l'allure générale (couleur, zigzag), souvent avec deux yeux : d'où le mode sujet par défaut.
 
 En ligne de commande, les mêmes étapes :
 
@@ -555,7 +558,7 @@ En ligne de commande, les mêmes étapes :
 fresque.bat train-lora D:\images\ma_mascotte --nom ma_mascotte --declencheur zorblin
 ```
 
-Options : `--preset rapide|equilibre|qualite`, `--pas`, `--rang`, `--resolution 512|768|1024`, `--lr`, `--echantillons N`, `--action caption|train` (seulement décrire, ou seulement entraîner), `--redecrire`, `--recommencer`. Relancer la même commande reprend un entraînement interrompu. Si l'application tourne, ses workers se mettent en pause pendant ce temps ; la page **Entraîner un LoRA** suit aussi un entraînement lancé ainsi.
+Options : `--descriptions sujet|detail`, `--preset rapide|equilibre|qualite`, `--pas`, `--rang`, `--resolution 512|768|1024`, `--lr`, `--echantillons N`, `--action caption|train` (seulement décrire, ou seulement entraîner), `--redecrire`, `--recommencer`. Relancer la même commande reprend un entraînement interrompu. Si l'application tourne, ses workers se mettent en pause pendant ce temps ; la page **Entraîner un LoRA** suit aussi un entraînement lancé ainsi.
 
 ## Image vers 3D
 

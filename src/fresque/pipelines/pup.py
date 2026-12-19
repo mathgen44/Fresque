@@ -37,6 +37,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import re
 import time
 from functools import cache
 from pathlib import Path
@@ -139,14 +140,44 @@ CAPTION_SYSTEM = (
     "Describe only what is visible; never guess names, identities, brands or ages that are "
     "not shown, and add no opinions or quality words (no \"beautiful\", \"masterpiece\"). "
     "Write plain English prose, 80 to 200 words.")
+# Variante « sujet » (personnage, objet) : la scène est décrite, mais pas l'apparence du
+# sujet principal, nommé « the subject » puis remplacé par le mot déclencheur ; le LoRA
+# associe ainsi l'apparence au déclencheur plutôt qu'aux mots de la description. La
+# consigne va dans le message de l'utilisateur : dans l'invite système, le pup l'ignore.
+CAPTION_SUBJECT_REQUEST = (
+    "Write the caption for this image. IMPORTANT: the main subject must be called only "
+    "\"the subject\". Do not describe the subject's appearance at all (no colors, shape, "
+    "materials, textures, patterns, facial features or other built-in details of the "
+    "subject); describe only its pose, placement and what it wears or holds, then the "
+    "scene, background, lighting, composition and camera in detail.")
+SUBJECT_WORDS = re.compile(r"\b(?:the main subject|the subject)\b", re.IGNORECASE)
+
+
+# Phrases où le pup commente la consigne au lieu de décrire (« Its exact colors… are not
+# described here ») : retirées, d'autant qu'elles citent souvent l'apparence du sujet.
+META_SENTENCE = re.compile(
+    r"not (?:described|elaborated|detailed)|unelaborated|built-in|identity rather|"
+    r"defined by the surrounding|treated as (?:the|its)|defining features|"
+    r"exact (?:appearance|colors|form)", re.IGNORECASE)
+
+
+def name_subject(caption: str, trigger: str) -> str:
+    """Mode sujet : phrases de commentaire retirées, « the subject » remplacé par le
+    mot déclencheur."""
+    sentences = re.split(r"(?<=[.!?])\s+", caption.strip())
+    kept = [x for x in sentences if not META_SENTENCE.search(x)]
+    caption = " ".join(kept or sentences)
+    return SUBJECT_WORDS.sub(trigger, caption) if trigger else caption
 CAPTION_REQUEST = "Write the caption for this image."
 CAPTION_TRIGGER = (" The main subject is called \"{trigger}\": name it with exactly this word "
                    "where it first appears.")
 CAPTION_MAX_TOKENS = 512
 
 
-def caption_messages(trigger: str = "") -> list[dict]:
-    text = CAPTION_REQUEST + (CAPTION_TRIGGER.format(trigger=trigger) if trigger else "")
+def caption_messages(trigger: str = "", subject: bool = False) -> list[dict]:
+    text = CAPTION_SUBJECT_REQUEST if subject else CAPTION_REQUEST
+    if trigger and not subject:
+        text += CAPTION_TRIGGER.format(trigger=trigger)
     return [{"role": "system", "content": CAPTION_SYSTEM},
             {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": text}]}]
 
@@ -587,15 +618,16 @@ class PromptUpsampler:
                 torch.int32)
         return out
 
-    def describe(self, image, trigger: str = "",
+    def describe(self, image, trigger: str = "", subject: bool = False,
                  max_new_tokens: int = CAPTION_MAX_TOKENS) -> str:
         """Légende détaillée d'une image (en anglais), pour entraîner un LoRA ; le mot
-        déclencheur `trigger`, s'il est donné, y nomme le sujet principal."""
+        déclencheur `trigger`, s'il est donné, y nomme le sujet principal. `subject` :
+        apparence du sujet principal tue, désigné par « the subject »."""
         if not self.vision:
             raise ValueError("description d'image : la vision du pup (mmproj-…gguf) manque "
                              "à côté du modèle")
         return self.__call__("", [image], max_new_tokens=max_new_tokens,
-                             conversation=caption_messages(trigger))
+                             conversation=caption_messages(trigger, subject))
 
     def __call__(self, prompt: str, images: list | None = None, *, width: int | None = None,
                  height: int | None = None, max_new_tokens: int = MAX_NEW_TOKENS,

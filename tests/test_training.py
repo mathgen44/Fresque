@@ -277,11 +277,13 @@ def test_api_projet_vignettes_et_reglages(tmp_path, monkeypatch):
         assert len(p["images"]) == 3 and p["presets"]["rapide"]["resolution"] == 512
         r = client.put("/v1/training/projects/essai", json={
             "trigger": "blu", "settings": {"steps": 200, "rank": 8},
+            "caption_mode": "subject",
             "images": [{"file": "img1.png", "include": False},
                        {"file": "img2.png", "caption": "a teal rectangle"},
                        {"file": "../ailleurs.png", "include": False}]})
         p = r.json()
         assert p["trigger"] == "blu" and p["settings"]["steps"] == 200
+        assert p["caption_mode"] == "subject"
         assert [i["include"] for i in p["images"]] == [True, False, True]
         assert p["summary"] == {"name": "essai", "folder": str(images.resolve()),
                                 "images": 3, "selected": 2, "captioned": 2, "state": None}
@@ -343,6 +345,14 @@ def test_consigne_de_description():
     assert conv[1]["content"][0] == {"type": "image"}
     assert "never invent text" in pup.CAPTION_SYSTEM
     assert "zorb" in pup.caption_messages("zorb")[1]["content"][1]["text"]
+    subject = pup.caption_messages("zorb", subject=True)[1]["content"][1]["text"]
+    assert "the subject" in subject and "zorb" not in subject  # nommé après coup
+    assert pup.name_subject("The subject sits; the main subject smiles.", "zorb") == \
+        "zorb sits; zorb smiles."
+    assert pup.name_subject("the subject", "") == "the subject"
+    leaked = ("Photo of the subject on a bench. Its exact colors, fur and eyes are not "
+              "described here. A park behind.")
+    assert pup.name_subject(leaked, "zorb") == "Photo of zorb on a bench. A park behind."
 
 
 def test_commande_train_lora_analysee():
