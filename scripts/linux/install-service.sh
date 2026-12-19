@@ -37,6 +37,9 @@ Environment=PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1
 ExecStart=/bin/sh -c 'exec "$ROOT/.venv/bin/fresque" \$FRESQUE_ARGS'
 Restart=on-failure
 RestartSec=10
+# Un entraînement en cours survit à un redémarrage du service (mise à jour) : Fresque
+# en reprend le suivi au démarrage. Seul le processus principal est arrêté.
+KillMode=process
 # Le pilote NVIDIA peut arriver un peu après le réseau au démarrage.
 ExecStartPre=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do nvidia-smi >/dev/null 2>&1 && exit 0; sleep 3; done; exit 0'
 

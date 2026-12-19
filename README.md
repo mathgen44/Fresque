@@ -557,6 +557,8 @@ On an 8 GB card (RTX 3070, Linux): at 512 px, 4.6 s per step, 7.0 GB peak on the
 
 **Training on another machine.** A machine that joined the app (`fresque worker --coordinator …`, see [Several machines](#several-machines)) shows up in the **Entraîner sur** (train on) list of the page. The images, picked on this PC or in a folder of the other machine (**Dossier des images, sur** in the new-project form; that folder is copied into the project for thumbnails and captions, and the training there uses the originals), are sent to it; it runs the same `fresque train-lora`, and progress, loss, captions and samples show here as for a local training. The finished LoRA comes back by itself into `models/loras/` of this PC. Only the workers of the training machine pause: the other machines keep generating. A training started on the PC itself likewise only pauses the PC's workers. If the other machine lacks a model needed for training (FLUX 3 "base", Qwen3-VL encoder, pup and its vision), the page and the Machines panel say so and offer to copy it from this PC.
 
+The main PC can be closed or turned off during such a training: the other machine keeps training, keeps the progress, captions, samples and LoRA, and sends them as soon as Fresque runs again on the PC (the PC keeps the job and its transfer tokens in `training/_distants.json`, valid 7 days). Likewise, restarting Fresque on the other machine (update, `systemctl restart fresque`) does not stop the training: it picks the job up again on start. Captions are written on both sides as they come.
+
 Measured from an RTX 5070 Ti PC driving an RTX 3070 machine (16 synthetic images from a folder of the other machine, 2 captioned there by the pup, 512 px, rank 16, 40 steps): 1.41 s per step, 6.9 GB peak, about 4 minutes in all with the pup loading and 3 rounds of samples; meanwhile the PC generated 183 images (512 px, 4 steps), none went to the training machine, and the LoRA came back identical (same SHA-256).
 
 ![Without and with the test LoRA, distilled model](docs/images/lora-flux3-comparaison.jpg)
@@ -685,7 +687,7 @@ scripts/linux/install-service.sh http://<main-pc>:8420   # joins the main PC's a
 scripts/linux/install-service.sh                         # full app on this machine instead
 ```
 
-The mode is in `~/.config/fresque/service.env`; logs: `journalctl -u fresque -f`.
+The mode is in `~/.config/fresque/service.env`; logs: `journalctl -u fresque -f`. A training in progress survives a restart of the service (`KillMode=process`); if the service was installed before this option, run the script again.
 
 **There is no authentication yet:** use it only on a local network or a VPN. Any machine on the network can join the app as a worker.
 

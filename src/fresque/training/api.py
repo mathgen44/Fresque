@@ -37,14 +37,14 @@ THUMB_SIZES = (160, 256, 512)
 class Jobs:
     """Le processus d'entraînement en cours (au plus un)."""
 
-    def __init__(self, coord, root: Path, config_path=None):
+    def __init__(self, coord, root: Path, config_path=None, transfers=None):
         self.coord, self.root, self.config_path = coord, root, config_path
         self.proc: subprocess.Popen | None = None
         self.project: str | None = None
         self.action: str | None = None
         self.returncode: int | None = None
         self._lock = threading.Lock()
-        self.remote = RemoteJobs()
+        self.remote = RemoteJobs(Path(root) / REMOTE_FILE, transfers)
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -88,6 +88,7 @@ class Jobs:
 
     def stop(self, name: str) -> None:
         if self.remote.stop(name):
+            self.remote.save()
             return
         (ds.project_dir(self.root, name) / tr.STOP_FILE).touch()
 
@@ -121,16 +122,69 @@ class RemoteJob:
         return not self.finished and time.monotonic() - self.last_seen < REMOTE_SILENCE_S
 
 
-class RemoteJobs:
-    """Entraînements lancés sur d'autres machines (au plus un par machine)."""
+REMOTE_FILE = "_distants.json"  # entraînements distants en cours (survit à un redémarrage)
+REMOTE_TTL_S = 7 * 24 * 3600  # jetons d'un entraînement distant : machine principale
+# éteinte plusieurs jours, le LoRA attend sur l'autre machine et revient ensuite
 
-    def __init__(self):
+
+class RemoteJobs:
+    """Entraînements lancés sur d'autres machines (au plus un par machine).
+
+    Gardés dans `<entraînement>/_distants.json` avec leurs jetons de transfert : si
+    l'application s'arrête pendant l'entraînement, l'autre machine continue, garde
+    l'avancement et le LoRA, et les renvoie quand l'application est relancée."""
+
+    def __init__(self, store: Path | None = None, transfers=None):
         self.jobs: dict[str, RemoteJob] = {}
+        self.store, self.transfers = store, transfers
+        self._lock = threading.Lock()
 
     def new(self, project: str, host: str, action: str) -> RemoteJob:
         job = RemoteJob(secrets.token_urlsafe(24), project, host, action)
         self.jobs[job.token] = job
         return job
+
+    def save(self) -> None:
+        if self.store is None:
+            return
+        with self._lock:
+            jobs = []
+            for j in self.jobs.values():
+                if j.finished:
+                    continue
+                grants = {t: self.transfers.export(t) for t in j.tokens} \
+                    if self.transfers is not None else {}
+                jobs.append({"token": j.token, "project": j.project, "host": j.host,
+                             "action": j.action, "stop": j.stop, "grants": grants})
+            try:
+                if jobs:
+                    self.store.parent.mkdir(parents=True, exist_ok=True)
+                    write_json(self.store, {"jobs": jobs})
+                else:
+                    self.store.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def load(self) -> None:
+        """Reprend les entraînements distants d'avant un redémarrage."""
+        if self.store is None or not self.store.is_file():
+            return
+        try:
+            raw = json.loads(self.store.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        for d in raw.get("jobs", []):
+            try:
+                job = RemoteJob(d["token"], d["project"], d["host"], d.get("action", "train"),
+                                stop=bool(d.get("stop")))
+            except KeyError:
+                continue
+            grants = d.get("grants") or {}
+            for t, g in grants.items():
+                if g and self.transfers is not None:
+                    self.transfers.restore(t, g)
+            job.tokens = list(grants)
+            self.jobs[job.token] = job
 
     def active(self) -> list[RemoteJob]:
         return [j for j in self.jobs.values() if j.active()]
@@ -269,10 +323,11 @@ def add_training_routes(app, coord, root: Path, config_path=None, agents=None,
     from fresque.protocol import API_PREFIX
 
     prefix = f"{API_PREFIX}/training"
-    jobs = Jobs(coord, root, config_path)
-    app.state.training = jobs
     agents = agents if agents is not None else Agents()
     transfers = transfers if transfers is not None else Transfers()
+    jobs = Jobs(coord, root, config_path, transfers)
+    jobs.remote.load()
+    app.state.training = jobs
 
     def remote(machine: str | None) -> bool:
         return bool(machine) and machine != coord.host
@@ -500,11 +555,13 @@ def add_training_routes(app, coord, root: Path, config_path=None, agents=None,
         lora = f"{ds.slug(project.name)}.safetensors"
         (directory / "samples").mkdir(parents=True, exist_ok=True)
         job = jobs.remote.new(project.name, machine, action)
-        images_token = transfers.grant(files=files)
-        samples_token = transfers.grant(directory=directory / "samples", write=True)
+        images_token = transfers.grant(files=files, ttl_s=REMOTE_TTL_S)
+        samples_token = transfers.grant(directory=directory / "samples", write=True,
+                                        ttl_s=REMOTE_TTL_S)
         lora_token = transfers.grant(directory=coord_models_dir() / "loras", write=True,
-                                     names={lora})
+                                     names={lora}, ttl_s=REMOTE_TTL_S)
         job.tokens = [images_token, samples_token, lora_token]
+        jobs.remote.save()
         write_json(directory / tr.STATUS_FILE, {
             "action": action, "state": "starting", "machine": machine, "pid": None,
             "message": f"envoi du projet à {machine}…", "started": time.time(),
@@ -522,6 +579,7 @@ def add_training_routes(app, coord, root: Path, config_path=None, agents=None,
         except Exception as exc:
             job.finished = True
             transfers.revoke(*job.tokens)
+            jobs.remote.save()
             write_json(directory / tr.STATUS_FILE, tr.read_status(directory) | {
                 "state": "error", "message": f"lancement sur {machine} impossible",
                 "error": str(exc), "updated": time.time()})
@@ -568,6 +626,7 @@ def add_training_routes(app, coord, root: Path, config_path=None, agents=None,
         if finished:
             job.finished, job.returncode = True, report.get("returncode")
             transfers.revoke(*job.tokens)
+            jobs.remote.save()
             coord.request_rescan()  # nouveau LoRA : listé par le nœud LoRA
         return {"stop": job.stop}
 

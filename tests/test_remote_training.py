@@ -8,10 +8,12 @@ import sys
 import threading
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from fresque import machines
 from fresque.coordinator import Coordinator, create_app
 from fresque.machines import AgentError, Agents, MachineAgent, Transfers
 from fresque.protocol import GenerateRequest, Heartbeat, WorkerRegistration
@@ -308,3 +310,130 @@ def test_termine_la_bas_mais_lora_pas_encore_arrive(setup):
     st = client.get("/v1/training/projects/z/status").json()
     assert not st["running"] and st["status"]["state"] == "done"
     assert client.post(f"/v1/training/remote/{job.token}x", json={}).status_code == 404
+
+
+# --- Coupures : l'application principale ou l'agent redémarre pendant l'entraînement ----------
+
+
+class Coupable:
+    """Client HTTP de l'agent dont on peut couper les envois d'avancement (PC éteint),
+    et rebrancher sur une autre application (Fresque relancé sur le PC)."""
+
+    def __init__(self, client):
+        self.client, self.down = client, False
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def post(self, url, *a, **kw):
+        if self.down and "/training/remote/" in url:
+            raise httpx.ConnectError("application injoignable")
+        return self.client.post(url, *a, **kw)
+
+    def put(self, url, *a, **kw):
+        if self.down:
+            raise httpx.ConnectError("application injoignable")
+        return self.client.put(url, *a, **kw)
+
+
+def start_agent(tmp, http):
+    agent = MachineAgent("", Cfg(tmp / "ali"), host="ALI", http=http, wait_s=0.3)
+    agent.train_command = lambda name, directory, *a: [sys.executable, "-c", FAKE_TRAIN,
+                                                       str(directory)]
+    thread = threading.Thread(target=agent.run, daemon=True)
+    thread.start()
+    return agent, thread
+
+
+@pytest.fixture
+def coupure(setup, monkeypatch):
+    client, agent, pc, tmp = setup
+    monkeypatch.setattr(machines, "SYNC_EVERY_S", 0.1)
+    monkeypatch.setattr(machines, "SYNC_RETRY_MAX_S", 0.3)
+    agent.stop()  # remplacé par un agent au client coupable
+    time.sleep(0.8)
+    http = Coupable(client)
+    http.down = True
+    agent, thread = start_agent(tmp, http)
+    assert wait_for(lambda: client.app.state.agents.connected("ALI"))
+    synthetic_images(tmp / "images")
+    client.post("/v1/training/projects", json={"name": "zorblin", "folder": str(tmp / "images")})
+    r = client.post("/v1/training/projects/zorblin/run", json={"action": "all", "machine": "ALI"})
+    assert r.status_code == 200, r.text
+    ali = tmp / "ali" / "training" / "_distant" / "zorblin"
+    # Fini là-bas, mais rien n'a pu revenir : le LoRA attend sur Ali.
+    assert wait_for(lambda: (tr.read_status(ali) or {}).get("state") == "done")
+    time.sleep(0.5)
+    assert not (pc / "models" / "loras" / "zorblin.safetensors").exists()
+    assert not json.loads((ali / machines.RUN_FILE).read_text(encoding="utf-8"))["delivered"]
+    yield client, http, agent, thread, pc, tmp, ali
+    agent.stop()
+    thread.join(5)
+
+
+def test_application_relancee_pendant_l_entrainement(coupure):
+    client, http, agent, thread, pc, tmp, ali = coupure
+    assert (pc / "training" / "_distants.json").is_file()  # suivi gardé sur disque
+    # Fresque relancé sur le PC : nouvelle application, même dossier d'entraînement.
+    app2 = create_app(Coordinator(), workflows_dir=tmp / "wf2", training_dir=pc / "training",
+                      config_path=tmp / "config.yaml")
+    with TestClient(app2) as client2:
+        assert len(app2.state.transfers.grants) == 3  # jetons repris
+        http.client, http.down = client2, False
+        lora = pc / "models" / "loras" / "zorblin.safetensors"
+        assert wait_for(lambda: lora.is_file() and json.loads(
+            (ali / machines.RUN_FILE).read_text(encoding="utf-8"))["delivered"])
+        assert lora.read_bytes() == b"lora" * 10
+        st = client2.get("/v1/training/projects/zorblin/status").json()
+        assert st["status"]["state"] == "done" and not st["running"]
+        assert set(st["captions"].values()) == {"a zorblin on a table"}
+        assert "entraînement simulé" in client2.get("/v1/training/projects/zorblin/log").text
+        assert not (pc / "training" / "_distants.json").exists()  # plus rien en cours
+        agent.stop()
+        thread.join(5)
+
+
+def test_agent_relance_reprend_le_suivi(coupure):
+    client, http, agent, thread, pc, tmp, ali = coupure
+    agent.stop()  # Fresque redémarré sur Ali (mise à jour, reboot)
+    thread.join(5)
+    http.down = False
+    agent2, thread2 = start_agent(tmp, http)
+    try:
+        lora = pc / "models" / "loras" / "zorblin.safetensors"
+        assert wait_for(lambda: lora.is_file() and not client.get(
+            "/v1/training/projects/zorblin/status").json()["running"])
+        assert client.get("/v1/training/projects/zorblin/status").json()["status"]["state"] \
+            == "done"
+        assert (pc / "training" / "zorblin" / "samples" / "pas00002_0.jpg").is_file()
+        assert wait_for(lambda: json.loads(
+            (ali / machines.RUN_FILE).read_text(encoding="utf-8"))["delivered"])
+    finally:
+        agent2.stop()
+        thread2.join(5)
+
+
+def test_transfert_exporte_puis_restaure(tmp_path):
+    t = Transfers()
+    tok = t.grant(directory=tmp_path, write=True, names={"a.safetensors"}, ttl_s=100)
+    t2 = Transfers()
+    t2.restore(tok, json.loads(json.dumps(t.export(tok))))
+    assert t2.path(tok, "a.safetensors", write=True) == (tmp_path / "a.safetensors").resolve()
+    expired = t.export(tok) | {"expires_at": time.time() - 1}
+    t3 = Transfers()
+    t3.restore(tok, expired)
+    assert not t3.grants
+
+
+def test_travail_oublie_par_l_application_le_lora_reste_la_bas(coupure):
+    client, http, agent, thread, pc, tmp, ali = coupure
+    (pc / "training" / "_distants.json").unlink()  # application relancée sans ce suivi
+    app2 = create_app(Coordinator(), workflows_dir=tmp / "wf2", training_dir=pc / "training",
+                      config_path=tmp / "config.yaml")
+    with TestClient(app2) as client2:
+        http.client, http.down = client2, False
+        assert wait_for(lambda: json.loads(
+            (ali / machines.RUN_FILE).read_text(encoding="utf-8"))["delivered"])
+        assert (ali / "lora" / "zorblin.safetensors").is_file()  # gardé sur Ali
+        agent.stop()
+        thread.join(5)
