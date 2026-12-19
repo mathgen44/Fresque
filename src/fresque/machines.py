@@ -198,6 +198,7 @@ def machine_views(coord, agents: Agents, trainings: dict[str, dict],
             "host": host, "name": w.name, "local": host == coord.host, "gpu": None,
             "vram_total_mib": None, "alive": False, "busy": False, "workers": []})
         v["workers"].append(w.name)
+        v["name"] = min(v["workers"], key=len)  # le worker principal, pas une voie
         v["gpu"] = v["gpu"] or (w.hardware or {}).get("gpu")
         if w.metrics and w.metrics.vram_total_mib:
             v["vram_total_mib"] = w.metrics.vram_total_mib

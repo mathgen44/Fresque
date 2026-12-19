@@ -33,7 +33,7 @@ Type=simple
 User=$USER_NAME
 WorkingDirectory=$ROOT
 EnvironmentFile=$ENV_FILE
-Environment=PYTHONIOENCODING=utf-8
+Environment=PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1
 ExecStart=/bin/sh -c 'exec "$ROOT/.venv/bin/fresque" \$FRESQUE_ARGS'
 Restart=on-failure
 RestartSec=10

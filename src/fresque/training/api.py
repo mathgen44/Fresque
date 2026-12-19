@@ -543,6 +543,9 @@ def add_training_routes(app, coord, root: Path, config_path=None, agents=None,
             status |= {"pid": None, "machine": job.host}
             if finished and status.get("state") not in TERMINAL:
                 status |= {"state": "error", "message": f"arrêt inattendu sur {job.host}"}
+            elif not finished and status.get("state") in TERMINAL:
+                # Terminé là-bas, mais le LoRA n'est pas encore arrivé ici.
+                status |= {"state": "finishing", "message": f"retour du LoRA depuis {job.host}…"}
             write_json(directory / tr.STATUS_FILE, status)
         elif finished:
             old = tr.read_status(directory) or {}

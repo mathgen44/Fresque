@@ -247,12 +247,14 @@ def test_vue_machines(setup):
     client, agent, pc, tmp = setup
     coord = client.app.state.coordinator
     coord.register(reg("pc", coord.host))
+    coord.register(reg("ali.encodage", "ALI"))  # voie enregistrée avant le worker
     coord.register(reg("ali", "ALI"))
     assert wait_for(lambda: client.app.state.agents.info.get("ALI") is not None)
     machines = {m["host"]: m for m in client.get("/v1/machines").json()}
     assert machines[coord.host]["local"] and machines[coord.host]["state"] == "libre"
     ali = machines["ALI"]
     assert ali["gpu"] == "GPU de ALI" and ali["agent"] and not ali["local"]
+    assert ali["name"] == "ali"
     # Aucun modèle sur la machine simulée : il manque ceux de l'entraînement.
     assert ali["requirements"]["ready"] is False
     assert {i["key"] for i in ali["requirements"]["items"]} >= {"base", "text_encoder", "pup"}
@@ -290,3 +292,19 @@ def test_projet_garde_machine_et_source(tmp_path):
     raw = json.loads((directory / ds.PROJECT_FILE).read_text(encoding="utf-8"))
     raw.pop("machine"), raw.pop("source")  # ancien projet : défauts
     assert ds.Project.from_dict(raw).machine == ""
+
+
+def test_termine_la_bas_mais_lora_pas_encore_arrive(setup):
+    client, agent, pc, tmp = setup
+    synthetic_images(tmp / "images", 1)
+    client.post("/v1/training/projects", json={"name": "z", "folder": str(tmp / "images")})
+    job = client.app.state.training.remote.new("z", "ALI", "all")
+    done = {"state": "done", "lora": "z.safetensors", "step": 2, "steps": 2}
+    client.post(f"/v1/training/remote/{job.token}", json={"status": done, "finished": False})
+    st = client.get("/v1/training/projects/z/status").json()
+    assert st["running"] and st["status"]["state"] == "finishing"
+    r = client.post(f"/v1/training/remote/{job.token}", json={"status": done, "finished": True})
+    assert r.json() == {"stop": False}
+    st = client.get("/v1/training/projects/z/status").json()
+    assert not st["running"] and st["status"]["state"] == "done"
+    assert client.post(f"/v1/training/remote/{job.token}x", json={}).status_code == 404

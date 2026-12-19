@@ -45,7 +45,7 @@
     starting: "démarrage…", waiting: "attente du GPU", captioning: "description des images",
     caching: "préparation des images", loading: "chargement du modèle",
     training: "entraînement", sampling: "échantillons", done: "terminé",
-    stopped: "arrêté", error: "échec", interrupted: "interrompu",
+    stopped: "arrêté", error: "échec", interrupted: "interrompu", finishing: "retour du LoRA",
   };
   const PRESET_LABELS = { rapide: "Rapide", equilibre: "Équilibré", qualite: "Qualité" };
 
