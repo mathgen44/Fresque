@@ -433,57 +433,123 @@
     stopBtn.hidden = !p.running;
     $("#train-run").disabled = p.running;
     $("#train-caption").disabled = p.running;
-    const box = $("#train-progress");
-    const parts = [];
-    if (st.message) parts.push(el("p", { class: state === "error" ? "err" : "", text: st.message }));
-    if (["captioning", "caching"].includes(st.state) && st.total) {
-      parts.push(bar(st.done / st.total, `${st.done}/${st.total}` + (st.eta_s ? ` · reste ${fmtTime(st.eta_s)}` : "")));
+    // Mise à jour en place : rien n'est reconstruit d'un relevé à l'autre (la hauteur
+    // de la page ne bouge pas, le défilement reste où l'utilisateur l'a laissé).
+    const v = progressView($("#train-progress"));
+    setText(v.message, st.message || "");
+    v.message.className = state === "error" ? "err" : "";
+    const preparing = ["captioning", "caching"].includes(st.state) && st.total;
+    v.prep.hidden = !preparing;
+    if (preparing) {
+      setBar(v.prep, st.done / st.total, `${st.done}/${st.total}` + (st.eta_s ? ` · reste ${fmtTime(st.eta_s)}` : ""));
     }
-    if (st.steps && (st.action === "train" || st.action === "all") && st.state !== "captioning" && st.state !== "caching") {
-      parts.push(bar(st.step / st.steps, `pas ${st.step}/${st.steps}`));
-      parts.push(el("dl", {},
-        el("dt", { text: "Perte (moyenne)" }), el("dd", { text: `${num(st.loss_avg, 4)} (${num(st.loss, 4)})` }),
-        el("dt", { text: "Vitesse" }), el("dd", { text: st.s_per_step ? `${num(st.s_per_step)} s/pas` : "—" }),
-        el("dt", { text: "Temps restant" }), el("dd", { text: p.running ? fmtTime(st.eta_s) : "—" }),
-        el("dt", { text: "Pic de VRAM" }), el("dd", { text: st.vram_peak_mib ? `${num(st.vram_peak_mib / 1024, 1)} Go` : "—" })));
-      if ((st.losses || []).length > 1) parts.push(chart(st.losses));
+    const training = st.steps && (st.action === "train" || st.action === "all") && !preparing
+      && st.state !== "captioning" && st.state !== "caching";
+    v.train.hidden = v.stats.hidden = !training;
+    if (training) {
+      setBar(v.train, st.step / st.steps, `pas ${st.step}/${st.steps}`);
+      setText(v.loss, `${num(st.loss_avg, 4)} (${num(st.loss, 4)})`);
+      setText(v.speed, st.s_per_step ? `${num(st.s_per_step)} s/pas` : "—");
+      setText(v.eta, p.running ? fmtTime(st.eta_s) : "—");
+      setText(v.vram, st.vram_peak_mib ? `${num(st.vram_peak_mib / 1024, 1)} Go` : "—");
     }
-    if (st.lora && ["done", "stopped"].includes(st.state)) {
-      parts.push(el("p", { class: "ok", text: st.state === "done"
+    const losses = (training && st.losses) || [];
+    v.chart.hidden = losses.length < 2;
+    const last = losses.length ? `${losses.length}:${losses[losses.length - 1].join(",")}` : "";
+    if (losses.length > 1 && v.chart.dataset.key !== last) {
+      v.chart.dataset.key = last;
+      drawChart(v.chart, losses);
+    }
+    const loraText = st.lora && ["done", "stopped"].includes(st.state)
+      ? (st.state === "done"
         ? `LoRA prêt : ${st.lora} — dans le nœud « LoRA (FLUX 3) »${p.trigger ? `, avec « ${p.trigger} » dans le prompt` : ""}.`
-        : `LoRA du moment enregistré : ${st.lora} (relancer pour reprendre).` }));
-    }
-    if (st.error) parts.push(el("details", {}, el("summary", { text: "Détail de l'erreur" }),
-      el("pre", { text: st.error })));
-    const samples = (st.samples || []).slice().sort((a, b) => b.step - a.step);
-    if (samples.length) {
-      parts.push(el("h4", { text: "Échantillons" }));
-      for (const s of samples) {
-        parts.push(el("div", { class: "train-samples" },
-          el("span", { class: "muted", text: s.step ? `pas ${s.step}` : "avant" }),
-          ...s.files.map((f) => {
-            const url = `${API}/projects/${enc(p.name)}/samples/${enc(f)}?t=${st.updated || 0}`;
-            return el("a", { href: url, target: "_blank", title: f }, el("img", { src: url, alt: f, loading: "lazy" }));
-          })));
+        : `LoRA du moment enregistré : ${st.lora} (relancer pour reprendre).`) : "";
+    v.lora.hidden = !loraText;
+    setText(v.lora, loraText);
+    v.error.hidden = !st.error;
+    setText(v.errorText, st.error || "");
+    renderSamples(v, p.name, st);
+  }
+
+  const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+
+  // Squelette du suivi, créé une fois par panneau (renderSide le recrée).
+  function progressView(box) {
+    if (box._view) return box._view;
+    const message = el("p");
+    const prep = bar(), train = bar();
+    const cell = () => el("dd", { text: "—" });
+    const loss = cell(), speed = cell(), eta = cell(), vram = cell();
+    const stats = el("dl", {},
+      el("dt", { text: "Perte (moyenne)" }), loss, el("dt", { text: "Vitesse" }), speed,
+      el("dt", { text: "Temps restant" }), eta, el("dt", { text: "Pic de VRAM" }), vram);
+    const chartCanvas = el("canvas", { width: 600, height: 180, class: "train-chart",
+                                       "aria-label": "Courbe de perte" });
+    const lora = el("p", { class: "ok" });
+    const errorText = el("pre");
+    const error = el("details", {}, el("summary", { text: "Détail de l'erreur" }), errorText);
+    const samplesTitle = el("h4", { text: "Échantillons" });
+    const samples = el("div", { class: "train-samples-list" });
+    for (const n of [prep, train, stats, chartCanvas, lora, error, samplesTitle]) n.hidden = true;
+    box.replaceChildren(message, prep, train, stats, chartCanvas, lora, error, samplesTitle, samples);
+    box._view = { message, prep, train, stats, loss, speed, eta, vram, chart: chartCanvas, lora,
+                  error, errorText, samplesTitle, samples, rows: new Map(), run: null };
+    return box._view;
+  }
+
+  // Échantillons : on garde les images déjà affichées et on n'ajoute que les nouvelles,
+  // avec une adresse fixe par fichier (seul un nouvel entraînement la change).
+  function renderSamples(v, name, st) {
+    const run = String(st.started || 0);
+    if (v.run !== run) { v.rows.clear(); v.samples.replaceChildren(); v.run = run; }
+    const samples = st.samples || [];
+    const steps = new Set(samples.map((s) => s.step));
+    for (const [step, row] of v.rows) if (!steps.has(step)) { row.remove(); v.rows.delete(step); }
+    for (const s of samples) {
+      let row = v.rows.get(s.step);
+      if (!row) {
+        row = el("div", { class: "train-samples" },
+          el("span", { class: "muted", text: s.step ? `pas ${s.step}` : "avant" }));
+        row._files = new Set();
+        // Plus récents en haut : insérer avant la première ligne d'un pas plus ancien.
+        const after = [...v.rows.entries()].filter(([k]) => k < s.step).sort((a, b) => b[0] - a[0])[0];
+        v.samples.insertBefore(row, after ? after[1] : null);
+        v.rows.set(s.step, row);
+      }
+      const [w, h] = s.size || [512, 512];
+      for (const f of s.files) {
+        if (row._files.has(f)) continue;
+        row._files.add(f);
+        const url = `${API}/projects/${enc(name)}/samples/${enc(f)}?run=${enc(run)}`;
+        row.append(el("a", { href: url, target: "_blank", title: f },
+          el("img", { src: url, alt: f, width: w, height: h, style: `aspect-ratio:${w}/${h}` })));
       }
     }
-    box.replaceChildren(...parts);
+    v.samplesTitle.hidden = !samples.length;
   }
 
-  function bar(fraction, label) {
+  function bar() {
+    const inner = el("div", { class: "train-bar-inner" });
+    const label = el("span");
+    const outer = el("div", { class: "train-bar-outer", role: "progressbar", "aria-valuemin": 0,
+                              "aria-valuemax": 100 }, inner, label);
+    outer._inner = inner;
+    outer._label = label;
+    return outer;
+  }
+
+  function setBar(outer, fraction, label) {
     const f = Math.max(0, Math.min(1, fraction || 0));
-    return el("div", { class: "train-bar-outer", role: "progressbar", "aria-valuenow": Math.round(f * 100),
-                       "aria-valuemin": 0, "aria-valuemax": 100 },
-      el("div", { class: "train-bar-inner", style: `width:${(f * 100).toFixed(1)}%` }),
-      el("span", { text: label }));
+    outer.setAttribute("aria-valuenow", Math.round(f * 100));
+    outer._inner.style.width = `${(f * 100).toFixed(1)}%`;
+    setText(outer._label, label);
   }
 
-  function chart(points) {
+  function drawChart(canvas, points) {
     const w = 300, h = 90, pad = 4;
-    const canvas = el("canvas", { width: w * 2, height: h * 2, class: "train-chart",
-                                  "aria-label": "Courbe de perte" });
     const ctx = canvas.getContext("2d");
-    ctx.scale(2, 2);
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    ctx.clearRect(0, 0, w, h);
     const xs = points.map((p) => p[0]);
     // Moyenne glissante : la perte d'un pas varie beaucoup selon le niveau de bruit tiré.
     const k = Math.max(1, Math.round(points.length / 25));
@@ -502,7 +568,6 @@
     ctx.beginPath();
     ys.forEach((v, i) => (i ? ctx.lineTo(x(xs[i]), y(v)) : ctx.moveTo(x(xs[i]), y(v))));
     ctx.stroke();
-    return canvas;
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", build);

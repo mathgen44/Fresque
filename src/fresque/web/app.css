@@ -408,9 +408,10 @@ button.icon { padding: 0 10px; font-size: 16px; }
 .train-bar-outer { position: relative; height: 20px; border-radius: 5px; background: #15171b; border: 1px solid var(--border); overflow: hidden; margin: 6px 0; }
 .train-bar-inner { position: absolute; inset: 0 auto 0 0; background: rgba(106, 169, 255, .45); }
 .train-bar-outer span { position: relative; font-size: 12px; padding-left: 8px; line-height: 18px; }
+.train-progress [hidden] { display: none; }
 .train-chart { width: 300px; height: 90px; background: #15171b; border-radius: 6px; border: 1px solid var(--border); }
 .train-samples { display: grid; grid-template-columns: 52px repeat(auto-fill, minmax(70px, 1fr)); gap: 4px; align-items: center; margin-bottom: 4px; font-size: 12px; }
-.train-samples img { width: 100%; border-radius: 4px; display: block; }
+.train-samples img { width: 100%; height: auto; border-radius: 4px; display: block; background: #15171b; }
 .train-new { max-width: 640px; padding: 20px; display: flex; flex-direction: column; gap: 8px; }
 .train-new h3 { margin: 0; }
 .train-new input { height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: #15171b; color: var(--text); font: inherit; }

@@ -521,7 +521,7 @@ class Trainer:
                 image.save(out / name, quality=90)
                 names.append(name)
             samples = [x for x in status.data.get("samples", []) if x["step"] != step]
-            samples.append({"step": step, "files": names})
+            samples.append({"step": step, "files": names, "size": list(sample_size)})
             status.update(force=True, samples=samples, state="training",
                           message=f"échantillons du pas {step} prêts")
 
