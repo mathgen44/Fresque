@@ -25,6 +25,7 @@ You build workflows in a node editor in your browser. Fresque also does image ed
 - **Live machine load**: CPU, RAM, GPU and VRAM of each machine, with a short history, updated while you generate.
 - **Chained denoising**: generate several images, each with its own model and LoRAs, then pass them as references to another denoise that combines or edits them; the **Aperçu de l'image** (image preview) node shows the intermediate images without saving them.
 - **FLUX 3 Image Klein**: denoising (text to image, editing, references) and upscale refinement; nodes that only work with FLUX.2 carry **(FLUX.2)** in their title.
+- **Prompt enhancement** (FLUX 3 prompt upsampler): a short request, in French or English, is first rewritten into the detailed English caption FLUX 3 was trained on; for an edit, it looks at the reference images. Runs from llama.cpp GGUF files, quantized in NF4 (~7 GB of VRAM, freed before denoising).
 - **Image format**: sizes ready for FLUX.2 and FLUX 3 Klein (square, landscape, portrait; 1:1 to 21:9), to connect to the Denoise node.
 - **Multi-subject composition** and **virtual try-on**: ready-made nodes that number your images in the prompt for you.
 - **LoRA** support:
@@ -132,6 +133,7 @@ models/
   vae/                optional (the FLUX.2 VAE is used by default)
   loras/              LoRA files, subfolders allowed
   upscale_models/     ESRGAN super-resolution networks (.pth, .safetensors)
+  prompt_upsamplers/  FLUX 3 prompt upsampler (GGUF) and its vision (mmproj), optional
 ```
 
 Fresque recognizes each file by its content:
@@ -219,6 +221,40 @@ Before this fix, the reference was reduced to 1 MP even when a larger output was
 
 Speed: dynamic FP8 (chosen by default) is a little faster than INT8 weight-only (6.6 s against 7.0 s of denoising), at the same quality. BF16 does not fit in 16 GB with a reference. torch.compile needs Triton, which is missing on Windows. NVFP4 needs another weight file. The gains NVIDIA reports (Cache-DiT, FP8 attention, CUDA Graphs) go through TensorRT-LLM, which Fresque does not use.
 
+#### Prompt enhancement (FLUX 3 prompt upsampler)
+
+FLUX 3 was trained on long, precise captions. Black Forest Labs' **prompt upsampler** ("pup", a Qwen3.5 9B with a vision tower) turns a short request into such a caption: it fills in what was left open (framing, light, materials, a few ordinary details) without changing what was asked. For an edit, it looks at the reference images and describes the image to produce. Fresque runs it from two llama.cpp GGUF files, without the official 18.8 GB BF16 model:
+
+- the text model, architecture `qwen35` (e.g. `FLUX-3-Image-Klein-pup-Uncensored-Q8_0.gguf`);
+- its vision, a `mmproj` file (e.g. `mmproj-FLUX-3-Image-Klein-pup-Uncensored-F16.gguf`), needed for edits only.
+
+Put them in `models/prompt_upsamplers/`, or leave them in `text_encoders/` or `diffusion_models/`: `fresque models` lists them under "Enrichissement du prompt". Formats: those of the GGUF text encoders above.
+
+**Use:** tick **enrichir le prompt** on the **Encodage du prompt** node (off by default). The mode is chosen automatically: editing (`i2i`) when the Denoise node has reference images, text to image (`t2i`) otherwise, with the output aspect ratio given to the upsampler. The rewritten prompt is shown in the node, saved in the image metadata (`enhanced_prompt`, next to the original `prompt`), shown and copyable in the gallery; "reuse parameters" ticks the option again (greedy decoding: the same request gives the same rewrite). Command line: `--enrichir`; API: `"enhance_prompt": true`; MCP: `enhance_prompt` on `generate_image`.
+
+**How it runs:** BFL's settings (`src/flux3/pup.py`): their system prompts (`system_prompts.json`, included), greedy decoding, `enable_thinking=False`, at most 3,584 tokens, presence penalty 1.5 in text to image; references reduced to 1 MP (one), 724² (two) or 512² (more), multiples of 32. The upsampler is quantized in NF4 (cached in `cache/quantized`, 6.6 GB), FLUX gives back its VRAM before it runs, and it goes back to RAM right after: FLUX 3 then has the whole card. It is freed from RAM after 10 minutes without use. A series of images with the same prompt only rewrites it once.
+
+The conversion reverses llama.cpp's (`conversion/qwen.py`): zero-centered RMS norms (llama.cpp adds 1), `ssm_a` = −exp(A_log), the value heads of the gated delta net put back in grouped order, the Conv3d patch of the vision rebuilt from its two halves. A unit test checks it on a miniature Qwen3.5 (same weights, same outputs).
+
+Measured on an RTX 5070 Ti (16 GB), Q8_0 GGUF + F16 mmproj, NF4 text model, FLUX 3 Image Klein int8-convrot, 16 steps:
+
+| | |
+|---|---|
+| First load (GGUF conversion + NF4 cache written) | 76 s |
+| Later loads (from `cache/quantized`, 6.6 GB) | ~30 s |
+| Rewrite (176 to 345 tokens, ~20 tokens/s) | 10 to 22 s |
+| pup VRAM (NF4 text, bf16 vision) | 6.7 GB, peak 7.1 GB |
+| Whole card peak during a generation | 10.5 GB (FLUX is released before the pup loads) |
+
+| Test | Encode without / with | Generated tokens |
+|---|---|---|
+| t2i 1024², "un phare sous l'orage" (pup loading included) | 0.4 s / 47.5 s | 281 |
+| t2i 1024², a baker in front of her shop | — / 24.6 s | 345 |
+| i2i 1024×768, "neige, nuit, guirlandes" | — / 19.4 s | 273 |
+| i2i 1024×768, "remplace la voiture par un vélo bleu" | — / 17.1 s | 233 |
+
+Denoising time does not change. Without enhancement the lighthouse came out in calm weather; with it the caption starts "Full-color outdoor photograph, square composition, showing a lighthouse beneath a storm at night…" and the image has the storm and lightning. Edits follow the request more faithfully (colored garlands, a blue bicycle in place of the car).
+
 ## Using the editor
 
 Right-click the canvas to add a node. Drag an output onto an input of the same color to connect them. Releasing a link on empty space (dragged from an output or an input) opens the list of compatible nodes: the one you pick is created there and connected. **▶ Lancer** (Ctrl+Enter) runs the workflow. Double-click an image to open it full size.
@@ -255,7 +291,7 @@ Images are saved to `outputs/<date>/<prefix>_<time>_g<seed>_<id>.png`, with all 
 | LoRA (FLUX 3) | LoRAFlux3 | Same for a FLUX 3 Image Klein LoRA |
 | Charger une image | Load image | An image to use as a reference |
 | Lot d'images | Image batch | Several images; the generation is repeated for each one |
-| Encodage du prompt | Encode prompt | Text prompt |
+| Encodage du prompt | Encode prompt | Text prompt; optional **enrichir le prompt** (FLUX 3 prompt upsampler, see below), whose rewritten prompt is shown in the node |
 | Composition multi-sujets | Multi-subject composition | 1–4 subjects + scene description |
 | Essayage virtuel | Virtual try-on | Person + 1–2 garments, as images or only described, + instructions |
 | Format d'image | Image format | Width and height ready for Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, landscape or portrait; ~1, ~0.5 or ~2 MP) |
@@ -583,12 +619,14 @@ fresque.bat models             # models and LoRAs found
 fresque.bat generate "a lighthouse in a storm, mural painting" --runs 3
 fresque.bat image3d photo.png  # textured 3D model (GLB)
 fresque.bat submit --count 4 "a lighthouse in a storm"
+fresque.bat upsample "a cat on a roof"      # rewritten prompt only (FLUX 3 prompt upsampler)
 fresque.bat mcp                # MCP server for an AI agent (see below)
 ```
 
 Useful options:
 
 - `generate`: `--width/--height`, `--steps`, `--seed`, `--memory auto|gpu|offload|sequential|cpu`.
+- `generate`, `submit`: `--enrichir` (or `--enhance`) rewrites the prompt first with the FLUX 3 prompt upsampler; `upsample` only prints the rewritten prompt (`--image ref.png` for an edit).
 - `--quant` forces a format, for example `--quant transformer=fp8dyn,text_encoder=cpu`.
 - `serve`: `--no-encode-lane` turns off parallel encoding.
 
@@ -610,7 +648,7 @@ Or in the JSON configuration of another client:
 
 | Tool | What it does |
 |---|---|
-| `generate_image` | image(s) from a prompt: size, seed, variants, up to 4 reference images (editing, consistent characters), LoRA, text encoder (`text_encoder`, automatic by default), `transparent` (PNG with alpha, for sprites and icons), upscaling |
+| `generate_image` | image(s) from a prompt: size, seed, variants, up to 4 reference images (editing, consistent characters), LoRA, text encoder (`text_encoder`, automatic by default), `enhance_prompt` (FLUX 3 prompt upsampler; the rewritten prompt comes back as `enhanced_prompt`), `transparent` (PNG with alpha, for sprites and icons), upscaling |
 | `process_image` | background removal and/or upscaling of an existing image |
 | `image_to_3d` | textured GLB from an image, with up to 3 extra views |
 | `text_to_3d` | an image of an object from a prompt, then its GLB |
@@ -661,5 +699,6 @@ The models it downloads have their own licenses:
 - SAM 3D Body: Meta's SAM License. Fresque includes a reimplementation (`src/fresque/body/sam3d.py`) with the license text (`src/fresque/body/LICENSE-SAM.txt`);
 - MHR body model: Apache 2.0, code adapted in `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`);
 - TRELLIS.2: MIT (Microsoft). Its model code is included in `src/fresque/trellis2/` (`LICENSE-TRELLIS.txt`);
+- FLUX 3 Image Klein prompt upsampler (Black Forest Labs, Qwen3.5 9B base): Apache 2.0. Its `system_prompts.json` file is included unchanged (`src/fresque/pipelines/pup_system_prompts.json`); GGUF builds such as AtomicChat's "Uncensored" one are third-party modifications;
 - DINOv3: Meta's DINOv3 License;
 - super-resolution networks (not downloaded, you add them yourself): RealESRGAN_x4plus under BSD-3-Clause, 4x-UltraSharp under CC BY-NC-SA 4.0 (no commercial use), 4x_Nickelback under GPL-3.0. Fresque includes its own rewrite of the RRDBNet (ESRGAN) architecture.

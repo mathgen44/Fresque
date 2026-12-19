@@ -132,6 +132,51 @@ def read(path: Path) -> tuple[dict, dict]:
     return meta, tensors
 
 
+def string_arrays(path: Path, keys: tuple[str, ...]) -> dict[str, list]:
+    """Tableaux de métadonnées que `read` ne garde pas (vocabulaire, fusions BPE, types
+    des jetons) : clé → liste. Relit l'en-tête jusqu'à la dernière clé demandée."""
+    wanted, out = set(keys), {}
+    with open(path, "rb") as f:
+        if f.read(4) != MAGIC:
+            raise ValueError("ce n'est pas un fichier GGUF")
+        r = _Reader(f)
+        r.unpack("<I", 4)
+        r.unpack("<Q", 8)
+        n_kv = r.unpack("<Q", 8)
+        for _ in range(n_kv):
+            if wanted <= out.keys():
+                break
+            name, kind = r.string(), r.unpack("<I", 4)
+            if name not in wanted or kind != _ARRAY:
+                r.value(kind, keep=False)
+                continue
+            item, count = r.unpack("<I", 4), r.unpack("<Q", 8)
+            if item == _STRING:
+                out[name] = [r.string() for _ in range(count)]
+            elif item in _SCALARS:
+                fmt, size = _SCALARS[item]
+                out[name] = list(struct.unpack(f"<{count}{fmt[1]}", f.read(size * count)))
+            else:
+                raise ValueError(f"tableau GGUF {name} : type {item} non pris en charge")
+    return out
+
+
+def tensor_values(path: Path, names=None):
+    """Tenseurs GGUF en float32 (numpy), sous leurs noms llama.cpp, un à la fois : itère
+    sur (nom, tableau) ; `names` limite la lecture."""
+    _, tensors = read(path)
+    data = np.memmap(path, dtype=np.uint8, mode="r")
+    try:
+        for name, info in tensors.items():
+            if names is not None and name not in names:
+                continue
+            numel = int(np.prod(info["shape"])) if info["shape"] else 1
+            raw = np.asarray(data[info["offset"]:info["offset"] + info["nbytes"]])
+            yield name, dequantize(raw, info["type"], numel).reshape(info["shape"])
+    finally:
+        del data
+
+
 def header(path: Path) -> dict:
     """En-tête à la façon de safetensors (noms Hugging Face, `dtype`, `shape`), pour la
     détection du catalogue. Le type GGUF est noté `GGUF_<type>`."""

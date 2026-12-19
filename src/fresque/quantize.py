@@ -12,19 +12,21 @@ from __future__ import annotations
 SKIP = ("lm_head",)
 
 
-def _skipped(fqn: str) -> bool:
-    return any(part in fqn for part in SKIP)
+def _skipped(fqn: str, skip: tuple[str, ...] = SKIP) -> bool:
+    return any(part in fqn for part in skip)
 
 
-def quantize_module(module, fmt: str, device: str = "cuda") -> None:
-    """Quantifie en place les couches linéaires de `module`, puis le place sur `device`."""
+def quantize_module(module, fmt: str, device: str = "cuda",
+                    skip: tuple[str, ...] = SKIP) -> None:
+    """Quantifie en place les couches linéaires de `module`, puis le place sur `device`.
+    `skip` : morceaux de noms des couches laissées en BF16."""
     from torch import nn
 
     if fmt == "bf16":
         module.to(device)
         return
     if fmt == "nf4":
-        _to_nf4(module, device)
+        _to_nf4(module, device, skip=skip)
     else:
         import torchao.quantization as q
 
@@ -39,20 +41,20 @@ def quantize_module(module, fmt: str, device: str = "cuda") -> None:
         q.quantize_(
             module,
             config,
-            filter_fn=lambda m, fqn: isinstance(m, nn.Linear) and not _skipped(fqn),
+            filter_fn=lambda m, fqn: isinstance(m, nn.Linear) and not _skipped(fqn, skip),
             device=device,
         )
     module.to(device)  # couches non linéaires (normes, embeddings)
 
 
-def _to_nf4(module, device: str, prefix: str = "") -> None:
+def _to_nf4(module, device: str, prefix: str = "", skip: tuple[str, ...] = SKIP) -> None:
     import bitsandbytes as bnb
     import torch
     from torch import nn
 
     for name, child in module.named_children():
         fqn = f"{prefix}.{name}" if prefix else name
-        if isinstance(child, nn.Linear) and not _skipped(fqn):
+        if isinstance(child, nn.Linear) and not _skipped(fqn, skip):
             layer = bnb.nn.Linear4bit(
                 child.in_features, child.out_features, bias=child.bias is not None,
                 compute_dtype=torch.bfloat16, quant_type="nf4",
@@ -64,4 +66,4 @@ def _to_nf4(module, device: str, prefix: str = "") -> None:
                 layer.bias = nn.Parameter(child.bias.data, requires_grad=False)
             setattr(module, name, layer.to(device))
         else:
-            _to_nf4(child, device, fqn)
+            _to_nf4(child, device, fqn, skip)

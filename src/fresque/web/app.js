@@ -558,6 +558,42 @@
     if (y > node.size[1]) { node.size[1] = y; node.setDirtyCanvas(true, true); }
   }
 
+  /** Prompt réécrit par le pup (option « enrichir le prompt »), sous les réglages. */
+  function drawEnhanced(node, ctx) {
+    const texts = (node.fstatus && node.fstatus.texts) || [];
+    const on = node.fwidgets && node.fwidgets.enrichir && node.fwidgets.enrichir.value;
+    const last = node.widgets && node.widgets[node.widgets.length - 1];
+    if ((!texts.length && !on) || !last || last.last_y == null) return;
+    let y = last.last_y + LiteGraph.NODE_WIDGET_HEIGHT + 18;
+    const width = node.size[0] - 16;
+    ctx.font = "12px system-ui, sans-serif";
+    if (!texts.length) {
+      ctx.fillStyle = "#8a909c";
+      const running = node.fstatus && node.fstatus.state === "running";
+      y = wrapText(ctx, running ? "réécriture du prompt par le pup…"
+        : "le prompt réécrit par le pup apparaîtra ici", 8, y, width, 16);
+    } else {
+      ctx.fillStyle = "#90caf9";
+      ctx.fillText(texts.length > 1 ? `prompt enrichi (dernier de ${texts.length}) :`
+        : "prompt enrichi :", 8, y);
+      y += 18;
+      ctx.fillStyle = "#e6e6e6";
+      // Les 16 premières lignes ; le texte entier est dans la galerie (métadonnées).
+      const lines = [];
+      let line = "";
+      for (const word of texts[texts.length - 1].split(/\s+/)) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width > width && line) { lines.push(line); line = word; }
+        else line = test;
+      }
+      if (line) lines.push(line);
+      const shown = lines.slice(0, 16);
+      if (lines.length > shown.length) shown[shown.length - 1] += " …";
+      for (const l of shown) { ctx.fillText(l, 8, y); y += 16; }
+    }
+    if (y > node.size[1]) { node.size[1] = y; node.setDirtyCanvas(true, true); }
+  }
+
   /** Aperçu en direct du Débruitage, sous ses réglages. */
   function drawDenoisePreview(node, ctx) {
     const last = node.widgets && node.widgets[node.widgets.length - 1];
@@ -601,6 +637,7 @@
     if (isDenoiseNode(this.fspec)) return drawDenoisePreview(this, ctx);
     if (isBatchNode(this.fspec)) return drawBatch(this, ctx);
     if (this.fspec.type === "ImageFormat") return drawFormat(this, ctx);
+    if (this.fspec.type === "EncodePrompt") return drawEnhanced(this, ctx);
     const intermediate = !this.fspec.terminal && !upload;
     if (intermediate && !(this.fimages && this.fimages.length)) return;
     const top = (this.widgets ? this.widgets.length : 0) * (LiteGraph.NODE_WIDGET_HEIGHT + 4) + 16;
@@ -1622,7 +1659,7 @@
     detail.appendChild(img);
     const dl = document.createElement("dl");
     const rows = [
-      ["Prompt", p.prompt], ["Modèle", p.model],
+      ["Prompt", p.prompt], ["Prompt enrichi", p.enhanced_prompt], ["Modèle", p.model],
       ["Encodeur", p.text_encoder || (p.text_encoder_file
         ? `automatique (${p.text_encoder_file})` : null)],
       ["Graine", p.seed],
@@ -1638,7 +1675,7 @@
       dt.textContent = label;
       const dd = document.createElement("dd");
       dd.textContent = value;
-      if (label === "Prompt") dd.className = "prompt";
+      if (label.startsWith("Prompt")) dd.className = "prompt";
       dl.append(dt, dd);
     }
     detail.appendChild(dl);
@@ -1670,6 +1707,16 @@
         }
       });
     }
+    if (p.enhanced_prompt) {
+      action("Copier le prompt enrichi", async () => {
+        try {
+          await navigator.clipboard.writeText(p.enhanced_prompt);
+          toast("Prompt enrichi copié");
+        } catch (_) {
+          toast("Copie impossible dans ce navigateur", true);
+        }
+      });
+    }
     detail.appendChild(actions);
   }
 
@@ -1682,6 +1729,8 @@
     setWidget(model, "encodeur", p.text_encoder || "automatique");
     syncChoices(model, false);
     setWidget(findNode("EncodePrompt"), "prompt", p.prompt);
+    // Prompt d'origine, enrichi de nouveau (glouton : même réécriture qu'alors).
+    setWidget(findNode("EncodePrompt"), "enrichir", !!p.enhance_prompt);
     const denoise = findNode("Denoise");
     setWidget(denoise, "largeur", p.width);
     setWidget(denoise, "hauteur", p.height);

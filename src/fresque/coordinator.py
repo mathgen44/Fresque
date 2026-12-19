@@ -65,6 +65,17 @@ DEFAULT_ESTIMATES = {StepKind.ENCODE: 2.0, StepKind.DENOISE: 5.0, StepKind.DECOD
 TRANSFER_S = 0.2
 
 
+def safetensors_metadata(data: bytes) -> dict:
+    """Métadonnées (`__metadata__`) d'un safetensors en mémoire, sans PyTorch."""
+    import struct
+
+    try:
+        (length,) = struct.unpack("<Q", data[:8])
+        return json.loads(data[8:8 + length]).get("__metadata__") or {}
+    except (struct.error, ValueError, AttributeError):
+        return {}
+
+
 @dataclass
 class Task:
     id: str
@@ -212,6 +223,8 @@ class Coordinator:
 
     def submit(self, request: GenerateRequest) -> Job:
         self.check_text_encoder(request)
+        if request.enhanced_prompt is not None:  # rempli par Fresque, pas par le client
+            request = request.model_copy(update={"enhanced_prompt": None})
         job_id = uuid.uuid4().hex[:12]
         tasks = [Task(f"{job_id}-{k.value}", job_id, k) for k in job_steps(request)]
         job = Job(job_id, request, tasks, created_at=self.clock())
@@ -492,6 +505,12 @@ class Coordinator:
             job.files[task.kind] = self._save_image(job, data, job.request.keep[task.kind])
         elif task.kind == StepKind.ANALYZE:
             job.analysis = analysis
+        if task.kind == StepKind.ENCODE and job.request.enhance_prompt:
+            # Prompt réécrit par le pup, joint aux embeddings : les étapes suivantes le
+            # reçoivent avec la demande (métadonnées de l'image, éditeur, API).
+            enhanced = safetensors_metadata(data).get("enhanced_prompt")
+            if enhanced:
+                job.request = job.request.model_copy(update={"enhanced_prompt": enhanced})
         index = job.tasks.index(task)
         if index + 1 < len(job.tasks):
             nxt = job.tasks[index + 1]

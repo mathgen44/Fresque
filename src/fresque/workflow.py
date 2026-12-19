@@ -155,6 +155,8 @@ class NodeStatus(BaseModel):
     preview: str | None = None  # aperçu de l'image en cours (nœud Débruitage)
     analyses: list[dict] = Field(default_factory=list)  # analyses des visages terminées
     models: list[str] = Field(default_factory=list)  # modèles 3D terminés (GLB)
+    # Prompts réécrits par le pup (nœud « Encodage du prompt », option « enrichir »).
+    texts: list[str] = Field(default_factory=list)
 
 
 class RunView(BaseModel):
@@ -604,6 +606,9 @@ class Runs:
                                 1.0 if task.state == State.DONE else task.progress)
                     if kind == StepKind.ANALYZE and job.analysis is not None:
                         st.analyses.append(job.analysis)
+                    if (kind == StepKind.ENCODE and job.request.enhanced_prompt
+                            and job.request.enhanced_prompt not in st.texts):
+                        st.texts.append(job.request.enhanced_prompt)
             # Aperçu du débruitage en cours, affiché dans le nœud Débruitage qui le
             # produit (chaque Débruitage d'une chaîne montre le sien).
             denoise_node = out.step_nodes.get(StepKind.DENOISE)

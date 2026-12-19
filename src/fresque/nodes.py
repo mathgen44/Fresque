@@ -283,6 +283,8 @@ class Conditioning:
     references: tuple[Reference, ...] = ()
     identity: Identity | None = None  # visage à reprendre (nœud « Identité du visage »)
     morphology: Morphology | None = None  # corps à reprendre (nœud « Morphologie »)
+    # Prompt réécrit d'abord par le « prompt upsampler » de FLUX 3 (option du nœud).
+    enhance: bool = False
 
 
 @dataclass(frozen=True)
@@ -529,16 +531,23 @@ def reference_size(ref: Reference) -> tuple[int, int]:
 
 
 @node("EncodePrompt", title="Encodage du prompt", category="Génération",
-      description="Transforme le texte en conditionnement (encodeur de texte).",
+      description="Transforme le texte en conditionnement (encodeur de texte). « Enrichir "
+                  "le prompt » : le « prompt upsampler » de FLUX 3 (pup) réécrit d'abord la "
+                  "demande en une légende détaillée, en anglais, celle que FLUX 3 attend ; "
+                  "avec des images de référence (édition), il les regarde pour décrire "
+                  "l'image voulue. Le prompt réécrit s'affiche ici et reste dans les "
+                  "métadonnées de l'image. Compter ~30 s au premier usage, puis ~10 à 20 s "
+                  "par prompt (une série d'images du même prompt ne le refait pas).",
       inputs={"modele": (MODEL, "modèle")},
       outputs={"conditionnement": (CONDITIONING, "conditionnement")},
       widgets=[Text("prompt", "prompt", "une fresque murale représentant un phare sous "
-                    "l'orage", multiline=True)],
+                    "l'orage", multiline=True),
+               Toggle("enrichir", "enrichir le prompt (FLUX 3)", False)],
       step=StepKind.ENCODE)
-def encode_prompt(_id, modele: Model, prompt: str):
+def encode_prompt(_id, modele: Model, prompt: str, enrichir: bool = False):
     if not prompt.strip():
         raise ValueError("le prompt est vide")
-    return {"conditionnement": Conditioning(modele, prompt, _id)}
+    return {"conditionnement": Conditioning(modele, prompt, _id, enhance=bool(enrichir))}
 
 
 @node("Denoise", title="Débruitage", category="Génération",
@@ -1071,7 +1080,7 @@ def image_output(image: Image, prefixe: str) -> Output:
                 n=len(refs) + 1 + (2 if morph else 0))
         for i in range(lat.count):
             requests.append(GenerateRequest(
-                prompt=text,
+                prompt=text, enhance_prompt=cond.enhance,
                 identity=None if ident is None else {
                     "reference": pick(ident.reference).image_id,
                     "strength": ident.strength, "close_up": ident.close_up},

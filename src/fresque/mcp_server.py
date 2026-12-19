@@ -234,6 +234,13 @@ def _image_params(required_prompt: bool) -> dict:
                        "description": "Up to 4 reference images (local file paths): "
                        "edit an image, keep a character or a style. The prompt then says "
                        "what to change or how to combine them."},
+        "enhance_prompt": {"type": "boolean", "default": False,
+                           "description": "Rewrite the prompt first with the FLUX 3 prompt "
+                           "upsampler (a detailed English caption, the kind FLUX 3 was "
+                           "trained on; with references, it looks at them to describe the "
+                           "edited image). Best with FLUX 3 models and short requests. "
+                           "Adds ~10–20 s (~30 s more the first time). The rewritten "
+                           "prompt is returned as enhanced_prompt."},
         "loras": {"type": "array", "maxItems": 8, "description": "LoRA to apply (see "
                   "fresque_status), e.g. a style LoRA for a consistent look.",
                   "items": {"type": "object", "required": ["name"], "properties": {
@@ -399,6 +406,8 @@ class Tools:
             req["images"] = [self.f.upload(p) for p in a["references"]]
         if a.get("loras"):
             req["loras"] = a["loras"]
+        if a.get("enhance_prompt"):
+            req["enhance_prompt"] = True
         return req
 
     @staticmethod
@@ -448,6 +457,8 @@ class Tools:
     def _collect_job(self, job: dict, a: dict, index: int = 0, count: int = 1):
         info: dict[str, Any] = {"id": job["id"], "state": job["state"],
                                 "seed": job["request"].get("seed")}
+        if job["request"].get("enhanced_prompt"):
+            info["enhanced_prompt"] = job["request"]["enhanced_prompt"]
         if job["state"] not in FINISHED:
             self._pending(info)
             return info, []

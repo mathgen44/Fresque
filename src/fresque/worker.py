@@ -62,10 +62,10 @@ class Engine(Protocol):
 # --- Sérialisation des tenseurs ------------------------------------------------------
 
 
-def tensor_to_bytes(tensor) -> bytes:
+def tensor_to_bytes(tensor, metadata: dict[str, str] | None = None) -> bytes:
     from safetensors.torch import save
 
-    return save({"t": tensor.detach().to("cpu").contiguous()})
+    return save({"t": tensor.detach().to("cpu").contiguous()}, metadata=metadata)
 
 
 def bytes_to_tensor(data: bytes):
@@ -216,6 +216,34 @@ def default_trellis(roots):
                     device="cuda" if torch.cuda.is_available() else "cpu")
 
 
+UPSAMPLER_KEEP_S = 600  # pup gardé en RAM entre deux enrichissements (rechargé en ~30 s)
+UPSAMPLER_CACHE = 64  # prompts enrichis gardés (une série d'images ne le refait pas)
+MISSING_UPSAMPLER = (
+    "« enrichir le prompt » : prompt upsampler de FLUX 3 introuvable. Placer le GGUF "
+    "Qwen3.5 du pup (ex. FLUX-3-Image-Klein-pup-…-Q8_0.gguf) et sa vision "
+    "(mmproj-…-F16.gguf) dans models/prompt_upsamplers/ (ou text_encoders/).")
+
+
+class UpsamplerError(ValueError):
+    """Enrichissement du prompt impossible sur ce worker (pup absent ou incomplet)."""
+
+
+def default_upsampler(roots, quant_cache_dir=None):
+    """Pup trouvé dans `roots` (dossiers de modèles), quantifié en NF4 (~7 Go de VRAM
+    pendant la réécriture), mis en cache dans `quant_cache_dir`."""
+    import torch
+
+    from fresque import catalog
+    from fresque.pipelines.pup import PromptUpsampler
+
+    found = catalog.scan(list(roots)).upsampler
+    if found is None:
+        raise UpsamplerError(MISSING_UPSAMPLER)
+    return PromptUpsampler(found.path, found.vision, fmt="nf4",
+                           quant_cache_dir=quant_cache_dir,
+                           device="cuda" if torch.cuda.is_available() else "cpu")
+
+
 UPSCALE_VRAM_MIB = 2500  # VRAM libre voulue pour la super-résolution (tuiles de 512 px)
 MISSING_UPSCALER = (
     "« Agrandissement » : aucun modèle de super-résolution. Placer un modèle ESRGAN ×4 "
@@ -248,6 +276,7 @@ class Worker:
         remover_factory=None,
         body_factory=None,
         mesh3d_factory=None,
+        upsampler_factory=None,
         upscalers_provider=None,
         loras_provider=None,
         sampler=None,
@@ -268,7 +297,8 @@ class Worker:
         `analyzer_factory()` : crée l'analyseur de visages (étape « analyze »), au
         premier besoin ; `remover_factory()` de même pour le détourage (« matte »),
         `body_factory()` pour l'estimation du corps (nœud « Morphologie »),
-        `mesh3d_factory()` pour TRELLIS.2 (image → modèle 3D, nœud « Image vers 3D »).
+        `mesh3d_factory()` pour TRELLIS.2 (image → modèle 3D, nœud « Image vers 3D »),
+        `upsampler_factory()` pour le pup de FLUX 3 (option « enrichir le prompt »).
         `upscalers_provider()` : {nom: chemin} des réseaux de super-résolution présents
         (nœud « Agrandissement »).
         `loras_provider()` : {nom: chemin} des LoRA présents, relu
@@ -290,6 +320,13 @@ class Worker:
         self.mesh3d_factory = mesh3d_factory or (leader.mesh3d_factory if leader else None)
         self._trellis = None  # TRELLIS.2 ; celui du leader s'il y en a un (`_mesh3d_pipe`)
         self._trellis_used = 0.0  # fin de la dernière tâche 3D (libération après un délai)
+        self.upsampler_factory = upsampler_factory or (
+            leader.upsampler_factory if leader else None)
+        self._upsampler = None  # pup ; celui du leader s'il y en a un (`_upsampler_model`)
+        self._upsampler_used = 0.0
+        # Prompts déjà enrichis (prompt, références, taille) → prompt réécrit.
+        self._enhanced: OrderedDict[tuple, str] = (
+            leader._enhanced if leader else OrderedDict())
         self.upscalers_provider = upscalers_provider or (
             leader.upscalers_provider if leader else None)
         self._upscaler = None  # réseau de super-résolution chargé (le dernier utilisé)
@@ -452,6 +489,7 @@ class Worker:
             self._release_if_pending()
         if self.leader is None:
             self._drop_idle_trellis()
+            self._drop_idle_upsampler()
         models_changed = self._refresh_models(force=rescanned is not None)
         if rescanned is not None:
             models_changed = True  # listes envoyées même inchangées : réponse à la demande
@@ -648,7 +686,9 @@ class Worker:
                 if self._needs_switch(model, encoder):  # changé entre-temps par une autre voie
                     continue
                 self._sync_model()
-                on_cpu = task.kind == StepKind.ENCODE and encodes_on_cpu(self.engine)
+                # L'enrichissement du prompt passe toujours par le GPU.
+                on_cpu = (task.kind == StepKind.ENCODE and encodes_on_cpu(self.engine)
+                          and not task.request.enhance_prompt)
                 with contextlib.nullcontext() if on_cpu else self._exec_lock:
                     self.executing = True
                     try:
@@ -674,7 +714,12 @@ class Worker:
             self._require_flux2("Détail du visage")
             return self._face_detail(task, timings)
         if task.kind == StepKind.ENCODE:
-            return tensor_to_bytes(self.engine.encode(req.prompt, timings))
+            if not req.enhance_prompt:
+                return tensor_to_bytes(self.engine.encode(req.prompt, timings))
+            # Prompt réécrit par le pup, joint aux embeddings pour le coordinateur.
+            enhanced = self._enhance(req)
+            return tensor_to_bytes(self.engine.encode(enhanced, timings),
+                                   {"enhanced_prompt": enhanced})
         if task.kind == StepKind.DENOISE:
             embeds = bytes_to_tensor(self._input(task))
             kwargs = {"images": [self._reference(i) for i in req.images]} if req.images else {}
@@ -828,6 +873,70 @@ class Worker:
                 self._trellis = None
             gc.collect()
             log.info("TRELLIS.2 libéré de la mémoire (inutilisé depuis %d s)", MESH3D_KEEP_S)
+        finally:
+            self._exec_lock.release()
+
+    def _upsampler_model(self):
+        """Pup de FLUX 3, créé au premier besoin et partagé par les voies de la machine."""
+        owner = self.leader or self
+        with owner._shared_lock:
+            if owner._upsampler is None:
+                if self.upsampler_factory is None:
+                    from pathlib import Path
+
+                    self.upsampler_factory = lambda: default_upsampler(
+                        [Path("models")], Path("cache") / "quantized")
+                owner._upsampler = self.upsampler_factory()
+                log.info("pup chargé en %.1f s (%s)", getattr(owner._upsampler, "load_s", 0),
+                         "cache" if getattr(owner._upsampler, "from_cache", False)
+                         else "conversion du GGUF")
+            return owner._upsampler
+
+    def _enhance(self, req) -> str:
+        """Prompt réécrit par le pup : légende détaillée, en mode édition s'il y a des
+        références. Le moteur de génération rend d'abord sa VRAM ; le pup repart en RAM
+        juste après (FLUX 3 retrouve toute la carte)."""
+        size = (req.width, req.height) if not req.images else (None, None)
+        key = (req.prompt, tuple(req.images), *size)
+        owner = self.leader or self
+        with owner._shared_lock:
+            if key in self._enhanced:
+                self._enhanced.move_to_end(key)
+                return self._enhanced[key]
+        images = [self._reference(i) for i in req.images]
+        # VRAM rendue d'abord : le premier chargement place aussitôt le pup sur le GPU
+        # (sinon pic mesuré à 15,6 Go sur 16 avec FLUX 3 encore en place).
+        if self.engine is not None:
+            self.engine.release_vram()
+        upsampler = self._upsampler_model()
+        t0 = time.perf_counter()
+        try:
+            text = upsampler(req.prompt, images, width=size[0], height=size[1])
+        finally:
+            upsampler.offload()
+            owner._upsampler_used = time.monotonic()
+        stats = getattr(upsampler, "last_stats", {})
+        log.info("prompt enrichi en %.1f s (%s jetons produits, mode %s)",
+                 time.perf_counter() - t0, stats.get("new_tokens", "?"),
+                 "i2i" if images else "t2i")
+        with owner._shared_lock:
+            self._enhanced[key] = text
+            while len(self._enhanced) > UPSAMPLER_CACHE:
+                self._enhanced.popitem(last=False)
+        return text
+
+    def _drop_idle_upsampler(self) -> None:
+        """Le pup (~7 Go de RAM en NF4) est libéré après `UPSAMPLER_KEEP_S` sans usage."""
+        if self._upsampler is None or \
+                time.monotonic() - self._upsampler_used < UPSAMPLER_KEEP_S:
+            return
+        if not self._exec_lock.acquire(blocking=False):
+            return
+        try:
+            with self._shared_lock:
+                self._upsampler = None
+            gc.collect()
+            log.info("pup libéré de la mémoire (inutilisé depuis %d s)", UPSAMPLER_KEEP_S)
         finally:
             self._exec_lock.release()
 
@@ -1117,7 +1226,8 @@ class Worker:
             # avec FLUX 3 : inutile de réessayer.
             failure = TaskFailure(error=f"{type(exc).__name__}: {exc}",
                                   retryable=not isinstance(
-                                      exc, (LoraError, Flux2OnlyError, TextEncoderError)))
+                                      exc, (LoraError, Flux2OnlyError, TextEncoderError,
+                                            UpsamplerError)))
             self.http.post(self._url(f"/tasks/{task.task_id}/fail"),
                            params={"worker": self.reg.name}, json=failure.model_dump())
             return True

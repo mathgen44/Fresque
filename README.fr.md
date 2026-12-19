@@ -22,6 +22,7 @@ Les workflows s'assemblent dans un éditeur de nœuds, dans le navigateur. Fresq
 - **Charge des machines en direct** : CPU, RAM, GPU et VRAM de chaque machine, avec un court historique, mis à jour pendant la génération.
 - **Débruitages en chaîne** : générer plusieurs images, chacune avec son modèle et ses LoRA, puis les passer en références à un autre débruitage qui les assemble ou les retouche ; le nœud **Aperçu de l'image** montre les images intermédiaires sans les enregistrer.
 - **FLUX 3 Image Klein** : débruitage (texte vers image, édition, références) et raffinage de l'Agrandissement ; les nœuds propres à FLUX.2 portent la mention **(FLUX.2)** dans leur titre.
+- **Enrichissement du prompt** (« prompt upsampler » de FLUX 3) : une demande courte, en français ou en anglais, est d'abord réécrite en la légende détaillée, en anglais, sur laquelle FLUX 3 a été entraîné ; pour une édition, il regarde les images de référence. Il tourne à partir des fichiers GGUF de llama.cpp, quantifié en NF4 (~7 Go de VRAM, rendus avant le débruitage).
 - **Format d'image** : des dimensions prêtes pour FLUX.2 et FLUX 3 Klein (carré, horizontal, vertical ; 1:1 à 21:9), à relier au Débruitage.
 - **Composition multi-sujets** et **essayage virtuel** : des nœuds prêts à l'emploi qui numérotent vos images dans le prompt à votre place.
 - **LoRA** :
@@ -129,6 +130,7 @@ models/
   vae/                facultatif (le VAE de FLUX.2 est utilisé par défaut)
   loras/              fichiers LoRA, sous-dossiers permis
   upscale_models/     réseaux de super-résolution ESRGAN (.pth, .safetensors)
+  prompt_upsamplers/  « prompt upsampler » de FLUX 3 (GGUF) et sa vision (mmproj), facultatif
 ```
 
 Fresque reconnaît chaque fichier à son contenu :
@@ -216,6 +218,40 @@ Avant cette correction, la référence était réduite à 1 Mpx alors que la sor
 
 Vitesse : le FP8 dynamique (choisi d'office) est un peu plus rapide que l'INT8 poids seuls (6,6 s contre 7,0 s de débruitage), pour une qualité égale. Le BF16 ne tient pas dans 16 Go avec une référence. torch.compile demande Triton, absent sous Windows. Le NVFP4 demande un autre fichier de poids. Les gains annoncés par NVIDIA (Cache-DiT, attention FP8, CUDA Graphs) passent par TensorRT-LLM, que Fresque n'utilise pas.
 
+#### Enrichir le prompt (« prompt upsampler » de FLUX 3)
+
+FLUX 3 a été entraîné sur des légendes longues et précises. Le **prompt upsampler** de Black Forest Labs (« pup », un Qwen3.5 9B avec une tour de vision) transforme une demande courte en une telle légende : il précise ce qui était laissé ouvert (cadrage, lumière, matières, quelques détails ordinaires) sans changer ce qui était demandé. Pour une édition, il regarde les images de référence et décrit l'image à produire. Fresque le fait tourner à partir de deux fichiers GGUF de llama.cpp, sans le modèle BF16 officiel de 18,8 Go :
+
+- le modèle de texte, d'architecture `qwen35` (ex. `FLUX-3-Image-Klein-pup-Uncensored-Q8_0.gguf`) ;
+- sa vision, un fichier `mmproj` (ex. `mmproj-FLUX-3-Image-Klein-pup-Uncensored-F16.gguf`), nécessaire seulement pour les éditions.
+
+Déposez-les dans `models/prompt_upsamplers/`, ou laissez-les dans `text_encoders/` ou `diffusion_models/` : `fresque models` les liste sous « Enrichissement du prompt ». Formats : ceux des encodeurs de texte GGUF ci-dessus.
+
+**Utilisation :** cochez **enrichir le prompt** sur le nœud **Encodage du prompt** (désactivé par défaut). Le mode est choisi automatiquement : édition (`i2i`) quand le Débruitage a des images de référence, texte vers image (`t2i`) sinon, avec le format de l'image transmis au pup. Le prompt réécrit s'affiche dans le nœud, il est enregistré dans les métadonnées de l'image (`enhanced_prompt`, à côté du `prompt` d'origine), affiché et copiable dans la galerie ; « Réutiliser les paramètres » recoche l'option (décodage glouton : la même demande donne la même réécriture). En ligne de commande : `--enrichir` ; par l'API : `"enhance_prompt": true` ; en MCP : `enhance_prompt` sur `generate_image`.
+
+**Fonctionnement :** réglages de BFL (`src/flux3/pup.py`) : leurs invites système (`system_prompts.json`, inclus), décodage glouton, `enable_thinking=False`, 3 584 jetons au plus, pénalité de présence 1,5 en texte vers image ; références ramenées à 1 Mpx (une seule), 724² (deux) ou 512² (plus), multiples de 32. Le pup est quantifié en NF4 (mis en cache dans `cache/quantized`, 6,6 Go), FLUX rend sa VRAM avant qu'il tourne, et il repart en RAM juste après : FLUX 3 retrouve toute la carte. Il est libéré de la RAM après 10 minutes sans usage. Une série d'images du même prompt ne le réécrit qu'une fois.
+
+La conversion inverse celle de llama.cpp (`conversion/qwen.py`) : normes RMS centrées sur zéro (llama.cpp ajoute 1), `ssm_a` = −exp(A_log), têtes de valeur du « gated delta net » remises dans l'ordre groupé, patch Conv3d de la vision reconstitué à partir de ses deux moitiés. Un test unitaire la vérifie sur un Qwen3.5 miniature (mêmes poids, mêmes sorties).
+
+Mesures sur une RTX 5070 Ti (16 Go), GGUF Q8_0 + mmproj F16, modèle de texte en NF4, FLUX 3 Image Klein int8-convrot, 16 étapes :
+
+| | |
+|---|---|
+| Premier chargement (conversion du GGUF + cache NF4 écrit) | 76 s |
+| Chargements suivants (depuis `cache/quantized`, 6,6 Go) | ~30 s |
+| Réécriture (176 à 345 jetons, ~20 jetons/s) | 10 à 22 s |
+| VRAM du pup (texte NF4, vision bf16) | 6,7 Go, pic 7,1 Go |
+| Pic de toute la carte pendant une génération | 10,5 Go (FLUX est libéré avant de charger le pup) |
+
+| Essai | Encodage sans / avec | Jetons produits |
+|---|---|---|
+| t2i 1024², « un phare sous l'orage » (chargement du pup compris) | 0,4 s / 47,5 s | 281 |
+| t2i 1024², une boulangère devant sa boutique | — / 24,6 s | 345 |
+| i2i 1024×768, « neige, nuit, guirlandes » | — / 19,4 s | 273 |
+| i2i 1024×768, « remplace la voiture par un vélo bleu » | — / 17,1 s | 233 |
+
+Le temps de débruitage ne change pas. Sans enrichissement, le phare sortait par temps calme ; avec, la légende commence par « Full-color outdoor photograph, square composition, showing a lighthouse beneath a storm at night… » et l'image a l'orage et les éclairs. Les éditions suivent mieux la demande (guirlandes colorées, vélo bleu à la place de la voiture).
+
 ## Utiliser l'éditeur
 
 Clic droit sur le fond pour ajouter un nœud. Glisser une sortie sur une entrée de même couleur pour les relier. Relâcher un lien dans le vide (tiré d'une sortie ou d'une entrée) ouvre la liste des nœuds compatibles : celui qu'on choisit est créé à cet endroit et relié. **▶ Lancer** (Ctrl+Entrée) exécute le workflow. Double-cliquer sur une image l'ouvre en grand.
@@ -252,7 +288,7 @@ Les images sont enregistrées dans `outputs/<date>/<préfixe>_<heure>_g<graine>_
 | LoRA (FLUX 3) | Pareil pour un LoRA FLUX 3 Image Klein |
 | Charger une image | Une image à utiliser comme référence |
 | Lot d'images | Plusieurs images ; la génération est refaite pour chacune |
-| Encodage du prompt | Prompt texte |
+| Encodage du prompt | Prompt texte ; option **enrichir le prompt** (« prompt upsampler » de FLUX 3, voir plus haut), le prompt réécrit s'affiche dans le nœud |
 | Composition multi-sujets | 1 à 4 sujets + description de la scène |
 | Essayage virtuel | Personne + 1 ou 2 vêtements, en image ou seulement décrits, + consignes |
 | Format d'image | Largeur et hauteur prêtes pour Klein (1:1, 5:4, 4:3, 3:2, 16:9, 2:1, 21:9, horizontal ou vertical ; ~1, ~0,5 ou ~2 Mpx) |
@@ -580,12 +616,14 @@ fresque.bat models             # modèles et LoRA trouvés
 fresque.bat generate "un phare sous l'orage, fresque murale" --runs 3
 fresque.bat image3d photo.png  # modèle 3D texturé (GLB)
 fresque.bat submit --count 4 "un phare sous l'orage"
+fresque.bat upsample "un chat sur un toit"  # prompt réécrit seulement (prompt upsampler FLUX 3)
 fresque.bat mcp                # serveur MCP pour un agent IA (voir plus bas)
 ```
 
 Options utiles :
 
 - `generate` : `--width/--height`, `--steps`, `--seed`, `--memory auto|gpu|offload|sequential|cpu`.
+- `generate`, `submit` : `--enrichir` (ou `--enhance`) réécrit d'abord le prompt avec le « prompt upsampler » de FLUX 3 ; `upsample` affiche seulement le prompt réécrit (`--image ref.png` pour une édition).
 - `--quant` impose un format, par exemple `--quant transformer=fp8dyn,text_encoder=cpu`.
 - `serve` : `--no-encode-lane` désactive l'encodage en parallèle.
 
@@ -607,7 +645,7 @@ Ou dans la configuration JSON d'un autre client :
 
 | Outil | Rôle |
 |---|---|
-| `generate_image` | image(s) depuis un prompt : taille, graine, variantes, jusqu'à 4 images de référence (retouche, personnages cohérents), LoRA, encodeur de texte (`text_encoder`, automatique par défaut), `transparent` (PNG avec transparence, pour les sprites et icônes), agrandissement |
+| `generate_image` | image(s) depuis un prompt : taille, graine, variantes, jusqu'à 4 images de référence (retouche, personnages cohérents), LoRA, encodeur de texte (`text_encoder`, automatique par défaut), `enhance_prompt` (« prompt upsampler » de FLUX 3 ; le prompt réécrit revient dans `enhanced_prompt`), `transparent` (PNG avec transparence, pour les sprites et icônes), agrandissement |
 | `process_image` | détourage et/ou agrandissement d'une image existante |
 | `image_to_3d` | GLB texturé depuis une image, avec jusqu'à 3 autres vues |
 | `text_to_3d` | l'image d'un objet depuis un prompt, puis son GLB |
@@ -658,5 +696,6 @@ Les modèles qu'il télécharge ont leur propre licence :
 - SAM 3D Body : SAM License de Meta. Fresque en inclut une réimplémentation (`src/fresque/body/sam3d.py`), avec le texte de la licence (`src/fresque/body/LICENSE-SAM.txt`) ;
 - modèle de corps MHR : Apache 2.0, code repris dans `src/fresque/body/mhr.py` (`LICENSE-MHR.txt`) ;
 - TRELLIS.2 : MIT (Microsoft). Son code de modèles est inclus dans `src/fresque/trellis2/` (`LICENSE-TRELLIS.txt`) ;
+- « prompt upsampler » de FLUX 3 Image Klein (Black Forest Labs, à partir de Qwen3.5 9B) : Apache 2.0. Son fichier `system_prompts.json` est inclus tel quel (`src/fresque/pipelines/pup_system_prompts.json`) ; les GGUF comme la version « Uncensored » d'AtomicChat sont des modifications de tiers ;
 - DINOv3 : DINOv3 License de Meta ;
 - réseaux de super-résolution (non téléchargés, à déposer soi-même) : RealESRGAN_x4plus en BSD-3-Clause, 4x-UltraSharp en CC BY-NC-SA 4.0 (pas d'usage commercial), 4x_Nickelback en GPL-3.0. Fresque inclut sa propre réécriture de l'architecture RRDBNet (ESRGAN).

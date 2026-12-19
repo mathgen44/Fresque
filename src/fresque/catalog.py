@@ -7,6 +7,9 @@ le dossier `models` d'une installation ComfyUI existante) :
   diffusion_models/ (ou unet/)   modèle de débruitage (FLUX.2 Klein, FLUX 3 Image Klein)
   text_encoders/ (ou clip/)      encodeur de texte (Qwen3, Qwen3-VL…)
   vae/                           VAE
+  prompt_upsamplers/             « prompt upsampler » de FLUX 3 (pup, GGUF de llama.cpp) et
+                                 sa vision (mmproj) ; aussi reconnu dans text_encoders/ et
+                                 diffusion_models/
 
 Chaque fichier est reconnu en lisant seulement son en-tête (noms et formes des
 tenseurs) : architecture, dimensions, format (original BFL, diffusers, FP8 de
@@ -39,7 +42,10 @@ SUBDIRS = {
     "text_encoder": ("text_encoders", "clip"),
     "vae": ("vae",),
 }
-EXTENSIONS = (".safetensors", ".sft", ".gguf")  # GGUF : encodeurs de texte seulement
+EXTENSIONS = (".safetensors", ".sft", ".gguf")  # GGUF : encodeurs de texte et pup seulement
+# Dossiers du « prompt upsampler » (pup) de FLUX 3 : le sien, puis ceux où on le dépose
+# souvent (le GGUF de texte à côté des modèles, sa vision à côté des encodeurs).
+UPSAMPLER_DIRS = ("prompt_upsamplers", "text_encoders", "clip", "diffusion_models", "unet")
 # Suffixes des métadonnées de quantification de ComfyUI : ignorés au chargement.
 QUANT_SUFFIXES = (".weight_scale", ".weight_scale_2", ".input_scale", ".comfy_quant",
                   ".scale_weight", ".scale_input", ".comfy_attention.config")
@@ -141,10 +147,32 @@ class ModelEntry:
 
 
 @dataclass
+class Upsampler:
+    """« Prompt upsampler » de FLUX 3 : GGUF Qwen3.5 (texte) et sa vision facultative."""
+
+    path: Path
+    vision: Path | None = None
+
+    @property
+    def name(self) -> str:
+        return self.path.stem
+
+    def describe(self) -> str:
+        if self.vision is None:
+            return f"{self.name} — texte → image seulement (vision mmproj absente)"
+        return f"{self.name} — vision {self.vision.stem} (texte → image et édition)"
+
+
+@dataclass
 class Catalog:
     entries: dict[str, ModelEntry] = field(default_factory=dict)
     files: list[ModelFile] = field(default_factory=list)
     ignored: list[tuple[Path, str]] = field(default_factory=list)  # fichier, raison
+    upsamplers: list[Upsampler] = field(default_factory=list)  # le premier sert par défaut
+
+    @property
+    def upsampler(self) -> Upsampler | None:
+        return self.upsamplers[0] if self.upsamplers else None
 
     def names(self) -> list[str]:
         return list(self.entries)
@@ -354,10 +382,74 @@ def _is_klein_repo(index: Path) -> bool:
         return False
 
 
+def _upsampler_part(path: Path) -> str | None:
+    """« text » ou « vision » pour un GGUF du pup, None sinon (ou illisible)."""
+    if path.suffix.lower() != ".gguf":
+        return None
+    from fresque.pipelines import pup
+
+    try:
+        if pup.is_text_model(path):
+            return "text"
+        if pup.is_vision_model(path):
+            return "vision"
+    except (OSError, ValueError, struct.error):
+        return None
+    return None
+
+
+def _scan_upsamplers(roots: list[Path], catalog: Catalog) -> set[Path]:
+    """Repère les pup (texte et vision) ; renvoie leurs fichiers, à ne pas inspecter
+    comme modèles ou encodeurs."""
+    texts, visions, seen = [], [], set()
+    for root in roots:
+        for sub in UPSAMPLER_DIRS:
+            for path in sorted((Path(root) / sub).rglob("*.gguf")):
+                if path in seen or not path.is_file():
+                    continue
+                seen.add(path)
+                part = _upsampler_part(path)
+                if part == "text":
+                    texts.append(path)
+                elif part == "vision":
+                    visions.append(path)
+    if not texts and not visions:
+        return set()
+    from fresque import gguf
+    from fresque.pipelines import pup
+
+    names, refused = set(), set()
+    for path in texts + visions:
+        if missing := gguf.unsupported(path):
+            refused.add(path)
+            catalog.ignored.append((path, f"pup GGUF de type {', '.join(missing)} non pris en "
+                                          f"charge (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K, "
+                                          f"Q6_K, F16, BF16 ou F32 attendus)"))
+    texts = [t for t in texts if t not in refused]
+    visions = [v for v in visions if v not in refused]
+    for path in texts:
+        if path.stem in names:  # même nom dans deux dossiers : le premier
+            continue
+        names.add(path.stem)
+        fits = [v for v in visions if pup.vision_fits(path, v)]
+        # Vision du même dossier d'abord, puis celle dont le nom partage le plus de mots.
+        words = set(re.split(r"[-_. ]+", path.stem.lower()))
+        fits.sort(key=lambda v: (v.parent != path.parent,
+                                 -len(words & set(re.split(r"[-_. ]+", v.stem.lower()))),
+                                 v.name))
+        catalog.upsamplers.append(Upsampler(path, fits[0] if fits else None))
+    used = {u.vision for u in catalog.upsamplers if u.vision}
+    for v in visions:
+        if v not in used:
+            catalog.ignored.append((v, "vision (mmproj) du pup sans modèle de texte compatible"))
+    return set(texts) | set(visions) | refused
+
+
 def scan(roots: list[Path]) -> Catalog:
     catalog = Catalog()
     by_kind: dict[str, list[ModelFile]] = {k: [] for k in SUBDIRS}
     seen: set[tuple[str, str]] = set()
+    upsampler_files = _scan_upsamplers(roots, catalog)
     for root in roots:
         root = Path(root)
         for repo, directory in _diffusers_repos(root).items():
@@ -366,6 +458,8 @@ def scan(roots: list[Path]) -> Catalog:
             for sub in subdirs:
                 for path in sorted((root / sub).rglob("*")):
                     if path.suffix.lower() not in EXTENSIONS or not path.is_file():
+                        continue
+                    if path in upsampler_files:
                         continue
                     if (kind, path.stem) in seen:  # même nom dans deux dossiers : le premier
                         continue

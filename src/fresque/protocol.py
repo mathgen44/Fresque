@@ -176,6 +176,12 @@ class Mesh3DSpec(BaseModel):
 
 class GenerateRequest(BaseModel):
     prompt: str = ""  # obligatoire, sauf pour traiter une image existante
+    # Prompt enrichi avant l'encodage par le « prompt upsampler » de FLUX 3 (pup) :
+    # légende détaillée en anglais, en mode édition s'il y a des images de référence.
+    enhance_prompt: bool = False
+    # Prompt réécrit par le pup (rempli par Fresque après l'encodage, jamais par le
+    # client) : c'est lui que le modèle a reçu ; `prompt` reste la demande d'origine.
+    enhanced_prompt: str | None = Field(None, max_length=60000)
     model: str = "black-forest-labs/FLUX.2-klein-4B"
     # Encodeur de texte (fichier de text_encoders/) ; None : choix automatique, le plus
     # fidèle des encodeurs compatibles avec le modèle.
@@ -226,6 +232,8 @@ class GenerateRequest(BaseModel):
     def _prompt_needed(self):
         if self.text_encoder == AUTO_TEXT_ENCODER:
             self.text_encoder = None
+        if not self.enhance_prompt:
+            self.enhanced_prompt = None
         if not self.source_image and not self.prompt:
             raise ValueError("le prompt est vide")
         if self.mesh3d and self.analyze_faces:

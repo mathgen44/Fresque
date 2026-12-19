@@ -44,14 +44,15 @@ def save(module, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def load_into(module, path: Path, fmt: str) -> None:
+def load_into(module, path: Path, fmt: str, skip: tuple[str, ...] | None = None) -> None:
     """Charge les poids quantifiés dans `module`, construit avec des paramètres vides
-    (`init_empty_weights(include_buffers=False)`)."""
+    (`init_empty_weights(include_buffers=False)`). `skip` : couches non quantifiées,
+    comme pour `quantize_module`."""
     import torch
 
     state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     if fmt == "nf4":
-        state = _load_nf4_layers(module, state)
+        state = _load_nf4_layers(module, state, skip)
     result = module.load_state_dict(state, assign=True, strict=False)
     if fmt != "nf4" and result.missing_keys:
         raise RuntimeError(f"cache incomplet {path.name} : {result.missing_keys[:5]}")
@@ -62,14 +63,14 @@ def load_into(module, path: Path, fmt: str) -> None:
         raise RuntimeError(f"paramètres non chargés depuis {path.name} : {leftover[:5]}")
 
 
-def _load_nf4_layers(module, state: dict) -> dict:
+def _load_nf4_layers(module, state: dict, skip: tuple[str, ...] | None = None) -> dict:
     """Recrée les couches Linear4bit à partir des poids compactés et de leurs
     métadonnées ; renvoie le reste du state_dict."""
     import bitsandbytes as bnb
 
-    from fresque.quantize import _to_nf4
+    from fresque.quantize import SKIP, _to_nf4
 
-    _to_nf4(module, "meta")
+    _to_nf4(module, "meta", skip=SKIP if skip is None else skip)
     rest = dict(state)
     for name, layer in module.named_modules():
         if not isinstance(layer, bnb.nn.Linear4bit):

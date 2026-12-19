@@ -49,7 +49,8 @@ class Gallery:
             rel = path.relative_to(self.root).as_posix()
             params = self.params(path)
             if words:
-                haystack = f"{rel} {(params or {}).get('prompt', '')}".lower()
+                p = params or {}
+                haystack = f"{rel} {p.get('prompt', '')} {p.get('enhanced_prompt') or ''}".lower()
                 if not all(w in haystack for w in words):
                     continue
             items.append({"path": rel, "url": f"/outputs/{rel}",

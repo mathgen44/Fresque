@@ -6,6 +6,7 @@
   worker       rejoint une application Fresque comme worker
   coordinator  coordinateur seul, sans calcul local
   submit       envoie des demandes à l'application et récupère les images
+  upsample     réécrit un prompt avec le « prompt upsampler » de FLUX 3 (pup)
 """
 
 from __future__ import annotations
@@ -35,13 +36,18 @@ def _cmd_models(args: argparse.Namespace) -> int:
     roots = model_roots(cfg)
     found = catalog.scan(roots)
     print("Dossiers : " + ", ".join(str(Path(r).resolve()) for r in roots))
-    print("  (déposer les fichiers dans diffusion_models/, text_encoders/, vae/ et loras/)\n")
+    print("  (déposer les fichiers dans diffusion_models/, text_encoders/, vae/, loras/ et "
+          "prompt_upsamplers/)\n")
     if found.entries:
         print("Modèles disponibles :")
         for entry in found.entries.values():
             print(f"  • {entry.describe()}")
     else:
         print("Aucun modèle disponible.")
+    if found.upsamplers:
+        print("\nEnrichissement du prompt (FLUX 3, « pup ») :")
+        for up in found.upsamplers:
+            print(f"  • {up.describe()}")
     loras = lora.scan(roots)
     usable = [f for f in loras.values() if f.problem is None]
     if usable:
@@ -147,14 +153,52 @@ def build_engine(args: argparse.Namespace, components: tuple[str, ...], model: s
     return cfg, profile, plan, engine
 
 
+def _upsample(args: argparse.Namespace, prompt: str, images=(), size=(None, None)) -> str:
+    """Prompt réécrit par le pup, qui est ensuite libéré (VRAM et RAM) avant FLUX."""
+    import gc
+
+    import torch
+
+    from fresque.worker import UpsamplerError, default_upsampler
+
+    cfg = load_config(args.config)
+    try:
+        upsampler = default_upsampler(model_roots(cfg), None if getattr(args, "no_cache", False)
+                                      else cfg.cache_path / "quantized")
+    except UpsamplerError as exc:
+        raise SystemExit(str(exc)) from None
+    text = upsampler(prompt, list(images), width=size[0], height=size[1])
+    stats = upsampler.last_stats
+    print(f"Prompt enrichi (pup : chargement {upsampler.load_s:.1f} s, réécriture "
+          f"{stats['generate_s']:.1f} s, {stats['new_tokens']} jetons, "
+          f"VRAM {upsampler.vram_mib} Mio) :\n{text}\n", file=sys.stderr)
+    del upsampler
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return text
+
+
+def _cmd_upsample(args: argparse.Namespace) -> int:
+    from PIL import Image
+
+    images = [Image.open(p) for p in args.image]
+    size = (None, None) if images else (args.width, args.height)
+    print(_upsample(args, args.prompt, images, size))
+    return 0
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     from PIL.PngImagePlugin import PngInfo
 
     from fresque.pipelines import flux2_klein
 
+    # Le pup passe avant le chargement du modèle : chacun a toute la VRAM pour lui.
+    prompt = _upsample(args, args.prompt, size=(args.width, args.height)) \
+        if args.enrichir else args.prompt
     cfg, _, plan, engine = build_engine(args, flux2_klein.COMPONENTS)
     res = engine.generate(
-        args.prompt, width=args.width, height=args.height, steps=args.steps,
+        prompt, width=args.width, height=args.height, steps=args.steps,
         guidance=args.guidance, seed=args.seed, runs=args.runs,
     )
 
@@ -167,6 +211,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         "guidance": args.guidance, "width": args.width, "height": args.height,
         "strategy": plan.strategy, "formats": plan.formats, "vae_tile": plan.vae_tile,
     }
+    if args.enrichir:
+        params |= {"enhance_prompt": True, "enhanced_prompt": prompt}
     for i, (image, t) in enumerate(zip(res.images, res.timings, strict=True)):
         seed = args.seed + i
         meta = PngInfo()
@@ -271,7 +317,13 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
     pendant que le GPU débruite)."""
     from fresque.protocol import StepKind, WorkerRegistration
     from fresque.upscale import find_models as find_upscalers
-    from fresque.worker import ROLE_COMPONENTS, GpuMonitor, Worker, default_trellis
+    from fresque.worker import (
+        ROLE_COMPONENTS,
+        GpuMonitor,
+        Worker,
+        default_trellis,
+        default_upsampler,
+    )
 
     roles = [StepKind(r) for r in args.roles.split(",")]
     # Seuls les composants des rôles tenus sont chargés et planifiés (le VAE reste
@@ -330,6 +382,8 @@ def _make_worker(args: argparse.Namespace, coordinator_url: str):
         remover_factory=lambda: _background_remover(cfg),
         body_factory=lambda remover: _body_estimator(cfg, remover),
         mesh3d_factory=lambda: default_trellis(model_roots(cfg)),
+        upsampler_factory=lambda: default_upsampler(model_roots(cfg),
+                                                    cfg.cache_path / "quantized"),
         upscalers_provider=lambda: find_upscalers(model_roots(cfg)),
         loras_provider=lambda: {n: f for n, f in lora.scan(model_roots(cfg)).items()
                                 if f.problem is None},
@@ -471,7 +525,7 @@ def _cmd_submit(args: argparse.Namespace) -> int:
                 prompt=prompts[i % len(prompts)], model=args.model,
                 text_encoder=args.text_encoder, width=args.width,
                 height=args.height, steps=args.steps, guidance=args.guidance,
-                seed=args.seed + i,
+                seed=args.seed + i, enhance_prompt=args.enrichir,
             )
             r = http.post(f"{API_PREFIX}/jobs", json=req.model_dump())
             r.raise_for_status()
@@ -496,6 +550,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
             path = out_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{job_id}.png"
             path.write_bytes(http.get(job.image_url).content)
             print(f"  {job_id} : {job.finished_at - job.created_at:.2f} s ({steps}) → {path}")
+            if job.request.enhanced_prompt:
+                print(f"    prompt enrichi : {job.request.enhanced_prompt}")
     total = time.perf_counter() - t0
     print(json.dumps({"images": args.count - failures, "failures": failures,
                       "total_s": round(total, 2),
@@ -534,6 +590,12 @@ def _add_generation_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--seed", type=int, default=0)
 
 
+def _add_enrich_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--enrichir", "--enhance", action="store_true",
+                   help="réécrire d'abord le prompt avec le « prompt upsampler » de FLUX 3 "
+                   "(pup, voir `fresque models`) : légende détaillée en anglais")
+
+
 def _add_engine_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--no-cache", action="store_true",
@@ -568,6 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("prompt")
     _add_generation_args(gen)
     gen.add_argument("--runs", type=int, default=1, help="nombre d'images (graines successives)")
+    _add_enrich_arg(gen)
     _add_engine_args(gen)
     gen.set_defaults(func=_cmd_generate)
 
@@ -635,8 +698,20 @@ def build_parser() -> argparse.ArgumentParser:
     sb.add_argument("--coordinator", help="URL du coordinateur")
     sb.add_argument("--count", type=int, default=1, help="nombre d'images")
     sb.add_argument("--out", help="dossier de sortie (défaut : configuration)")
+    _add_enrich_arg(sb)
     _add_generation_args(sb)
     sb.set_defaults(func=_cmd_submit)
+
+    up = sub.add_parser("upsample", help="réécrit un prompt avec le « prompt upsampler » "
+                        "de FLUX 3 (pup), sans générer d'image")
+    up.add_argument("prompt")
+    up.add_argument("--image", action="append", default=[],
+                    help="image de référence (édition, mode i2i) ; à répéter, jusqu'à 10")
+    up.add_argument("--width", type=int, default=1024, help="largeur visée (mode t2i)")
+    up.add_argument("--height", type=int, default=1024, help="hauteur visée (mode t2i)")
+    up.add_argument("--no-cache", action="store_true",
+                    help="ne pas utiliser le cache des poids quantifiés")
+    up.set_defaults(func=_cmd_upsample)
 
     mc = sub.add_parser("mcp", help="serveur MCP (stdio) : les outils de Fresque pour un "
                                     "agent (Claude Code, Claude Desktop…)")
